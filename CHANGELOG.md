@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-11-29
+
+### Added
+
+- **Workflow primitives (#54, #55):**
+  - **Heartbeat Checkpoints:** `checkpoint(data)` / `get_checkpoint()` persisted in `job.meta["_checkpoint"]` and automatically inherited across retries.
+  - **Result Caching:** `sqlery_result_cache` table + `compute_cache_key`, `get_cached_result`, `set_cached_result`, `invalidate_cache`, wired into `invoke_task` / `ainvoke_task`.
+  - **Dynamic Tag Concurrency Limits:** `sqlery_tag_lock.concurrency_limit` + `set_tag_concurrency_limit`, `delete_tag_concurrency_limit`, `get_tag_concurrency_limits` (merges with and overrides static `TAG_CONCURRENCY_LIMITS` at runtime).
+  - Migrations: Django `0044_workflow_primitives`, Alembic `20261129_0025_workflow_primitives`.
+
+### Changed
+
+- **Code-as-contract expansion (#56):** Extracted `retry_policy`, `result_cache`, and `tag_limits` into pure `src/sqlery/contract/` party modules with full precedents in `tests/precedents/`.
+
 ### Fixed
 
 - **A hung worker is now detected and killed with its job (#48).** The daemon no longer writes a heartbeat for every worker whose process exists, so a deadlocked or frozen worker stops holding its slot (and, with `allow_parallel=False`, its whole queue) forever. A worker the daemon started that stays silent for 3x `WORKER_ALIVE_TIMEOUT` is killed together with its job's process group and its job is failed. Silence only counts while the daemon can reach the database, so workers are not killed after a database outage, and a PID the daemon did not start is never signalled.
