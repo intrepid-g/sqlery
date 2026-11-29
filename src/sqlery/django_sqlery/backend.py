@@ -2002,3 +2002,78 @@ class DjangoBackend(DatabaseBackend):
             queue_name__in=owned_queues,
             daemon_id=daemon_id,
         ).delete()
+
+    # --- Workflow primitives: checkpoints, result cache, dynamic tag limits ---
+
+    def save_job_checkpoint(self, job_id: int, data: Any) -> bool:
+        """Persist a progress checkpoint into ``QueuedJob.meta['_checkpoint']``."""
+        from sqlery.core.checkpoint import CHECKPOINT_META_KEY
+
+        job = self.QueuedJob.objects.filter(id=job_id).first()
+        if job is None:
+            return False
+        new_meta = dict(job.meta) if isinstance(job.meta, dict) else {}
+        new_meta[CHECKPOINT_META_KEY] = data
+        self.QueuedJob.objects.filter(id=job_id).update(meta=new_meta)
+        return True
+
+    def get_result_cache(self, cache_key: str) -> Any:
+        """Fetch a ResultCache row by key, or None."""
+        from .models import ResultCache
+
+        return ResultCache.objects.filter(cache_key=cache_key).first()
+
+    def set_result_cache(
+        self,
+        cache_key: str,
+        output: str,
+        expires_at: datetime | None = None,
+        task_path: str = "",
+    ) -> Any:
+        """Upsert a ResultCache row."""
+        from .models import ResultCache
+
+        entry, _ = ResultCache.objects.update_or_create(
+            cache_key=cache_key,
+            defaults={
+                "task_path": task_path,
+                "output": output,
+                "expires_at": expires_at,
+            },
+        )
+        return entry
+
+    def delete_result_cache(self, cache_key: str) -> bool:
+        """Delete a ResultCache row by key."""
+        from .models import ResultCache
+
+        deleted, _ = ResultCache.objects.filter(cache_key=cache_key).delete()
+        return deleted > 0
+
+    def set_tag_concurrency_limit(self, tag: str, limit: int) -> None:
+        """Upsert a dynamic concurrency limit for ``tag`` in ``sqlery_tag_lock``."""
+        from .models import TagLock
+
+        TagLock.objects.update_or_create(
+            tag=tag,
+            defaults={"concurrency_limit": limit},
+        )
+
+    def delete_tag_concurrency_limit(self, tag: str) -> bool:
+        """Clear the dynamic concurrency limit override for ``tag``."""
+        from .models import TagLock
+
+        updated = TagLock.objects.filter(
+            tag=tag, concurrency_limit__isnull=False
+        ).update(concurrency_limit=None)
+        return updated > 0
+
+    def get_tag_concurrency_limits(self) -> dict[str, int]:
+        """Return all dynamic DB-backed tag concurrency limits."""
+        from .models import TagLock
+
+        return dict(
+            TagLock.objects.filter(concurrency_limit__isnull=False).values_list(
+                "tag", "concurrency_limit"
+            )
+        )

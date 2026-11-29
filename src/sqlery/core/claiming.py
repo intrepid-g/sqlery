@@ -307,7 +307,9 @@ def claim_next_job_with_queue_priority(
     # Limits come from config (TAG_CONCURRENCY_LIMITS / TAG_RATE_LIMITS) unless given.
     # Callers historically passed nothing, which silently disabled both features.
     if tag_concurrency_limits is None:
-        tag_concurrency_limits = _config_limits("TAG_CONCURRENCY_LIMITS")
+        from .tag_limits import get_tag_concurrency_limits
+
+        tag_concurrency_limits = get_tag_concurrency_limits(backend=backend)
     if tag_rate_limits is None:
         tag_rate_limits = _config_limits("TAG_RATE_LIMITS")
 

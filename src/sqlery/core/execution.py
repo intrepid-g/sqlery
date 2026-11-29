@@ -13,6 +13,8 @@ import signal
 import traceback as tb
 from typing import Any
 
+from .cache import get_cached_result, resolve_job_cache_spec, set_cached_result
+from .checkpoint import reset_current_job, set_current_job
 from .retry import TaskContext
 from .signals import task_failure, task_postrun, task_prerun, task_success
 
@@ -141,6 +143,23 @@ def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> A
     args = _with_upstream_results(job, args)
     sender = getattr(job, "task_path", "") or ""
     task_prerun.send(sender, job=job, args=tuple(args), kwargs=dict(kwargs))
+
+    cache_key, cache_ttl = resolve_job_cache_spec(job, kwargs)
+    if cache_key is not None:
+        hit, cached_val = get_cached_result(cache_key)
+        if hit:
+            task_success.send(sender, job=job, result=cached_val)
+            task_postrun.send(
+                sender,
+                job=job,
+                args=tuple(args),
+                kwargs=dict(kwargs),
+                state="SUCCESS",
+                retval=cached_val,
+            )
+            return cached_val
+
+    ctx_tokens = set_current_job(job)
     try:
         _arm_soft_limit(task_func, job)
         if getattr(task_func, "bind", False):
@@ -154,6 +173,12 @@ def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> A
             sender, job=job, args=tuple(args), kwargs=dict(kwargs), state="FAILURE", retval=exc
         )
         raise
+    finally:
+        reset_current_job(ctx_tokens)
+
+    if cache_key is not None:
+        set_cached_result(cache_key, result, ttl=cache_ttl, task_path=sender)
+
     task_success.send(sender, job=job, result=result)
     task_postrun.send(
         sender, job=job, args=tuple(args), kwargs=dict(kwargs), state="SUCCESS", retval=result
@@ -183,6 +208,23 @@ async def ainvoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dic
         args = tuple(args)
     sender = getattr(job, "task_path", "") or ""
     task_prerun.send(sender, job=job, args=args, kwargs=dict(kwargs))
+
+    cache_key, cache_ttl = resolve_job_cache_spec(job, kwargs)
+    if cache_key is not None:
+        hit, cached_val = await asyncio.to_thread(get_cached_result, cache_key)
+        if hit:
+            task_success.send(sender, job=job, result=cached_val)
+            task_postrun.send(
+                sender,
+                job=job,
+                args=args,
+                kwargs=dict(kwargs),
+                state="SUCCESS",
+                retval=cached_val,
+            )
+            return cached_val
+
+    ctx_tokens = set_current_job(job)
     try:
         inner = getattr(task_func, "func", task_func)
         call_args = (
@@ -200,6 +242,12 @@ async def ainvoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dic
             sender, job=job, args=args, kwargs=dict(kwargs), state="FAILURE", retval=exc
         )
         raise
+    finally:
+        reset_current_job(ctx_tokens)
+
+    if cache_key is not None:
+        await asyncio.to_thread(set_cached_result, cache_key, result, cache_ttl, sender)
+
     task_success.send(sender, job=job, result=result)
     task_postrun.send(
         sender, job=job, args=args, kwargs=dict(kwargs), state="SUCCESS", retval=result
