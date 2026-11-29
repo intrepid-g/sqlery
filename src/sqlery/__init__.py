@@ -42,7 +42,19 @@ from .core.job_queue import (
     retry_failed_jobs,
 )
 from .core.canvas import chain, chord, group
+from .core.cache import (
+    compute_cache_key,
+    get_cached_result,
+    invalidate_cache,
+    set_cached_result,
+)
+from .core.checkpoint import checkpoint, get_checkpoint
 from .core.result import AsyncResult, revoke
+from .core.tag_limits import (
+    delete_tag_concurrency_limit,
+    get_tag_concurrency_limits,
+    set_tag_concurrency_limit,
+)
 from .core.worker import JobExecutor, WorkerProcess
 
 # Alias WorkerProcess as Worker for backward compatibility

@@ -1736,6 +1736,11 @@ class TagLock(models.Model):
     tag = models.CharField(
         max_length=255, primary_key=True, help_text="Tag name used in job.tags field"
     )
+    concurrency_limit = models.IntegerField(
+        null=True,
+        blank=True,
+        help_text="Optional runtime concurrency limit override for this tag",
+    )
 
     class Meta:
         db_table = "sqlery_tag_lock"
@@ -1744,6 +1749,24 @@ class TagLock(models.Model):
 
     def __str__(self):
         return f"TagLock: {self.tag}"
+
+
+class ResultCache(models.Model):
+    """Cached task results keyed by cache_key with optional expiration."""
+
+    cache_key = models.CharField(max_length=255, primary_key=True)
+    task_path = models.CharField(max_length=500, blank=True, default="")
+    output = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        db_table = "sqlery_result_cache"
+        verbose_name = "Result Cache"
+        verbose_name_plural = "Result Caches"
+
+    def __str__(self):
+        return f"ResultCache: {self.cache_key}"
 
 
 class DaemonLease(models.Model):

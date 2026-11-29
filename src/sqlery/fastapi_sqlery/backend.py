@@ -798,9 +798,10 @@ class SQLAlchemyBackend(DatabaseBackend):
         if not tags:
             return False
         from sqlery.core.claiming import _config_limits
+        from sqlery.core.tag_limits import get_tag_concurrency_limits
         from sqlery.core.utils import parse_rate_limit
 
-        conc = _config_limits("TAG_CONCURRENCY_LIMITS")
+        conc = get_tag_concurrency_limits(backend=self)
         rate = _config_limits("TAG_RATE_LIMITS")
         limited = sorted(t for t in tags if t in conc or t in rate)
         if not limited:
@@ -3127,3 +3128,106 @@ class SQLAlchemyBackend(DatabaseBackend):
                 stmt = stmt.where(JobAll.queue_name == queue_name)
 
             return session.exec(stmt).one()
+
+    # --- Workflow primitives: checkpoints, result cache, dynamic tag limits ---
+
+    def save_job_checkpoint(self, job_id: int, data: Any) -> bool:
+        """Persist a progress checkpoint into ``QueuedJob.meta['_checkpoint']``."""
+        from sqlery.core.checkpoint import CHECKPOINT_META_KEY
+
+        with self._get_session() as session:
+            job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+            if job is None:
+                return False
+            new_meta = dict(job.meta) if isinstance(job.meta, dict) else {}
+            new_meta[CHECKPOINT_META_KEY] = data
+            job.meta = new_meta
+            session.add(job)
+            session.commit()
+            return True
+
+    def get_result_cache(self, cache_key: str) -> Any:
+        """Fetch a ResultCache row by key, or None."""
+        from sqlery.core.models import ResultCache
+
+        with self._get_session() as session:
+            return session.get(ResultCache, cache_key)
+
+    def set_result_cache(
+        self,
+        cache_key: str,
+        output: str,
+        expires_at: datetime | None = None,
+        task_path: str = "",
+    ) -> Any:
+        """Upsert a ResultCache row."""
+        from sqlery.core.models import ResultCache
+
+        now = datetime.now(UTC)
+        with self._get_session() as session:
+            entry = session.get(ResultCache, cache_key)
+            if entry is None:
+                entry = ResultCache(
+                    cache_key=cache_key,
+                    task_path=task_path,
+                    output=output,
+                    created_at=now,
+                    expires_at=expires_at,
+                )
+            else:
+                entry.task_path = task_path
+                entry.output = output
+                entry.created_at = now
+                entry.expires_at = expires_at
+            session.add(entry)
+            session.commit()
+            session.refresh(entry)
+            return entry
+
+    def delete_result_cache(self, cache_key: str) -> bool:
+        """Delete a ResultCache row by key."""
+        from sqlery.core.models import ResultCache
+
+        with self._get_session() as session:
+            entry = session.get(ResultCache, cache_key)
+            if entry is None:
+                return False
+            session.delete(entry)
+            session.commit()
+            return True
+
+    def set_tag_concurrency_limit(self, tag: str, limit: int) -> None:
+        """Upsert a dynamic concurrency limit for ``tag`` in ``sqlery_tag_lock``."""
+        from sqlery.core.models import TagLock
+
+        with self._get_session() as session:
+            row = session.get(TagLock, tag)
+            if row is None:
+                row = TagLock(tag=tag, concurrency_limit=limit)
+            else:
+                row.concurrency_limit = limit
+            session.add(row)
+            session.commit()
+
+    def delete_tag_concurrency_limit(self, tag: str) -> bool:
+        """Clear the dynamic concurrency limit override for ``tag``."""
+        from sqlery.core.models import TagLock
+
+        with self._get_session() as session:
+            row = session.get(TagLock, tag)
+            if row is None or row.concurrency_limit is None:
+                return False
+            row.concurrency_limit = None
+            session.add(row)
+            session.commit()
+            return True
+
+    def get_tag_concurrency_limits(self) -> dict[str, int]:
+        """Return all dynamic DB-backed tag concurrency limits."""
+        from sqlery.core.models import TagLock
+
+        with self._get_session() as session:
+            rows = session.exec(
+                select(TagLock).where(TagLock.concurrency_limit.is_not(None))
+            ).all()
+            return {r.tag: r.concurrency_limit for r in rows if r.concurrency_limit is not None}

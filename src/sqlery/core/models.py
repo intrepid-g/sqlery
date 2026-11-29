@@ -785,6 +785,30 @@ def _assign_composite_pk_ids(session, flush_context, instances):
             obj.id = _generate_job_id_from_uuid7()
 
 
+class TagLock(SQLModel, table=True):
+    """Coordination point and optional dynamic concurrency limit for job tags."""
+
+    __tablename__ = "sqlery_tag_lock"
+
+    tag: str = Field(max_length=255, primary_key=True, description="Tag name used in job.tags")
+    concurrency_limit: int | None = Field(
+        default=None,
+        description="Optional runtime concurrency limit override for this tag",
+    )
+
+
+class ResultCache(SQLModel, table=True):
+    """Cached task results keyed by cache_key with optional expiration."""
+
+    __tablename__ = "sqlery_result_cache"
+
+    cache_key: str = Field(max_length=255, primary_key=True)
+    task_path: str = Field(default="", max_length=500)
+    output: str = Field(default="")
+    created_at: datetime = Field(sa_type=UTCDateTime, default_factory=lambda: datetime.now(UTC))
+    expires_at: datetime | None = Field(sa_type=UTCDateTime, default=None, index=True)
+
+
 # The ready-queue session hook (keeps sqlery_job_ready in step with ORM writes of QueuedJob)
 # must be registered after the id-assignment hook above.
 from . import ready_sql as _ready_sql  # noqa: E402,F401
