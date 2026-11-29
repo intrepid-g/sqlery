@@ -13,6 +13,12 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..contract.result_cache import (
+    cache_entry_is_fresh,
+    cache_ttl_is_valid,
+    uses_auto_cache_key,
+)
+
 CACHE_KEY_META = "_cache_key"
 CACHE_TTL_META = "_cache_ttl"
 
@@ -33,7 +39,7 @@ def normalize_ttl(ttl: int | float | timedelta | None) -> float | None:
     if ttl is None:
         return None
     seconds = ttl.total_seconds() if isinstance(ttl, timedelta) else float(ttl)
-    if seconds <= 0:
+    if not cache_ttl_is_valid(seconds):
         raise ValueError("cache_ttl must be positive")
     return seconds
 
@@ -55,7 +61,7 @@ def resolve_job_cache_spec(
         return None, None
 
     ttl_seconds = normalize_ttl(raw_ttl) if raw_ttl is not None else None
-    if raw_key is None or raw_key == "auto":
+    if uses_auto_cache_key(raw_key, ttl_seconds):
         task_path = getattr(job, "task_path", "") or ""
         effective_kwargs = kwargs if kwargs is not None else (getattr(job, "kwargs", None) or {})
         key = compute_cache_key(task_path, effective_kwargs)
@@ -83,10 +89,8 @@ def get_cached_result(cache_key: str, backend: Any = None) -> tuple[bool, Any]:
         return False, None
 
     expires_at = getattr(entry, "expires_at", None)
-    if expires_at is not None:
-        exp = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
-        if exp <= datetime.now(UTC):
-            return False, None
+    if not cache_entry_is_fresh(expires_at, datetime.now(UTC)):
+        return False, None
 
     raw_output = getattr(entry, "output", "")
     try:
