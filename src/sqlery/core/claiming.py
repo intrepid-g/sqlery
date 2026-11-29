@@ -308,10 +308,8 @@ def claim_next_job_with_queue_priority(
     """
     # Limits come from config (TAG_CONCURRENCY_LIMITS / TAG_RATE_LIMITS) unless given.
     # Callers historically passed nothing, which silently disabled both features.
-    if tag_concurrency_limits is None:
-        from .tag_limits import get_tag_concurrency_limits
-
-        tag_concurrency_limits = get_tag_concurrency_limits(backend=backend)
+    # Dynamic DB tag concurrency limits are loaded lazily in _claim_from_candidates
+    # only when a candidate actually carries tags, keeping untagged claims at 0 extra SQL.
     if tag_rate_limits is None:
         tag_rate_limits = _config_limits("TAG_RATE_LIMITS")
 
@@ -357,6 +355,10 @@ def _claim_from_candidates(
         # Acquire exclusive locks on tag coordination rows
         tags = getattr(job, 'tags', None)
         if tags:
+            if tag_concurrency_limits is None:
+                from .tag_limits import get_tag_concurrency_limits
+
+                tag_concurrency_limits = get_tag_concurrency_limits(backend=backend)
             tags_with_limits = [
                 tag for tag in tags
                 if tag in tag_rate_limits or tag in tag_concurrency_limits
