@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..contract.tag_limits import effective_tag_limits, tag_limit_is_valid
+
 
 def set_tag_concurrency_limit(tag: str, limit: int, backend: Any = None) -> None:
     """Set or update the runtime concurrency limit for ``tag`` in the database.
@@ -20,7 +22,7 @@ def set_tag_concurrency_limit(tag: str, limit: int, backend: Any = None) -> None
     """
     if not tag or not isinstance(tag, str):
         raise ValueError("tag must be a non-empty string")
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+    if not tag_limit_is_valid(limit):
         raise ValueError("limit must be a positive integer")
 
     if backend is None:
@@ -45,7 +47,8 @@ def get_tag_concurrency_limits(backend: Any = None) -> dict[str, int]:
     """Return effective tag concurrency limits (static config merged with DB overrides)."""
     from .claiming import _config_limits
 
-    merged: dict[str, int] = dict(_config_limits("TAG_CONCURRENCY_LIMITS"))
+    static_limits: dict[str, int] = dict(_config_limits("TAG_CONCURRENCY_LIMITS"))
+    dynamic_limits: dict[str, int] = {}
 
     if backend is None:
         from ..compat import get_backend
@@ -57,9 +60,9 @@ def get_tag_concurrency_limits(backend: Any = None) -> dict[str, int]:
         try:
             db_limits = getter()
             if isinstance(db_limits, dict):
-                merged.update(db_limits)
+                dynamic_limits = db_limits
         except Exception:
             # Tolerate missing table/column before migrations have run.
             pass
 
-    return merged
+    return effective_tag_limits(static_limits, dynamic_limits)

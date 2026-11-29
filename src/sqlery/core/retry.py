@@ -38,7 +38,14 @@ __all__ = [
 # separate writes; if the worker dies between them, this marker is what lets the sweeper find the
 # job and create the retry it was owed (see ``recover_lost_retries``). It is cleared when the retry
 # exists. No schema change: it lives in the existing ``termination_reason`` column.
-RETRY_PENDING = "retry_pending"
+from ..contract.retry_policy import (
+    RETRY_PENDING_PREFIX,
+    has_retry_budget,
+    retry_delay_seconds,
+    retry_is_pending,
+)
+
+RETRY_PENDING = RETRY_PENDING_PREFIX
 
 
 def pending_reason(reason: str = "") -> str:
@@ -56,13 +63,14 @@ def settled_reason(reason: str) -> str:
 
 
 def is_retry_pending(reason: str | None) -> bool:
-    return bool(reason) and (reason == RETRY_PENDING or reason.startswith(RETRY_PENDING + ":"))
+    return retry_is_pending(reason)
 
 
 def retry_budget_left(job: Any) -> bool:
     """True if ``max_retries`` allows another attempt (ignores the exception policy)."""
     max_retries = getattr(job, "max_retries", 0) or 0
-    return max_retries > 0 and (getattr(job, "retry_count", 0) or 0) < max_retries
+    retry_count = getattr(job, "retry_count", 0) or 0
+    return has_retry_budget(retry_count, max_retries)
 
 
 class Retry(Exception):
@@ -210,7 +218,7 @@ def retry_job_fields(failed_job: Any) -> tuple[dict[str, Any], float]:
     if intervals:
         delay = float(intervals[min(retry_count, len(intervals) - 1)])
     else:
-        delay = backoff * (2**retry_count)
+        delay = retry_delay_seconds(retry_count, backoff)
 
     original_name = getattr(failed_job, "job_name", None)
     retry_name = None

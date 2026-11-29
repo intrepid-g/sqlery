@@ -110,8 +110,10 @@ def check_tag_concurrency_limits(job, tag_limits: dict, backend) -> bool:
         if limit is None:
             continue
 
+        from ..contract.tag_limits import tag_at_concurrency_capacity
+
         running_count = backend.count_running_with_tag(tag)
-        if running_count >= limit:
+        if tag_at_concurrency_capacity(running_count, limit):
             return False
 
     return True
