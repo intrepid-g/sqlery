@@ -296,7 +296,7 @@ class JobExecutor:
                 )
                 return job
             logger.error(f"Job {job.id} failed: {error_msg}")
-            run_failure_callback(job)
+            run_failure_callback(job, exc=e)
 
             if will_retry:
                 retry_job = self._retry_job(job, exc=e)

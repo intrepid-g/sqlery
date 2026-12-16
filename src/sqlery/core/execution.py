@@ -75,14 +75,35 @@ def run_success_callback(job: Any, result: Any) -> None:
         _run_callback(path, job, result, "on_success")
 
 
-def run_failure_callback(job: Any) -> None:
-    """Invoke the job's ``on_failure_path`` callback as ``cb(job, None, None)``, if set.
+def run_failure_callback(job: Any, exc: BaseException | None = None) -> None:
+    """Invoke the job's ``on_failure_path`` callback, if set.
+
+    Supports both RQ's 5-argument form ``cb(job, connection, exc_type, exc_value, tb)``
+    and sqlery's legacy 3-argument form ``cb(job, connection, None)``.
 
     Runs on every failed attempt (before the retry decision), as the Django executor always has.
     """
     path = getattr(job, "on_failure_path", "") or ""
-    if path:
-        _run_callback(path, job, None, "on_failure")
+    if not path:
+        return
+    from .utils import import_task
+
+    try:
+        cb = import_task(path)
+        sig = inspect.signature(cb)
+        pos_params = [
+            p for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        if len(pos_params) >= 5:
+            exc_type = type(exc) if exc is not None else None
+            exc_tb = exc.__traceback__ if exc is not None else None
+            cb(RQCompatJob(job), None, exc_type, exc, exc_tb)
+        else:
+            cb(RQCompatJob(job), None, None)
+    except Exception:
+        # A broken callback must never change the job's outcome.
+        logger.exception(f"on_failure callback failed for job {getattr(job, 'id', '?')}")
 
 
 class SoftTimeLimitExceeded(Exception):

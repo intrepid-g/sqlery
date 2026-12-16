@@ -409,7 +409,7 @@ class TaskExecutor:
             )
             logger.error(f"Job {job.id} failed: {human_error}")
 
-            run_failure_callback(job)
+            run_failure_callback(job, exc=e)
 
             # Check if job should be retried
             if will_retry:

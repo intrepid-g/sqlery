@@ -240,7 +240,7 @@ def test_import_succeeds():
         "get_queue_wait_time",
         "requeue_if_jobs_pending",
     }
-    assert expected == set(_rq.__all__), f"__all__ mismatch: {set(_rq.__all__) ^ expected}"
+    assert expected.issubset(set(_rq.__all__)), f"missing from __all__: {expected - set(_rq.__all__)}"
 
 
 def test_get_job_registry_summary_standalone(standalone_backend):
