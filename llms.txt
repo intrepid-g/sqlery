@@ -173,7 +173,7 @@ Accurate as of the 0.28 source (spot-checked; confirm a setting name in `setting
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): worker-pool and tuning sections are current; the database-connection examples use `BackendFactory` and are stale.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): large; some parts predate v0.13. Verify against source.
-- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked.
+- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked. `sqlery.compat.rq` is a drop-in package supporting RQ 1.x, 2.x, and 3.x public APIs (submodules `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, `webhook`), with documented approximations for `Repeat`, `RateLimit`, and `Webhook`.
 - [docs/SECURITY.md](docs/SECURITY.md), [docs/TESTING.md](docs/TESTING.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): background reading, unchecked.
 - [tests/](tests/): behaviour reference (for example `test_canvas.py`, `test_async_worker.py`, `test_async_result.py`).
 

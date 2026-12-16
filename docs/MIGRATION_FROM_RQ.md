@@ -505,6 +505,31 @@ python manage.py daemon status  # Verify running
 
 **Recommendation:** For most Django apps, PostgreSQL performance is sufficient. If you need >1000 jobs/second, consider multiple worker nodes or staying with RQ.
 
+## Drop-in RQ 1.x / 2.x / 3.x Compatibility Layer
+
+`sqlery.compat.rq` is a permanent drop-in package supporting the RQ 1.x, 2.x, and 3.x public APIs. You can migrate by changing only your imports:
+
+```python
+from sqlery.compat.rq import Queue, Retry, Worker, SimpleWorker, Callback, RateLimit, Repeat, Webhook
+from sqlery.compat.rq.job import Job, Dependency, JobStatus, cancel_job, requeue_job
+from sqlery.compat.rq.registry import FailedJobRegistry, FinishedJobRegistry, ScheduledJobRegistry
+from sqlery.compat.rq.decorators import job
+from sqlery.compat.rq.exceptions import NoSuchJobError, DuplicateJobError, TimeoutFormatError
+```
+
+### Supported RQ 3.x Features & Known Approximations
+
+- **Submodule imports**: `sqlery.compat.rq` is a package exposing `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, and `webhook`.
+- **Reserved enqueue options**: `job_timeout`, `timeout`, `args`, `kwargs`, `depends_on`, `on_success`, `on_failure`, `on_stopped`, `ttl`, `result_ttl`, `failure_ttl`, `description`, `meta`, `repeat`, `rate_limit`, `unique`, and `webhooks` are consumed by the compat layer and never leaked into task kwargs.
+- **Inline execution**: `Queue(is_async=False)` runs tasks synchronously in-process (useful in tests).
+- **Failure callbacks**: Both RQ's 5-argument form `(job, connection, exc_type, exc_value, tb)` and sqlery's legacy 3-argument form `(job, connection, None)` are supported.
+- **Naive datetimes in `enqueue_at`**: Interpreted as local time and converted to UTC, matching RQ.
+- **`Repeat`**: Extra runs are enqueued eagerly at enqueue time spaced by `interval` (approximation; sqlery does not schedule post-completion repeats).
+- **`RateLimit`**: Mapped to a job tag (`rate_limit:<name>` or `rate_limit:<max>/<interval>`) for `TAG_CONCURRENCY_LIMITS` / `TAG_RATE_LIMITS`.
+- **`Webhook`**: Accepted on `Queue.enqueue*` without leaking into task kwargs, but not dispatched by the compat layer.
+- **`unique=True`**: Deduplicates against an existing queued/scheduled job with the same `job_id`.
+- **Redis-only features**: Redis connections, `RQ_KEY_PREFIX`, pipelines, and `SpawnWorker` process-spawning semantics are ignored/aliased.
+
 ## Need Help?
 
 - See [CONFIGURATION.md](CONFIGURATION.md) for settings reference
