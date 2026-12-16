@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>sqlery Pro Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #334155;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --blue: #38bdf8;
+      --purple: #a78bfa;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px;
+    }
+    .container { max-width: 1400px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+      border-radius: 999px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;
+      background: var(--surface-2); color: var(--text);
+    }
+    .badge.healthy { background: rgba(34,197,94,.16); color: var(--green); }
+    .badge.degraded { background: rgba(245,158,11,.16); color: var(--amber); }
+    .badge.clogged { background: rgba(239,68,68,.2); color: var(--red); }
+    .badge.solar { background: rgba(245,158,11,.18); color: #fbbf24; }
+    .badge.celery { background: rgba(56,189,248,.16); color: var(--blue); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    input[type="search"], input[type="number"] {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 6px 10px; border-radius: 6px; font-size: 0.85rem;
+    }
+    button {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 6px; font-size: 0.82rem; font-weight: 600;
+      cursor: pointer; transition: opacity .12s, background .12s;
+    }
+    button:hover { opacity: .9; }
+    button.primary { background: #0284c7; border-color: #0369a1; }
+    button.danger { background: #b91c1c; border-color: #991b1b; }
+    button.warn { background: #b45309; border-color: #92400e; }
+    button.sm { padding: 3px 8px; font-size: 0.75rem; }
+    .grid-4 {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 18px;
+    }
+    .grid-2 {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 16px; margin-bottom: 18px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+    }
+    .card h2 {
+      font-size: 0.9rem; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .04em; margin-bottom: 10px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .metric { font-size: 1.9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+    .sparkline-wrap { width: 100%; height: 96px; margin-top: 8px; }
+    .unclog-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.3);
+      border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
+    }
+    .unclog-bar strong { color: #fca5a5; margin-right: 6px; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
+    #toast {
+      position: fixed; bottom: 20px; right: 20px; background: var(--surface-2);
+      border: 1px solid var(--blue); color: var(--text); padding: 10px 16px;
+      border-radius: 8px; font-size: 0.85rem; display: none; z-index: 999;
+      box-shadow: 0 10px 25px rgba(0,0,0,.4);
+    }
+    .empty { color: var(--muted); font-size: 0.85rem; padding: 12px 0; text-align: center; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <h1>sqlery Pro Dashboard</h1>
+      <span id="backend-badge" class="badge celery">{{ backend_type|default("sqlery") }}</span>
+      <span id="health-badge" class="badge healthy"><span class="dot"></span><span id="health-text">connecting</span></span>
+      <span id="stream-badge" class="badge"><span class="dot"></span><span id="stream-text">SSE live</span></span>
+    </div>
+    <div class="controls">
+      <input id="filter-input" type="search" placeholder="Filter queues/tasks ( / )" />
+      <button id="toggle-live-btn" onclick="toggleLive()">Pause Live (p)</button>
+      <button class="primary" onclick="fetchSnapshot()">Refresh (r)</button>
+    </div>
+  </header>
+
+  <!-- Live Throughput & Counts -->
+  <section class="grid-4">
+    <div class="card">
+      <h2>Completed Rate</h2>
+      <div class="metric" id="tp-comp-sec">0.00/s</div>
+      <div class="sub" id="tp-comp-min">0.0 / min (rolling 60s)</div>
+    </div>
+    <div class="card">
+      <h2>Enqueued Rate</h2>
+      <div class="metric" id="tp-enq-sec">0.00/s</div>
+      <div class="sub" id="tp-enq-min">0.0 / min</div>
+    </div>
+    <div class="card">
+      <h2>Queue Depth / Running</h2>
+      <div class="metric"><span id="cnt-queued">0</span> / <span id="cnt-running">0</span></div>
+      <div class="sub">Total processed: <span id="cnt-success">0</span></div>
+    </div>
+    <div class="card">
+      <h2>Failed / Stuck</h2>
+      <div class="metric" style="color: var(--red)"><span id="cnt-failed">0</span> / <span id="cnt-stuck">0</span></div>
+      <div class="sub" id="tp-fail-min">0.0 failed / min</div>
+    </div>
+  </section>
+
+  <!-- Live Throughput Sparkline -->
+  <section class="card" style="margin-bottom: 18px;">
+    <h2>
+      <span>Live Throughput (Completed vs Enqueued vs Failed / sec)</span>
+      <span class="sub" id="sample-meta">0 samples</span>
+    </h2>
+    <svg id="sparkline" class="sparkline-wrap" viewBox="0 0 600 96" preserveAspectRatio="none"></svg>
+  </section>
+
+  <!-- Unclog & Unstuck Operations Bar -->
+  <section class="unclog-bar">
+    <strong>Unclog / Unstuck:</strong>
+    <button class="warn" onclick="recoverStuck('requeue')">Requeue Stuck Jobs</button>
+    <button class="danger" onclick="recoverStuck('fail')">Fail Stuck Jobs</button>
+    <button id="btn-bulk-retry" onclick="bulkRetry()">Bulk Retry Failed</button>
+    <button id="btn-clear-dead" onclick="clearDeadWorkers()">Clear Dead Workers</button>
+    <span id="autoscale-wrap" style="display:none; gap:6px; align-items:center;">
+      <input id="autoscale-max" type="number" min="1" value="8" style="width:64px" title="Max concurrency" />
+      <input id="autoscale-min" type="number" min="0" value="2" style="width:64px" title="Min concurrency" />
+      <button class="primary" onclick="doAutoscale()">Autoscale</button>
+    </span>
+  </section>
+
+  <section class="grid-2">
+    <!-- Queues -->
+    <div class="card">
+      <h2><span>Queues</span></h2>
+      <table>
+        <thead><tr><th>Queue</th><th>Queued</th><th>Running</th><th>Failed</th><th>Actions</th></tr></thead>
+        <tbody id="queues-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- Workers -->
+    <div class="card">
+      <h2><span>Workers</span></h2>
+      <table>
+        <thead><tr><th>Worker</th><th>Status</th><th>Active</th><th>Processed</th></tr></thead>
+        <tbody id="workers-body"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <!-- Stuck / Active Jobs -->
+    <div class="card">
+      <h2><span>Stuck &amp; Active Jobs</span></h2>
+      <table>
+        <thead><tr><th>ID</th><th>Task</th><th>Status / Age</th><th>Action</th></tr></thead>
+        <tbody id="jobs-body"><tr><td colspan="4" class="empty">No active or stuck jobs</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- Scheduled & Solar Tasks -->
+    <div class="card">
+      <h2><span>Scheduled &amp; Solar Tasks</span></h2>
+      <table>
+        <thead><tr><th>Name</th><th>Schedule</th><th>Enabled</th><th>Action</th></tr></thead>
+        <tbody id="tasks-body"><tr><td colspan="4" class="empty">No scheduled tasks</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<div id="toast"></div>
+
+<script>
+  let liveEnabled = true;
+  let evtSource = null;
+  let pollTimer = null;
+  let lastSnapshot = null;
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = "none"; }, 3200);
+  }
+
+  async function apiPost(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json();
+    if (!res.ok || data.success === false) {
+      toast("Error: " + (data.error || res.statusText));
+    } else {
+      toast("Done: " + JSON.stringify(data));
+      fetchSnapshot();
+    }
+    return data;
+  }
+
+  function renderSparkline(history) {
+    const svg = document.getElementById("sparkline");
+    if (!history || history.length < 2) {
+      svg.innerHTML = '<text x="10" y="50" fill="#64748b" font-size="12">Collecting live throughput samples…</text>';
+      return;
+    }
+    const W = 600, H = 96, pad = 6;
+    const maxVal = Math.max(
+      1,
+      ...history.map(h => Math.max(h.completed_rate || 0, h.enqueued_rate || 0, h.failed_rate || 0))
+    );
+    const poly = (key, color) => {
+      const pts = history.map((h, i) => {
+        const x = pad + (i / (history.length - 1)) * (W - pad * 2);
+        const y = H - pad - ((h[key] || 0) / maxVal) * (H - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      return `<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts}" />`;
+    };
+    svg.innerHTML =
+      poly("enqueued_rate", "#38bdf8") +
+      poly("completed_rate", "#22c55e") +
+      poly("failed_rate", "#ef4444");
+  }
+
+  function renderData(data) {
+    if (!data) return;
+    lastSnapshot = Object.assign({}, lastSnapshot || {}, data);
+    const snap = lastSnapshot;
+    const filter = (document.getElementById("filter-input").value || "").toLowerCase();
+
+    document.getElementById("backend-badge").textContent = snap.backend_type || "sqlery";
+    const hb = document.getElementById("health-badge");
+    hb.className = "badge " + (snap.status || "healthy");
+    document.getElementById("health-text").textContent = snap.status || "healthy";
+
+    const c = snap.counts || {};
+    document.getElementById("cnt-queued").textContent = c.queued ?? 0;
+    document.getElementById("cnt-running").textContent = c.running ?? 0;
+    document.getElementById("cnt-success").textContent = c.success ?? 0;
+    document.getElementById("cnt-failed").textContent = c.failed ?? 0;
+    document.getElementById("cnt-stuck").textContent = c.stuck ?? 0;
+
+    const tp = snap.throughput || {};
+    document.getElementById("tp-comp-sec").textContent = (tp.completed_per_sec ?? 0).toFixed(2) + "/s";
+    document.getElementById("tp-comp-min").textContent = (tp.completed_per_min ?? 0).toFixed(1) + " / min (rolling 60s)";
+    document.getElementById("tp-enq-sec").textContent = (tp.enqueued_per_sec ?? 0).toFixed(2) + "/s";
+    document.getElementById("tp-enq-min").textContent = (tp.enqueued_per_min ?? 0).toFixed(1) + " / min";
+    document.getElementById("tp-fail-min").textContent = (tp.failed_per_min ?? 0).toFixed(1) + " failed / min";
+    document.getElementById("sample-meta").textContent = (tp.sample_count || 0) + " samples";
+    renderSparkline(tp.history || []);
+
+    const caps = snap.capabilities || {};
+    document.getElementById("autoscale-wrap").style.display = caps.autoscale ? "inline-flex" : "none";
+    document.getElementById("btn-bulk-retry").style.display = caps.bulk_retry ? "inline-block" : "none";
+    document.getElementById("btn-clear-dead").style.display = caps.clear_dead_workers ? "inline-block" : "none";
+
+    // Queues
+    const qBody = document.getElementById("queues-body");
+    const queues = (snap.queues || []).filter(q => !filter || q.name.toLowerCase().includes(filter));
+    qBody.innerHTML = queues.length ? queues.map(q => `
+      <tr>
+        <td class="mono">${q.name} ${q.paused ? '<span class="badge degraded">paused</span>' : ''}</td>
+        <td>${q.queued}</td><td>${q.running}</td><td>${q.failed}</td>
+        <td>
+          <button class="sm" onclick="toggleQueue('${q.name}', ${!q.paused})">${q.paused ? 'Resume' : 'Pause'}</button>
+          <button class="sm danger" onclick="purgeQueue('${q.name}')">Purge</button>
+        </td>
+      </tr>`).join("") : '<tr><td colspan="5" class="empty">No queues</td></tr>';
+
+    // Workers
+    const wBody = document.getElementById("workers-body");
+    const workers = snap.workers || [];
+    wBody.innerHTML = workers.length ? workers.map(w => `
+      <tr>
+        <td class="mono">${w.id}</td>
+        <td><span class="badge ${w.is_dead ? 'clogged' : 'healthy'}">${w.status}</span></td>
+        <td>${w.active_count ?? 0}</td>
+        <td>${w.jobs_processed ?? 0}</td>
+      </tr>`).join("") : '<tr><td colspan="4" class="empty">No workers detected</td></tr>';
+
+    // Stuck & Active Jobs
+    const jBody = document.getElementById("jobs-body");
+    const jobs = [...(snap.stuck_jobs || []), ...(snap.recent_jobs || [])].slice(0, 20);
+    jBody.innerHTML = jobs.length ? jobs.map(j => `
+      <tr>
+        <td class="mono">${String(j.id).slice(0, 10)}</td>
+        <td class="mono">${j.task_path}</td>
+        <td>${j.stuck_reason ? '<span class="badge clogged">' + j.stuck_reason + '</span>' : j.status} ${j.running_seconds != null ? '(' + j.running_seconds + 's)' : ''}</td>
+        <td><button class="sm danger" onclick="cancelJob('${j.id}')">Cancel</button></td>
+      </tr>`).join("") : '<tr><td colspan="4" class="empty">No active or stuck jobs</td></tr>';
+
+    // Scheduled & Solar Tasks
+    const tBody = document.getElementById("tasks-body");
+    const tasks = (snap.scheduled_tasks || []).filter(t => !filter || t.name.toLowerCase().includes(filter));
+    tBody.innerHTML = tasks.length ? tasks.map(t => `
+      <tr>
+        <td>${t.name} ${t.is_solar ? '<span class="badge solar">SOLAR</span>' : ''}</td>
+        <td class="mono">${t.solar_description || t.cron_expression}</td>
+        <td>${t.enabled ? 'Yes' : 'Paused'}</td>
+        <td><button class="sm" onclick="toggleTask('${t.id}', ${!t.enabled})">${t.enabled ? 'Pause' : 'Resume'}</button></td>
+      </tr>`).join("") : '<tr><td colspan="4" class="empty">No scheduled tasks</td></tr>';
+  }
+
+  async function fetchSnapshot() {
+    try {
+      const res = await fetch("/api/v2/snapshot");
+      renderData(await res.json());
+    } catch (e) {
+      document.getElementById("stream-text").textContent = "offline";
+    }
+  }
+
+  function startStream() {
+    stopStream();
+    if (!liveEnabled) return;
+    if (window.EventSource) {
+      evtSource = new EventSource("/api/v2/stream?interval=1.5");
+      evtSource.addEventListener("delta", (ev) => {
+        document.getElementById("stream-text").textContent = "SSE live";
+        renderData(JSON.parse(ev.data));
+      });
+      evtSource.onerror = () => {
+        document.getElementById("stream-text").textContent = "polling fallback";
+        stopStream();
+        pollTimer = setInterval(async () => {
+          if (!liveEnabled) return;
+          try {
+            const res = await fetch("/api/v2/delta");
+            renderData(await res.json());
+          } catch (_) {}
+        }, 2000);
+      };
+    }
+  }
+
+  function stopStream() {
+    if (evtSource) { evtSource.close(); evtSource = null; }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function toggleLive() {
+    liveEnabled = !liveEnabled;
+    document.getElementById("toggle-live-btn").textContent = liveEnabled ? "Pause Live (p)" : "Resume Live (p)";
+    document.getElementById("stream-text").textContent = liveEnabled ? "SSE live" : "paused";
+    if (liveEnabled) startStream(); else stopStream();
+  }
+
+  function recoverStuck(action) {
+    if (!confirm(`Confirm: ${action} all detected stuck jobs?`)) return;
+    apiPost("/api/v2/unclog/recover-stuck", { action });
+  }
+  function purgeQueue(queue_name) {
+    if (!confirm(`Confirm: purge ALL queued jobs in '${queue_name}'?`)) return;
+    apiPost("/api/v2/unclog/purge-queue", { queue_name });
+  }
+  function bulkRetry() {
+    if (!confirm("Confirm: retry failed jobs?")) return;
+    apiPost("/api/v2/unclog/bulk-retry", { limit: 100 });
+  }
+  function cancelJob(job_id) {
+    if (!confirm(`Cancel/revoke job ${job_id}?`)) return;
+    apiPost("/api/v2/unclog/cancel-job", { job_id, terminate: true });
+  }
+  function clearDeadWorkers() {
+    apiPost("/api/v2/unclog/clear-dead-workers", { stale_seconds: 120 });
+  }
+  function toggleQueue(queue_name, pause) {
+    apiPost(pause ? "/api/v2/unclog/pause-queue" : "/api/v2/unclog/resume-queue", { queue_name });
+  }
+  function toggleTask(task_id, enabled) {
+    apiPost("/api/v2/unclog/toggle-task", { task_id, enabled });
+  }
+  function doAutoscale() {
+    const max_concurrency = parseInt(document.getElementById("autoscale-max").value, 10) || 4;
+    const min_concurrency = parseInt(document.getElementById("autoscale-min").value, 10) || 0;
+    apiPost("/api/v2/unclog/autoscale", { max_concurrency, min_concurrency });
+  }
+
+  document.getElementById("filter-input").addEventListener("input", () => renderData(lastSnapshot));
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "/") { e.preventDefault(); document.getElementById("filter-input").focus(); }
+    if (e.key === "r") fetchSnapshot();
+    if (e.key === "p") toggleLive();
+  });
+
+  fetchSnapshot().then(startStream);
+</script>
+</body>
+</html>

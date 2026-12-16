@@ -42,6 +42,11 @@ async def healthz():
 from .triggers import router as _trigger_router  # noqa: E402
 app.include_router(_trigger_router)
 
+# Mount v2 live dashboard API router (throughput, SSE delta stream, unclog ops, Celery compat)
+from ..dashboard import get_dashboard_backend  # noqa: E402
+from ..dashboard.router import router as _dashboard_v2_router  # noqa: E402
+app.include_router(_dashboard_v2_router)
+
 # Get templates directory
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -114,8 +119,13 @@ class UpdateScheduledTaskRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
-    """Main dashboard with overview statistics."""
-    # from ..compat import get_backend  # moved to top-level
+    """Main dashboard with overview statistics (auto-switches to Pro UI in Celery mode)."""
+    dash_backend = get_dashboard_backend()
+    if dash_backend.backend_type == "celery":
+        return _render(
+            "pro_dashboard.html",
+            {"request": request, "backend_type": "celery", "page": "dashboard"},
+        )
 
     backend = get_backend()
 
@@ -136,6 +146,20 @@ async def dashboard(request: Request):
             "workers": workers,
             "recent_jobs": recent_jobs,
             "page": "dashboard",
+        },
+    )
+
+
+@app.get("/pro", response_class=HTMLResponse)
+async def pro_dashboard(request: Request):
+    """Live Pro Dashboard: continuous throughput sparklines, SSE/delta updates, unclog controls."""
+    dash_backend = get_dashboard_backend()
+    return _render(
+        "pro_dashboard.html",
+        {
+            "request": request,
+            "backend_type": dash_backend.backend_type,
+            "page": "pro_dashboard",
         },
     )
 

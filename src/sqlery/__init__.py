@@ -56,6 +56,7 @@ from .core.tag_limits import (
     set_tag_concurrency_limit,
 )
 from .core.worker import JobExecutor, WorkerProcess
+from .solar import SolarSchedule, solar_spec
 
 # Alias WorkerProcess as Worker for backward compatibility
 Worker = WorkerProcess
@@ -100,4 +101,6 @@ __all__ = [
     "get_queue_stats",
     "cancel_job",
     "retry_failed_jobs",
+    "SolarSchedule",
+    "solar_spec",
 ]
