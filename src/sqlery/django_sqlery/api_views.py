@@ -17,6 +17,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 
 from ..compat import get_backend
+from sqlery.contract import dashboard as dash_contract
 from sqlery.core.worker_admin import (
     is_worker_deletable,
     worker_delete_staleness_threshold_seconds,
@@ -1068,3 +1069,248 @@ def api_manual_intervention(request):
         'message': 'Command queued but daemon has not processed it yet',
         'command_id': cmd.id,
     }, status=202)
+
+
+def _serialize_django_job(job, now, *, include_detail=False):
+    """Serialize a QueuedJob / JobHistory / JobAll row with full lifecycle timings."""
+    created = getattr(job, 'created_at', None)
+    scheduled = getattr(job, 'scheduled_at', None)
+    started = getattr(job, 'started_at', None)
+    finished = getattr(job, 'finished_at', None)
+    status = getattr(job, 'status', 'unknown')
+
+    is_scheduled = dash_contract.is_scheduled_for_future(status, scheduled, now)
+    running_seconds = dash_contract.running_elapsed_seconds(status, started, now)
+    duration_seconds = dash_contract.execution_duration_seconds(
+        started, finished, getattr(job, 'duration_seconds', None)
+    )
+    queue_wait_seconds = dash_contract.queue_wait_seconds(status, created, scheduled, started, now)
+
+    raw_error = getattr(job, 'error', None) or ''
+    tags = getattr(job, 'tags', None)
+    if not isinstance(tags, list):
+        tags = []
+
+    task_name = getattr(job, 'job_name', None) or None
+    if not task_name:
+        try:
+            task_name = _job_display_name(job)
+        except Exception:
+            task_name = getattr(job, 'task_path', '')
+
+    worker_id = getattr(job, 'worker_id', None)
+    data = {
+        'id': job.id,
+        'job_name': getattr(job, 'job_name', None),
+        'task_name': task_name,
+        'task_path': getattr(job, 'task_path', ''),
+        'queue_name': getattr(job, 'queue_name', 'default'),
+        'status': status,
+        'is_scheduled': is_scheduled,
+        'priority': getattr(job, 'priority', 0),
+        'worker_id': str(worker_id) if worker_id else None,
+        'worker_pid': getattr(job, 'worker_pid', None),
+        'child_pid': getattr(job, 'child_pid', None),
+        'created_at': created.isoformat() if created else None,
+        'scheduled_at': scheduled.isoformat() if scheduled else None,
+        'started_at': started.isoformat() if started else None,
+        'finished_at': finished.isoformat() if finished else None,
+        'queue_wait_seconds': queue_wait_seconds,
+        'running_seconds': running_seconds,
+        'duration_seconds': duration_seconds,
+        'error': dash_contract.error_preview(raw_error, include_detail),
+        'termination_reason': getattr(job, 'termination_reason', None) or '',
+        'retry_count': getattr(job, 'retry_count', 0) or 0,
+        'max_retries': getattr(job, 'max_retries', 0) or 0,
+        'parent_job_id': getattr(job, 'parent_job_id', None),
+        'timeout_seconds': getattr(job, 'timeout_seconds', None),
+        'tags': tags,
+    }
+
+    if include_detail:
+        attempts_qs = JobAttempt.objects.filter(job_id=job.id).order_by('-claimed_at', '-id')[:50]
+        attempts = []
+        for a in attempts_qs:
+            dur = None
+            if a.claimed_at:
+                end_t = a.finished_at or now
+                dur = max(0.0, round((end_t - a.claimed_at).total_seconds(), 3))
+            attempts.append({
+                'id': a.id,
+                'worker_id': str(a.worker_id) if a.worker_id else None,
+                'worker_pid': a.worker_pid,
+                'child_pid': a.child_pid,
+                'node_id': getattr(a, 'node_id', None),
+                'claimed_at': a.claimed_at.isoformat() if a.claimed_at else None,
+                'finished_at': a.finished_at.isoformat() if a.finished_at else None,
+                'outcome': a.outcome or 'running',
+                'duration_seconds': dur,
+            })
+
+        data.update({
+            'kwargs': getattr(job, 'kwargs', None) or {},
+            'output': getattr(job, 'output', None) or '',
+            'traceback': getattr(job, 'traceback', None) or '',
+            'meta': getattr(job, 'meta', None) or {},
+            'dependencies': getattr(job, 'dependencies', None) or [],
+            'runs': getattr(job, 'runs', None) or [],
+            'attempts': attempts,
+            'retry_backoff': getattr(job, 'retry_backoff', None),
+            'allow_parallel': getattr(job, 'allow_parallel', None),
+            'ttl': getattr(job, 'ttl', None),
+            'result_ttl': getattr(job, 'result_ttl', None),
+            'failure_ttl': getattr(job, 'failure_ttl', None),
+            'on_success_path': getattr(job, 'on_success_path', None) or '',
+            'on_failure_path': getattr(job, 'on_failure_path', None) or '',
+            'scheduled_task_id': getattr(job, 'scheduled_task_id', None),
+        })
+    return data
+
+
+@staff_required_json
+def api_jobs_explorer(request):
+    """GET /admin/api/sqlery/jobs/
+
+    Full-lifecycle paginated job explorer (all, queued, scheduled, running, success, failed, archived).
+    """
+    try:
+        now = timezone.now()
+        status = dash_contract.normalize_lifecycle_status(request.GET.get('status'))
+        queue_name = (request.GET.get('queue') or '').strip()
+        search = (request.GET.get('q') or '').strip()
+        try:
+            raw_limit = int(request.GET.get('limit', 25))
+        except (TypeError, ValueError):
+            raw_limit = 25
+        try:
+            raw_offset = int(request.GET.get('offset', 0))
+        except (TypeError, ValueError):
+            raw_offset = 0
+        limit, offset = dash_contract.clamp_page_window(raw_limit, raw_offset)
+
+        # Aggregated lifecycle counts (single fast GROUP BY + scheduled count)
+        counts = {
+            'all': 0,
+            'queued': 0,
+            'scheduled': 0,
+            'running': 0,
+            'success': 0,
+            'failed': 0,
+            'archived': 0,
+        }
+        for row in JobAll.objects.values('status').annotate(c=Count('id')):
+            st = row['status']
+            c = row['c']
+            counts['all'] += c
+            if st in counts:
+                counts[st] = c
+        counts['scheduled'] = QueuedJob.objects.filter(
+            status='queued', scheduled_at__gt=now
+        ).count()
+
+        qs = JobAll.objects.all()
+        if queue_name:
+            qs = qs.filter(queue_name=queue_name)
+
+        if status == 'scheduled':
+            qs = qs.filter(status='queued', scheduled_at__gt=now).order_by('scheduled_at', '-priority', 'id')
+        elif status == 'queued':
+            qs = qs.filter(status='queued').filter(
+                Q(scheduled_at__isnull=True) | Q(scheduled_at__lte=now)
+            ).order_by('-priority', 'created_at', 'id')
+        elif status in ('running', 'success', 'failed', 'archived'):
+            qs = qs.filter(status=status).order_by('-created_at', '-id')
+        else:
+            qs = qs.order_by('-created_at', '-id')
+
+        if search:
+            q_filter = (
+                Q(task_path__icontains=search)
+                | Q(queue_name__icontains=search)
+                | Q(error__icontains=search)
+                | Q(job_name__icontains=search)
+            )
+            if search.isdigit():
+                q_filter |= Q(id=int(search))
+            qs = qs.filter(q_filter)
+
+        total = qs.count()
+        page_rows = list(qs[offset : offset + limit])
+        items = [_serialize_django_job(j, now, include_detail=False) for j in page_rows]
+
+        return JsonResponse({
+            'items': items,
+            'total': total,
+            'counts': counts,
+            'limit': limit,
+            'offset': offset,
+            'status': status,
+            'queue': queue_name,
+            'q': search,
+        })
+    except Exception as e:
+        logger.error(f"Failed to fetch jobs explorer: {e}")
+        return JsonResponse({'error': str(e)}, status=500)
+
+
+@staff_required_json
+def api_job_detail(request, job_id):
+    """GET /admin/api/sqlery/jobs/<job_id>/detail/
+
+    Full job inspector payload (kwargs, output, error, traceback, attempts, timings).
+    """
+    try:
+        now = timezone.now()
+        job = QueuedJob.objects.filter(id=job_id).first()
+        if job is not None:
+            try:
+                job.show_running(job.open_attempt())
+            except Exception:
+                pass
+        else:
+            job = JobHistory.objects.filter(id=job_id).first()
+
+        if job is None:
+            return JsonResponse({'error': 'Job not found'}, status=404)
+
+        return JsonResponse(_serialize_django_job(job, now, include_detail=True))
+    except Exception as e:
+        logger.error(f"Failed to fetch job detail {job_id}: {e}")
+        return JsonResponse({'error': str(e)}, status=500)
+
+
+@staff_required_json
+def api_retry_job(request, job_id):
+    """POST /admin/api/sqlery/jobs/<job_id>/retry/
+
+    Clone and re-enqueue a job immediately.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed'}, status=405)
+    try:
+        job = QueuedJob.objects.filter(id=job_id).first() or JobHistory.objects.filter(id=job_id).first()
+        if job is None:
+            return JsonResponse({'error': 'Job not found'}, status=404)
+
+        new_job = QueuedJob.objects.create(
+            task_path=job.task_path,
+            kwargs=getattr(job, 'kwargs', None) or {},
+            queue_name=job.queue_name,
+            priority=job.priority,
+            status='queued',
+            scheduled_at=None,
+            max_retries=getattr(job, 'max_retries', 0) or 0,
+            retry_backoff=getattr(job, 'retry_backoff', 1.0) or 1.0,
+            allow_parallel=getattr(job, 'allow_parallel', False),
+            timeout_seconds=getattr(job, 'timeout_seconds', None),
+            tags=getattr(job, 'tags', None) or [],
+            parent_job_id=job.id,
+        )
+        return JsonResponse({
+            'success': True,
+            'job_id': job_id,
+            'new_job_id': new_job.id,
+        })
+    except Exception as e:
+        logger.error(f"Failed to retry job {job_id}: {e}")
+        return JsonResponse({'error': str(e)}, status=500)

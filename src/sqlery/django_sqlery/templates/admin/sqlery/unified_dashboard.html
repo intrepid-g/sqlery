@@ -90,6 +90,85 @@ Task Queue Management{% endblock %} {% block extrahead %}
         </div>
     </div>
 
+    <!-- Full-Lifecycle Job Explorer -->
+    <div class="tasks-section module" id="jobs-explorer-section">
+        <div class="section-header" style="flex-wrap: wrap; gap: 0.75rem;">
+            <div>
+                <h2>Job Lifecycle Explorer</h2>
+                <span class="explorer-hint">Click any job to inspect arguments, output, traceback &amp; attempts</span>
+            </div>
+            <div class="explorer-controls">
+                <select id="explorer-queue-filter" onchange="onExplorerFilterChange()">
+                    <option value="">All queues</option>
+                </select>
+                <input
+                    id="explorer-search"
+                    type="search"
+                    placeholder="Search task, ID, error..."
+                    oninput="onExplorerSearchInput(this.value)"
+                />
+            </div>
+        </div>
+
+        <div class="lifecycle-tabs" id="explorer-tabs">
+            <button type="button" class="lc-tab active" data-tab="all" onclick="selectExplorerTab('all')">All <span class="lc-count" id="lc-cnt-all">0</span></button>
+            <button type="button" class="lc-tab" data-tab="queued" onclick="selectExplorerTab('queued')">Queued <span class="lc-count" id="lc-cnt-queued">0</span></button>
+            <button type="button" class="lc-tab" data-tab="scheduled" onclick="selectExplorerTab('scheduled')">Scheduled <span class="lc-count" id="lc-cnt-scheduled">0</span></button>
+            <button type="button" class="lc-tab" data-tab="running" onclick="selectExplorerTab('running')">Running <span class="lc-count" id="lc-cnt-running">0</span></button>
+            <button type="button" class="lc-tab" data-tab="success" onclick="selectExplorerTab('success')">Succeeded <span class="lc-count" id="lc-cnt-success">0</span></button>
+            <button type="button" class="lc-tab" data-tab="failed" onclick="selectExplorerTab('failed')">Failed <span class="lc-count" id="lc-cnt-failed">0</span></button>
+            <button type="button" class="lc-tab" data-tab="archived" onclick="selectExplorerTab('archived')">Archived <span class="lc-count" id="lc-cnt-archived">0</span></button>
+        </div>
+
+        <table class="tasks-table" id="jobs-explorer-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Task / Details</th>
+                    <th>Queue</th>
+                    <th>Status</th>
+                    <th>Wait / Duration</th>
+                    <th>Worker</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody id="explorer-tbody">
+                <tr>
+                    <td colspan="7" style="text-align: center; padding: 1.5rem">Loading jobs...</td>
+                </tr>
+            </tbody>
+        </table>
+        <div class="explorer-pager">
+            <span id="explorer-pager-info">Showing 0 of 0</span>
+            <div style="display:flex; gap: 0.4rem;">
+                <button type="button" class="btn-sm" id="explorer-prev" onclick="changeExplorerPage(-1)" disabled>&larr; Prev</button>
+                <button type="button" class="btn-sm" id="explorer-next" onclick="changeExplorerPage(1)" disabled>Next &rarr;</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Slide-over Job Inspector Drawer -->
+    <div id="job-inspector-backdrop" class="inspector-backdrop" onclick="closeJobInspector()"></div>
+    <aside id="job-inspector-drawer" class="inspector-drawer" aria-hidden="true">
+        <div class="inspector-header">
+            <div>
+                <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.25rem;">
+                    <span class="mono" id="ji-id">#-</span>
+                    <span class="lc-badge" id="ji-status">-</span>
+                    <span class="mono" id="ji-queue" style="opacity:0.75"></span>
+                </div>
+                <div class="inspector-title mono" id="ji-task">Loading...</div>
+            </div>
+            <div style="display:flex; gap:0.4rem; flex-shrink:0;">
+                <button type="button" class="btn-sm btn-retry" id="ji-retry-btn" onclick="retryActiveInspectorJob()">Retry</button>
+                <button type="button" class="btn-sm" onclick="closeJobInspector()">&times; Close</button>
+            </div>
+        </div>
+        <div class="inspector-body" id="ji-body">
+            <div style="text-align:center; padding:2rem; opacity:0.7;">Select a job to inspect</div>
+        </div>
+    </aside>
+
     <!-- Worker Pool Status -->
     <div class="tasks-section module" id="workers-section">
         <div class="section-header">
@@ -275,6 +354,9 @@ Task Queue Management{% endblock %} {% block extrahead %}
         stopJobUrl: '{% url "sqlery:api_stop_job" job_id=0 %}',
         enqueueJobNowUrl: '{% url "sqlery:api_enqueue_job_now" job_id=0 %}',
         archiveScheduledJobsUrl: '{% url "sqlery:api_archive_scheduled_jobs" %}',
+        jobsExplorerUrl: '{% url "sqlery:api_jobs_explorer" %}',
+        jobDetailUrl: '{% url "sqlery:api_job_detail" job_id=0 %}',
+        retryJobUrl: '{% url "sqlery:api_retry_job" job_id=0 %}',
         {# REGRESSION 2026-06-16: QueuedJob composite PK cannot be registered in admin (Django 6.0), so these #}
         {#   admin URLs may not resolve — use {% url ... as %} (empty string on failure) instead of hard reverse. #}
         {% url "admin:sqlery_queuedjob_change" 0 as queuedjob_change_url %}

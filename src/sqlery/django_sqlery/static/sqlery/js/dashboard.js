@@ -1893,19 +1893,312 @@ async function executeBulkAction() {
     refreshAll();
 }
 
-// Refresh both stats and tasks
+// ============================================================================
+// Full-Lifecycle Job Explorer & Slide-Over Inspector
+// ============================================================================
+let explorerTab = 'all';
+let explorerQueue = '';
+let explorerSearch = '';
+let explorerOffset = 0;
+const explorerPageSize = 25;
+let explorerTotal = 0;
+let explorerController = null;
+let explorerSearchTimer = null;
+let explorerLastSig = '';
+let activeInspectorJobId = null;
+
+function _fmtDur(sec) {
+    if (sec == null || isNaN(sec)) return '—';
+    if (sec < 1) return Math.round(sec * 1000) + 'ms';
+    if (sec < 60) return Number(sec).toFixed(1) + 's';
+    const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+    return m < 60 ? `${m}m ${s}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function selectExplorerTab(tab) {
+    explorerTab = tab;
+    explorerOffset = 0;
+    document.querySelectorAll('#explorer-tabs .lc-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    updateJobsExplorer();
+}
+
+function onExplorerFilterChange() {
+    const sel = document.getElementById('explorer-queue-filter');
+    explorerQueue = sel ? sel.value : '';
+    explorerOffset = 0;
+    updateJobsExplorer();
+}
+
+function onExplorerSearchInput(val) {
+    explorerSearch = val || '';
+    explorerOffset = 0;
+    clearTimeout(explorerSearchTimer);
+    explorerSearchTimer = setTimeout(() => updateJobsExplorer(), 180);
+}
+
+function changeExplorerPage(dir) {
+    const next = explorerOffset + dir * explorerPageSize;
+    if (next < 0 || next >= explorerTotal) return;
+    explorerOffset = next;
+    updateJobsExplorer();
+}
+
+async function updateJobsExplorer() {
+    if (!_urlOk(DASHBOARD_CONFIG.jobsExplorerUrl)) return;
+    const tbody = document.getElementById('explorer-tbody');
+    if (!tbody) return;
+
+    if (explorerController) explorerController.abort();
+    explorerController = new AbortController();
+
+    const params = new URLSearchParams({
+        status: explorerTab,
+        limit: String(explorerPageSize),
+        offset: String(explorerOffset),
+    });
+    if (explorerQueue) params.set('queue', explorerQueue);
+    if (explorerSearch) params.set('q', explorerSearch);
+
+    try {
+        const resp = await fetch(DASHBOARD_CONFIG.jobsExplorerUrl + '?' + params.toString(), {
+            signal: explorerController.signal,
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        // Sync queue filter dropdown from lastStatsData if available
+        const qSel = document.getElementById('explorer-queue-filter');
+        if (qSel && lastStatsData && lastStatsData.queues) {
+            const qNames = lastStatsData.queues.map(q => q.name).sort();
+            const qSig = qNames.join(',');
+            if (qSel.dataset.sig !== qSig) {
+                qSel.dataset.sig = qSig;
+                const prev = qSel.value;
+                qSel.innerHTML = '<option value="">All queues</option>' +
+                    qNames.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+                if (qNames.includes(prev)) qSel.value = prev;
+            }
+        }
+
+        if (data.counts) {
+            Object.entries(data.counts).forEach(([k, v]) => {
+                const el = document.getElementById('lc-cnt-' + k);
+                if (el) el.textContent = v;
+            });
+        }
+
+        const items = data.items || [];
+        explorerTotal = data.total ?? items.length;
+
+        const html = items.length ? items.map(j => {
+            const badgeCls = j.is_scheduled ? 'scheduled' : (j.status || 'archived');
+            const statusText = j.is_scheduled ? 'scheduled' : j.status;
+            const retryBadge = (j.max_retries > 0 || j.retry_count > 0)
+                ? ` <span class="lc-badge archived">${j.retry_count}/${j.max_retries}</span>` : '';
+            const tagsHtml = (j.tags || []).slice(0, 3).map(t => `<span class="lc-tag">${escapeHtml(t)}</span>`).join(' ');
+            const waitStr = j.queue_wait_seconds != null ? `wait ${_fmtDur(j.queue_wait_seconds)}` : '';
+            const runStr = j.running_seconds != null
+                ? `run ${_fmtDur(j.running_seconds)}`
+                : (j.duration_seconds != null ? `run ${_fmtDur(j.duration_seconds)}` : '—');
+            const timing = [waitStr, runStr].filter(Boolean).join(' · ');
+            const errHtml = j.error ? `<div class="lc-err-preview" title="${escapeHtml(j.error)}">${escapeHtml(j.error)}</div>` : '';
+            const canCancel = j.status === 'queued' || j.status === 'running';
+
+            return `
+                <tr onclick="openJobInspector(${j.id})">
+                    <td class="mono">#${j.id}</td>
+                    <td>
+                        <div class="mono" style="font-weight:600">${escapeHtml(j.task_name || j.task_path)}</div>
+                        ${j.task_name && j.task_name !== j.task_path ? `<div class="mono" style="font-size:0.72rem;opacity:0.7">${escapeHtml(j.task_path)}</div>` : ''}
+                        ${tagsHtml ? `<div style="margin-top:2px;display:flex;gap:4px;flex-wrap:wrap">${tagsHtml}</div>` : ''}
+                        ${errHtml}
+                    </td>
+                    <td class="mono">${escapeHtml(j.queue_name)} <span style="opacity:0.65">p${j.priority ?? 0}</span></td>
+                    <td><span class="lc-badge ${badgeCls}">${escapeHtml(statusText)}</span>${retryBadge}</td>
+                    <td class="mono">${escapeHtml(timing)}</td>
+                    <td class="mono">${j.worker_id ? escapeHtml(String(j.worker_id).slice(0, 10)) : '—'}</td>
+                    <td onclick="event.stopPropagation()" style="white-space:nowrap">
+                        <button type="button" class="btn-sm" onclick="openJobInspector(${j.id})">Inspect</button>
+                        <button type="button" class="btn-sm btn-retry" onclick="retryJobFromExplorer(${j.id})">Retry</button>
+                        ${canCancel ? `<button type="button" class="btn-sm btn-cancel" onclick="cancelJobFromExplorer(${j.id}, '${j.status}')">Cancel</button>` : ''}
+                    </td>
+                </tr>`;
+        }).join('') : `<tr><td colspan="7" style="text-align:center;padding:1.5rem;opacity:0.7">No ${escapeHtml(explorerTab)} jobs found</td></tr>`;
+
+        if (html !== explorerLastSig) {
+            explorerLastSig = html;
+            tbody.innerHTML = html;
+        }
+
+        const start = explorerTotal === 0 ? 0 : explorerOffset + 1;
+        const end = Math.min(explorerOffset + items.length, explorerTotal);
+        const info = document.getElementById('explorer-pager-info');
+        if (info) info.textContent = `Showing ${start}–${end} of ${explorerTotal}`;
+        const prevBtn = document.getElementById('explorer-prev');
+        const nextBtn = document.getElementById('explorer-next');
+        if (prevBtn) prevBtn.disabled = explorerOffset <= 0;
+        if (nextBtn) nextBtn.disabled = explorerOffset + explorerPageSize >= explorerTotal;
+    } catch (e) {
+        if (e.name !== 'AbortError') console.error('Jobs explorer error:', e);
+    }
+}
+
+async function openJobInspector(jobId) {
+    if (!_urlOk(DASHBOARD_CONFIG.jobDetailUrl)) return;
+    activeInspectorJobId = jobId;
+    document.getElementById('job-inspector-backdrop').classList.add('open');
+    document.getElementById('job-inspector-drawer').classList.add('open');
+    document.getElementById('ji-id').textContent = '#' + jobId;
+    document.getElementById('ji-body').innerHTML = '<div style="text-align:center;padding:2rem;opacity:0.7">Loading job details...</div>';
+
+    try {
+        const url = DASHBOARD_CONFIG.jobDetailUrl.replace('/0/', `/${jobId}/`);
+        const resp = await fetch(url);
+        if (!resp.ok) {
+            document.getElementById('ji-body').innerHTML = `<div style="text-align:center;padding:2rem">Job #${jobId} not found</div>`;
+            return;
+        }
+        const j = await resp.json();
+        document.getElementById('ji-id').textContent = '#' + j.id;
+        document.getElementById('ji-task').textContent = j.task_path || '';
+        document.getElementById('ji-queue').textContent = `${j.queue_name} · p${j.priority ?? 0}`;
+        const stEl = document.getElementById('ji-status');
+        stEl.className = 'lc-badge ' + (j.is_scheduled ? 'scheduled' : (j.status || 'archived'));
+        stEl.textContent = j.is_scheduled ? 'scheduled' : j.status;
+
+        const attempts = j.attempts || [];
+        const attemptsHtml = attempts.length ? `
+            <table class="tasks-table" style="margin-top:0">
+                <thead><tr><th>#</th><th>Outcome</th><th>Worker / PID</th><th>Claimed</th><th>Duration</th></tr></thead>
+                <tbody>
+                    ${attempts.map(a => `
+                        <tr>
+                            <td class="mono">${a.id}</td>
+                            <td><span class="lc-badge ${a.outcome === 'success' ? 'success' : a.outcome === 'failed' ? 'failed' : 'running'}">${escapeHtml(a.outcome)}</span></td>
+                            <td class="mono">${escapeHtml((a.worker_id || '').slice(0, 10))}${a.worker_pid ? ' :' + a.worker_pid : ''}</td>
+                            <td class="mono">${a.claimed_at ? escapeHtml(formatTimestamp(a.claimed_at)) : '—'}</td>
+                            <td class="mono">${_fmtDur(a.duration_seconds)}</td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>` : '<div style="opacity:0.7;font-size:0.82rem">No attempt records</div>';
+
+        document.getElementById('ji-body').innerHTML = `
+            <div class="ji-section">
+                <h4>Lifecycle &amp; Timings</h4>
+                <div class="ji-grid">
+                    <div class="ji-box"><div class="k">Created</div><div class="v mono">${j.created_at ? escapeHtml(formatTimestamp(j.created_at)) : '—'}</div></div>
+                    <div class="ji-box"><div class="k">Started</div><div class="v mono">${j.started_at ? escapeHtml(formatTimestamp(j.started_at)) : '—'}</div></div>
+                    <div class="ji-box"><div class="k">Finished</div><div class="v mono">${j.finished_at ? escapeHtml(formatTimestamp(j.finished_at)) : '—'}</div></div>
+                    <div class="ji-box"><div class="k">Queue Wait</div><div class="v">${_fmtDur(j.queue_wait_seconds)}</div></div>
+                    <div class="ji-box"><div class="k">Execution</div><div class="v">${_fmtDur(j.running_seconds ?? j.duration_seconds)}</div></div>
+                    <div class="ji-box"><div class="k">Retries</div><div class="v">${j.retry_count ?? 0} / ${j.max_retries ?? 0}</div></div>
+                    <div class="ji-box"><div class="k">Worker</div><div class="v mono">${escapeHtml(j.worker_id || '—')}</div></div>
+                    <div class="ji-box"><div class="k">Timeout</div><div class="v">${j.timeout_seconds ? j.timeout_seconds + 's' : 'None'}</div></div>
+                    <div class="ji-box"><div class="k">Parent Job</div><div class="v mono">${j.parent_job_id ? `<a href="#" onclick="event.preventDefault();openJobInspector(${j.parent_job_id})">#${j.parent_job_id}</a>` : '—'}</div></div>
+                </div>
+                ${j.termination_reason ? `<div style="margin-top:0.5rem"><span class="lc-badge failed">Termination: ${escapeHtml(j.termination_reason)}</span></div>` : ''}
+            </div>
+            ${j.error || j.traceback ? `
+            <div class="ji-section">
+                <h4>Error &amp; Traceback</h4>
+                ${j.error ? `<pre class="ji-pre err" style="margin-bottom:0.5rem">${escapeHtml(j.error)}</pre>` : ''}
+                ${j.traceback ? `<pre class="ji-pre err">${escapeHtml(j.traceback)}</pre>` : ''}
+            </div>` : ''}
+            <div class="ji-section">
+                <h4>Arguments (kwargs)</h4>
+                <pre class="ji-pre">${escapeHtml(JSON.stringify(j.kwargs || {}, null, 2))}</pre>
+            </div>
+            ${j.output ? `
+            <div class="ji-section">
+                <h4>Output / Result</h4>
+                <pre class="ji-pre">${escapeHtml(j.output)}</pre>
+            </div>` : ''}
+            <div class="ji-section">
+                <h4>Execution Attempts (${attempts.length})</h4>
+                ${attemptsHtml}
+            </div>
+        `;
+    } catch (e) {
+        document.getElementById('ji-body').innerHTML = `<div style="padding:1rem;color:#b91c1c">Error loading job: ${escapeHtml(e.message)}</div>`;
+    }
+}
+
+function closeJobInspector() {
+    activeInspectorJobId = null;
+    const bd = document.getElementById('job-inspector-backdrop');
+    const dr = document.getElementById('job-inspector-drawer');
+    if (bd) bd.classList.remove('open');
+    if (dr) dr.classList.remove('open');
+}
+
+async function retryJobFromExplorer(jobId) {
+    if (!_urlOk(DASHBOARD_CONFIG.retryJobUrl)) return;
+    try {
+        const url = DASHBOARD_CONFIG.retryJobUrl.replace('/0/', `/${jobId}/`);
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success) {
+            showToast('Job retried', `Enqueued new job #${data.new_job_id} from #${jobId}`, 'success');
+            refreshAll();
+        } else {
+            showToast('Retry failed', data.error || 'Unknown error', 'error');
+        }
+    } catch (e) {
+        showToast('Retry failed', e.message, 'error');
+    }
+}
+
+function retryActiveInspectorJob() {
+    if (activeInspectorJobId) retryJobFromExplorer(activeInspectorJobId);
+}
+
+async function cancelJobFromExplorer(jobId, status) {
+    const urlTpl = status === 'running' ? DASHBOARD_CONFIG.stopJobUrl : DASHBOARD_CONFIG.removeQueuedJobUrl;
+    if (!_urlOk(urlTpl)) return;
+    try {
+        const url = urlTpl.replace('/0/', `/${jobId}/`);
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+        });
+        if (resp.ok) {
+            showToast('Job cancelled', `Cancelled job #${jobId}`, 'success');
+            refreshAll();
+        } else {
+            const data = await resp.json().catch(() => ({}));
+            showToast('Cancel failed', data.error || resp.statusText, 'error');
+        }
+    } catch (e) {
+        showToast('Cancel failed', e.message, 'error');
+    }
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && activeInspectorJobId) closeJobInspector();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !autoRefreshPaused) refreshAll();
+});
+
+// Refresh stats, tasks, feed, and lifecycle job explorer
 async function refreshAll() {
     if (isRefreshing) return;
     isRefreshing = true;
 
-    await Promise.all([updateStats(), updateTasks(), pollFeed()]);
+    await Promise.all([updateStats(), updateTasks(), pollFeed(), updateJobsExplorer()]);
 
     isRefreshing = false;
 }
 
-// Auto-refresh every 3 seconds (respects pause)
+// Auto-refresh every 3 seconds (respects pause and tab visibility)
 autoRefreshInterval = setInterval(() => {
-    if (!autoRefreshPaused) refreshAll();
+    if (!autoRefreshPaused && !document.hidden) refreshAll();
 }, 3000);
 
 // Initialize timezone toggle button text

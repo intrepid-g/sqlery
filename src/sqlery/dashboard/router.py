@@ -9,7 +9,7 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,10 @@ class PurgeQueueRequest(BaseModel):
 class BulkRetryRequest(BaseModel):
     queue_name: str | None = None
     limit: int = Field(default=100, ge=1, le=10000)
+
+
+class RetryJobRequest(BaseModel):
+    job_id: str = Field(..., min_length=1)
 
 
 class CancelJobRequest(BaseModel):
@@ -103,6 +107,45 @@ async def api_v2_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.get("/jobs")
+async def api_v2_jobs(
+    status: str = Query(default="all"),
+    queue: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    stuck_threshold: int = Query(default=300, ge=1),
+) -> dict[str, Any]:
+    """Full-lifecycle job explorer with status tabs, queue filter, search, and pagination."""
+    backend = get_dashboard_backend()
+    return await asyncio.to_thread(
+        backend.list_jobs,
+        status,
+        queue,
+        q,
+        limit,
+        offset,
+        stuck_threshold,
+    )
+
+
+@router.get("/jobs/{job_id}")
+async def api_v2_job_detail(job_id: str) -> dict[str, Any]:
+    """Full job detail for the slide-over inspector (kwargs, output, traceback, attempts, timings)."""
+    backend = get_dashboard_backend()
+    detail = await asyncio.to_thread(backend.get_job_detail, job_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+    return detail
+
+
+@router.post("/unclog/retry-job")
+async def api_v2_retry_job(req: RetryJobRequest) -> dict[str, Any]:
+    """Retry/re-enqueue a single job."""
+    backend = get_dashboard_backend()
+    return await asyncio.to_thread(backend.retry_job, req.job_id)
 
 
 @router.get("/stuck")

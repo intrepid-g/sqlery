@@ -33,9 +33,10 @@ def called_names(files) -> set[str]:
     return names
 
 
-def test_the_contract_has_the_ten_parties():
+def test_the_contract_has_the_eleven_parties():
     assert PARTIES == [
         "config",
+        "dashboard",
         "database",
         "dead_worker_reaper",
         "lease_holder",

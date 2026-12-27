@@ -26,6 +26,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from ..contract import dashboard as dash_contract
 from .backend import DashboardBackend
 
 
@@ -95,6 +96,7 @@ class CeleryDashboardBackend(DashboardBackend):
             "recover_stuck": True,
             "purge_queue": True,
             "bulk_retry": False,
+            "retry_job": False,
             "cancel_job": True,
             "clear_dead_workers": False,
             "pause_queue": True,
@@ -103,6 +105,7 @@ class CeleryDashboardBackend(DashboardBackend):
             "autoscale": True,
             "pool_restart": True,
             "solar_tasks": True,
+            "job_inspector": True,
         }
 
     def _inspect(self) -> Any:
@@ -317,9 +320,11 @@ class CeleryDashboardBackend(DashboardBackend):
             "status": status,
             "counts": {
                 "queued": queued_total,
+                "scheduled": total_scheduled,
                 "running": total_active,
                 "success": total_processed,
                 "failed": total_revoked,
+                "archived": 0,
                 "total": enqueued_total,
                 "stuck": len(stuck_jobs),
             },
@@ -331,6 +336,136 @@ class CeleryDashboardBackend(DashboardBackend):
             "throughput": tp,
             "capabilities": self.capabilities,
         }
+
+    def list_jobs(
+        self,
+        status: str = "all",
+        queue_name: str | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        stuck_threshold_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """List active, reserved (queued), scheduled, and stuck Celery tasks."""
+        status_norm = dash_contract.normalize_lifecycle_status(status)
+        q_filter = queue_name.strip() if queue_name else None
+        search_norm = (search or "").strip().lower()
+        limit, offset = dash_contract.clamp_page_window(limit, offset)
+
+        active_map = self._safe_inspect("active")
+        reserved_map = self._safe_inspect("reserved")
+        scheduled_map = self._safe_inspect("scheduled")
+        now_ts = time.time()
+
+        items: list[dict[str, Any]] = []
+        counts = {"all": 0, "queued": 0, "scheduled": 0, "running": 0, "success": 0, "failed": 0, "archived": 0, "stuck": 0}
+
+        for wname, tasks in active_map.items():
+            for t in tasks or []:
+                qname = (t.get("delivery_info") or {}).get("routing_key", "celery")
+                ts = t.get("time_start")
+                age = int(now_ts - float(ts)) if ts else None
+                is_stuck = age is not None and age >= stuck_threshold_seconds
+                counts["running"] += 1
+                if is_stuck:
+                    counts["stuck"] += 1
+                if status_norm in ("all", "running") or (status_norm == "stuck" and is_stuck):
+                    items.append({
+                        "id": str(t.get("id", "")),
+                        "task_path": t.get("name", ""),
+                        "queue_name": qname,
+                        "status": "running",
+                        "is_scheduled": False,
+                        "priority": (t.get("delivery_info") or {}).get("priority", 0),
+                        "worker_id": wname,
+                        "started_at": datetime.fromtimestamp(float(ts), tz=UTC).isoformat() if ts else None,
+                        "running_seconds": age,
+                        "stuck_reason": f"running_over_{stuck_threshold_seconds}s" if is_stuck else None,
+                        "kwargs": t.get("kwargs", {}),
+                        "args": t.get("args", []),
+                        "error": "",
+                        "retry_count": 0,
+                        "max_retries": 0,
+                        "tags": [],
+                    })
+
+        for wname, tasks in reserved_map.items():
+            for t in tasks or []:
+                qname = (t.get("delivery_info") or {}).get("routing_key", "celery")
+                counts["queued"] += 1
+                if status_norm in ("all", "queued"):
+                    items.append({
+                        "id": str(t.get("id", "")),
+                        "task_path": t.get("name", ""),
+                        "queue_name": qname,
+                        "status": "queued",
+                        "is_scheduled": False,
+                        "priority": (t.get("delivery_info") or {}).get("priority", 0),
+                        "worker_id": wname,
+                        "kwargs": t.get("kwargs", {}),
+                        "args": t.get("args", []),
+                        "error": "",
+                        "retry_count": 0,
+                        "max_retries": 0,
+                        "tags": [],
+                    })
+
+        for wname, tasks in scheduled_map.items():
+            for entry in tasks or []:
+                req = entry.get("request") or {}
+                qname = (req.get("delivery_info") or {}).get("routing_key", "celery")
+                counts["scheduled"] += 1
+                if status_norm in ("all", "scheduled"):
+                    items.append({
+                        "id": str(req.get("id", "")),
+                        "task_path": req.get("name", ""),
+                        "queue_name": qname,
+                        "status": "queued",
+                        "is_scheduled": True,
+                        "scheduled_at": entry.get("eta"),
+                        "priority": (req.get("delivery_info") or {}).get("priority", 0),
+                        "worker_id": wname,
+                        "kwargs": req.get("kwargs", {}),
+                        "args": req.get("args", []),
+                        "error": "",
+                        "retry_count": 0,
+                        "max_retries": 0,
+                        "tags": [],
+                    })
+
+        counts["all"] = counts["running"] + counts["queued"] + counts["scheduled"]
+        if q_filter:
+            items = [j for j in items if j.get("queue_name") == q_filter]
+        if search_norm:
+            items = [
+                j for j in items
+                if dash_contract.matches_job_search(
+                    search_norm,
+                    j.get("id", ""),
+                    j.get("task_path", ""),
+                    j.get("job_name"),
+                    j.get("queue_name", ""),
+                    j.get("error", ""),
+                    j.get("tags") or [],
+                )
+            ]
+        return {
+            "items": items[offset : offset + limit],
+            "total": len(items),
+            "counts": counts,
+            "limit": limit,
+            "offset": offset,
+            "status": status_norm,
+            "queue_name": q_filter,
+            "search": search or "",
+        }
+
+    def get_job_detail(self, job_id: str) -> dict[str, Any] | None:
+        listed = self.list_jobs(status="all", limit=200)
+        for item in listed["items"]:
+            if item["id"] == str(job_id):
+                return item
+        return None
 
     def recover_stuck_jobs(
         self,

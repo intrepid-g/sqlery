@@ -6,10 +6,11 @@
   <title>sqlery Pro Dashboard</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --surface-2: #334155;
-      --border: #334155;
+      --bg: #0b1120;
+      --surface: #131c31;
+      --surface-2: #1e293b;
+      --surface-3: #283548;
+      --border: #273449;
       --text: #f8fafc;
       --muted: #94a3b8;
       --green: #22c55e;
@@ -17,6 +18,7 @@
       --red: #ef4444;
       --blue: #38bdf8;
       --purple: #a78bfa;
+      --slate: #64748b;
       --radius: 10px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -24,80 +26,205 @@
       font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.5;
-      padding: 20px;
+      line-height: 1.45;
+      padding: 18px 20px 40px;
     }
-    .container { max-width: 1400px; margin: 0 auto; }
+    .container { max-width: 1480px; margin: 0 auto; }
     header {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+      gap: 12px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand h1 { font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
     .badge {
-      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
-      border-radius: 999px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase;
-      background: var(--surface-2); color: var(--text);
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+      border-radius: 999px; font-size: 0.72rem; font-weight: 600; text-transform: uppercase;
+      background: var(--surface-2); color: var(--text); white-space: nowrap;
     }
-    .badge.healthy { background: rgba(34,197,94,.16); color: var(--green); }
-    .badge.degraded { background: rgba(245,158,11,.16); color: var(--amber); }
-    .badge.clogged { background: rgba(239,68,68,.2); color: var(--red); }
+    .badge.healthy, .badge.success { background: rgba(34,197,94,.16); color: var(--green); }
+    .badge.degraded, .badge.queued, .badge.scheduled { background: rgba(245,158,11,.16); color: var(--amber); }
+    .badge.clogged, .badge.failed, .badge.stuck { background: rgba(239,68,68,.2); color: var(--red); }
+    .badge.running, .badge.celery { background: rgba(56,189,248,.16); color: var(--blue); }
     .badge.solar { background: rgba(245,158,11,.18); color: #fbbf24; }
-    .badge.celery { background: rgba(56,189,248,.16); color: var(--blue); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .badge.archived { background: rgba(148,163,184,.16); color: var(--muted); }
+    .badge.tag { background: rgba(167,139,250,.15); color: var(--purple); text-transform: none; font-weight: 500; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    input[type="search"], input[type="number"] {
+    input[type="search"], input[type="number"], select {
       background: var(--surface); border: 1px solid var(--border); color: var(--text);
-      padding: 6px 10px; border-radius: 6px; font-size: 0.85rem;
+      padding: 6px 10px; border-radius: 6px; font-size: 0.83rem; outline: none;
     }
+    input[type="search"]:focus, select:focus { border-color: var(--blue); }
     button {
       background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
-      padding: 6px 12px; border-radius: 6px; font-size: 0.82rem; font-weight: 600;
-      cursor: pointer; transition: opacity .12s, background .12s;
+      padding: 6px 11px; border-radius: 6px; font-size: 0.8rem; font-weight: 600;
+      cursor: pointer; transition: background .12s, border-color .12s, opacity .12s;
     }
-    button:hover { opacity: .9; }
+    button:hover { background: var(--surface-3); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
     button.primary { background: #0284c7; border-color: #0369a1; }
-    button.danger { background: #b91c1c; border-color: #991b1b; }
-    button.warn { background: #b45309; border-color: #92400e; }
-    button.sm { padding: 3px 8px; font-size: 0.75rem; }
-    .grid-4 {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px; margin-bottom: 18px;
+    button.primary:hover { background: #0369a1; }
+    button.danger { background: #991b1b; border-color: #7f1d1d; }
+    button.danger:hover { background: #b91c1c; }
+    button.warn { background: #92400e; border-color: #78350f; }
+    button.warn:hover { background: #b45309; }
+    button.sm { padding: 3px 8px; font-size: 0.73rem; }
+
+    /* Lifecycle pipeline strip */
+    .pipeline {
+      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px; margin-bottom: 14px;
     }
+    @media (max-width: 900px) { .pipeline { grid-template-columns: repeat(3, 1fr); } }
+    .stage-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px 14px; cursor: pointer; transition: border-color .12s, transform .1s, background .12s;
+      position: relative; overflow: hidden;
+    }
+    .stage-card:hover { border-color: var(--blue); background: #17233b; }
+    .stage-card.active { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue) inset; }
+    .stage-card .stage-label {
+      font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+      color: var(--muted); display: flex; align-items: center; justify-content: space-between;
+    }
+    .stage-card .stage-val {
+      font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px;
+    }
+    .stage-card .stage-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
+    .stage-card[data-stage="queued"] .stage-val { color: var(--amber); }
+    .stage-card[data-stage="scheduled"] .stage-val { color: var(--purple); }
+    .stage-card[data-stage="running"] .stage-val { color: var(--blue); }
+    .stage-card[data-stage="success"] .stage-val { color: var(--green); }
+    .stage-card[data-stage="failed"] .stage-val { color: var(--red); }
+    .stage-card[data-stage="stuck"] .stage-val { color: #f87171; }
+
+    /* Throughput + Unclog strip */
+    .grid-tp {
+      display: grid; grid-template-columns: 1fr 2fr; gap: 14px; margin-bottom: 14px;
+    }
+    @media (max-width: 900px) { .grid-tp { grid-template-columns: 1fr; } }
     .grid-2 {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-      gap: 16px; margin-bottom: 18px;
+      gap: 14px; margin-bottom: 14px;
     }
     .card {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 16px;
+      border-radius: var(--radius); padding: 14px 16px;
     }
     .card h2 {
-      font-size: 0.9rem; font-weight: 600; color: var(--muted);
+      font-size: 0.82rem; font-weight: 600; color: var(--muted);
       text-transform: uppercase; letter-spacing: .04em; margin-bottom: 10px;
-      display: flex; align-items: center; justify-content: space-between;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
-    .metric { font-size: 1.9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
-    .sparkline-wrap { width: 100%; height: 96px; margin-top: 8px; }
+    .tp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .tp-box .tp-val { font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .tp-box .tp-lbl { font-size: 0.72rem; color: var(--muted); }
+    .sparkline-wrap { width: 100%; height: 74px; margin-top: 4px; display: block; }
+    .legend { display: flex; gap: 12px; font-size: 0.72rem; color: var(--muted); }
+    .legend span { display: inline-flex; align-items: center; gap: 4px; }
+
     .unclog-bar {
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-      background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.3);
-      border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
+      background: rgba(239,68,68,.07); border: 1px solid rgba(239,68,68,.25);
+      border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px;
     }
-    .unclog-bar strong { color: #fca5a5; margin-right: 6px; font-size: 0.85rem; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+    .unclog-bar strong { color: #fca5a5; margin-right: 4px; font-size: 0.8rem; }
+
+    /* Job Explorer */
+    .explorer-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 10px;
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+    .tab-btn {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 5px 10px; border-radius: 6px; font-size: 0.78rem; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--surface-2); }
+    .tab-btn.active { background: var(--surface-2); color: var(--text); border-color: var(--blue); }
+    .tab-count {
+      background: var(--bg); color: var(--muted); padding: 1px 6px;
+      border-radius: 999px; font-size: 0.7rem; font-variant-numeric: tabular-nums;
+    }
+    .tab-btn.active .tab-count { background: rgba(56,189,248,.18); color: var(--blue); }
+    .explorer-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.72rem; text-transform: uppercase; letter-spacing: .03em; }
     tr:last-child td { border-bottom: none; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
-    #toast {
-      position: fixed; bottom: 20px; right: 20px; background: var(--surface-2);
-      border: 1px solid var(--blue); color: var(--text); padding: 10px 16px;
-      border-radius: 8px; font-size: 0.85rem; display: none; z-index: 999;
-      box-shadow: 0 10px 25px rgba(0,0,0,.4);
+    tbody tr.clickable { cursor: pointer; transition: background .08s; }
+    tbody tr.clickable:hover { background: rgba(56,189,248,.07); }
+    tbody tr.selected { background: rgba(56,189,248,.14); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.77rem; }
+    .truncate { max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .err-preview { color: #fca5a5; font-size: 0.74rem; margin-top: 2px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pager {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+      font-size: 0.78rem; color: var(--muted);
     }
-    .empty { color: var(--muted); font-size: 0.85rem; padding: 12px 0; text-align: center; }
+
+    /* Slide-over Job Inspector Drawer */
+    .drawer-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,.55);
+      display: none; z-index: 900; backdrop-filter: blur(2px);
+    }
+    .drawer-backdrop.open { display: block; }
+    .drawer {
+      position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 96vw);
+      background: var(--surface); border-left: 1px solid var(--border);
+      z-index: 950; transform: translateX(100%); transition: transform .18s ease-out;
+      display: flex; flex-direction: column; box-shadow: -12px 0 36px rgba(0,0,0,.5);
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-header {
+      padding: 16px 20px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    }
+    .drawer-title { font-size: 1rem; font-weight: 700; word-break: break-all; }
+    .drawer-body { padding: 16px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; }
+    .drawer-section h3 {
+      font-size: 0.74rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+      margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between;
+    }
+    .timeline {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+    }
+    .tl-node {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    }
+    .tl-node.done { border-color: rgba(34,197,94,.4); }
+    .tl-node.active { border-color: var(--blue); }
+    .tl-node.fail { border-color: rgba(239,68,68,.5); }
+    .tl-node .tl-k { font-size: 0.68rem; text-transform: uppercase; color: var(--muted); }
+    .tl-node .tl-v { font-size: 0.78rem; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .kv-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+    }
+    .kv-item { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+    .kv-item .k { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; }
+    .kv-item .v { font-size: 0.8rem; font-weight: 600; margin-top: 2px; word-break: break-all; }
+    pre.code-block {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-size: 0.76rem; overflow-x: auto; max-height: 260px;
+      white-space: pre-wrap; word-break: break-word; color: #e2e8f0;
+    }
+    pre.code-block.err { border-color: rgba(239,68,68,.4); color: #fecaca; background: rgba(127,29,29,.18); }
+
+    #toast {
+      position: fixed; bottom: 18px; right: 18px; background: var(--surface-2);
+      border: 1px solid var(--blue); color: var(--text); padding: 10px 16px;
+      border-radius: 8px; font-size: 0.83rem; display: none; z-index: 1000;
+      box-shadow: 0 10px 25px rgba(0,0,0,.45); max-width: 420px;
+    }
+    .empty { color: var(--muted); font-size: 0.83rem; padding: 16px 0; text-align: center; }
+    .kbd {
+      font-size: 0.68rem; padding: 1px 5px; border: 1px solid var(--border);
+      border-radius: 4px; color: var(--muted); background: var(--bg);
+    }
   </style>
 </head>
 <body>
@@ -110,50 +237,82 @@
       <span id="stream-badge" class="badge"><span class="dot"></span><span id="stream-text">SSE live</span></span>
     </div>
     <div class="controls">
-      <input id="filter-input" type="search" placeholder="Filter queues/tasks ( / )" />
-      <button id="toggle-live-btn" onclick="toggleLive()">Pause Live (p)</button>
-      <button class="primary" onclick="fetchSnapshot()">Refresh (r)</button>
+      <button id="toggle-live-btn" onclick="toggleLive()">Pause Live <span class="kbd">p</span></button>
+      <button class="primary" onclick="refreshAll()">Refresh <span class="kbd">r</span></button>
     </div>
   </header>
 
-  <!-- Live Throughput & Counts -->
-  <section class="grid-4">
-    <div class="card">
-      <h2>Completed Rate</h2>
-      <div class="metric" id="tp-comp-sec">0.00/s</div>
-      <div class="sub" id="tp-comp-min">0.0 / min (rolling 60s)</div>
+  <!-- Full-Lifecycle Pipeline Strip (clickable to jump to Job Explorer tab) -->
+  <section class="pipeline" id="pipeline">
+    <div class="stage-card" data-stage="queued" onclick="selectTab('queued')">
+      <div class="stage-label"><span>Queued</span><span class="kbd">2</span></div>
+      <div class="stage-val" id="cnt-queued">0</div>
+      <div class="stage-sub" id="sub-enq">0.0/min enqueued</div>
     </div>
-    <div class="card">
-      <h2>Enqueued Rate</h2>
-      <div class="metric" id="tp-enq-sec">0.00/s</div>
-      <div class="sub" id="tp-enq-min">0.0 / min</div>
+    <div class="stage-card" data-stage="scheduled" onclick="selectTab('scheduled')">
+      <div class="stage-label"><span>Scheduled</span><span class="kbd">3</span></div>
+      <div class="stage-val" id="cnt-scheduled">0</div>
+      <div class="stage-sub">Deferred / staged</div>
     </div>
-    <div class="card">
-      <h2>Queue Depth / Running</h2>
-      <div class="metric"><span id="cnt-queued">0</span> / <span id="cnt-running">0</span></div>
-      <div class="sub">Total processed: <span id="cnt-success">0</span></div>
+    <div class="stage-card" data-stage="running" onclick="selectTab('running')">
+      <div class="stage-label"><span>Running</span><span class="kbd">4</span></div>
+      <div class="stage-val" id="cnt-running">0</div>
+      <div class="stage-sub" id="sub-workers">0 active workers</div>
     </div>
-    <div class="card">
-      <h2>Failed / Stuck</h2>
-      <div class="metric" style="color: var(--red)"><span id="cnt-failed">0</span> / <span id="cnt-stuck">0</span></div>
-      <div class="sub" id="tp-fail-min">0.0 failed / min</div>
+    <div class="stage-card" data-stage="success" onclick="selectTab('success')">
+      <div class="stage-label"><span>Succeeded</span><span class="kbd">5</span></div>
+      <div class="stage-val" id="cnt-success">0</div>
+      <div class="stage-sub" id="sub-comp">0.0/min completed</div>
+    </div>
+    <div class="stage-card" data-stage="failed" onclick="selectTab('failed')">
+      <div class="stage-label"><span>Failed</span><span class="kbd">6</span></div>
+      <div class="stage-val" id="cnt-failed">0</div>
+      <div class="stage-sub" id="sub-fail">0.0/min failed</div>
+    </div>
+    <div class="stage-card" data-stage="stuck" onclick="selectTab('stuck')">
+      <div class="stage-label"><span>Stuck</span><span class="kbd">7</span></div>
+      <div class="stage-val" id="cnt-stuck">0</div>
+      <div class="stage-sub">Dead worker / slow</div>
     </div>
   </section>
 
-  <!-- Live Throughput Sparkline -->
-  <section class="card" style="margin-bottom: 18px;">
-    <h2>
-      <span>Live Throughput (Completed vs Enqueued vs Failed / sec)</span>
-      <span class="sub" id="sample-meta">0 samples</span>
-    </h2>
-    <svg id="sparkline" class="sparkline-wrap" viewBox="0 0 600 96" preserveAspectRatio="none"></svg>
+  <!-- Live Throughput + Sparkline -->
+  <section class="grid-tp">
+    <div class="card">
+      <h2><span>Live Throughput</span><span class="mono" id="sample-meta">0 samples</span></h2>
+      <div class="tp-stats">
+        <div class="tp-box">
+          <div class="tp-val" style="color:var(--green)" id="tp-comp-sec">0.00/s</div>
+          <div class="tp-lbl">Completed</div>
+        </div>
+        <div class="tp-box">
+          <div class="tp-val" style="color:var(--blue)" id="tp-enq-sec">0.00/s</div>
+          <div class="tp-lbl">Enqueued</div>
+        </div>
+        <div class="tp-box">
+          <div class="tp-val" style="color:var(--red)" id="tp-fail-sec">0.00/s</div>
+          <div class="tp-lbl">Failed</div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>
+        <span>Throughput Stream (rolling 60s)</span>
+        <span class="legend">
+          <span><span class="dot" style="background:var(--blue)"></span>Enqueued</span>
+          <span><span class="dot" style="background:var(--green)"></span>Completed</span>
+          <span><span class="dot" style="background:var(--red)"></span>Failed</span>
+        </span>
+      </h2>
+      <svg id="sparkline" class="sparkline-wrap" viewBox="0 0 600 74" preserveAspectRatio="none"></svg>
+    </div>
   </section>
 
   <!-- Unclog & Unstuck Operations Bar -->
   <section class="unclog-bar">
-    <strong>Unclog / Unstuck:</strong>
-    <button class="warn" onclick="recoverStuck('requeue')">Requeue Stuck Jobs</button>
-    <button class="danger" onclick="recoverStuck('fail')">Fail Stuck Jobs</button>
+    <strong>Operations:</strong>
+    <button class="warn" onclick="recoverStuck('requeue')">Requeue Stuck</button>
+    <button class="danger" onclick="recoverStuck('fail')">Fail Stuck</button>
     <button id="btn-bulk-retry" onclick="bulkRetry()">Bulk Retry Failed</button>
     <button id="btn-clear-dead" onclick="clearDeadWorkers()">Clear Dead Workers</button>
     <span id="autoscale-wrap" style="display:none; gap:6px; align-items:center;">
@@ -163,46 +322,112 @@
     </span>
   </section>
 
-  <section class="grid-2">
-    <!-- Queues -->
-    <div class="card">
-      <h2><span>Queues</span></h2>
+  <!-- Full-Lifecycle Job Explorer -->
+  <section class="card" style="margin-bottom: 14px;" id="explorer-card">
+    <h2>
+      <span>Job Lifecycle Explorer</span>
+      <span class="mono" id="explorer-meta">Click any row to inspect args, output, traceback &amp; attempts</span>
+    </h2>
+    <div class="explorer-toolbar">
+      <div class="tabs" id="lifecycle-tabs">
+        <button class="tab-btn active" data-tab="all" onclick="selectTab('all')">All <span class="tab-count" id="tab-cnt-all">0</span></button>
+        <button class="tab-btn" data-tab="queued" onclick="selectTab('queued')">Queued <span class="tab-count" id="tab-cnt-queued">0</span></button>
+        <button class="tab-btn" data-tab="scheduled" onclick="selectTab('scheduled')">Scheduled <span class="tab-count" id="tab-cnt-scheduled">0</span></button>
+        <button class="tab-btn" data-tab="running" onclick="selectTab('running')">Running <span class="tab-count" id="tab-cnt-running">0</span></button>
+        <button class="tab-btn" data-tab="success" onclick="selectTab('success')">Succeeded <span class="tab-count" id="tab-cnt-success">0</span></button>
+        <button class="tab-btn" data-tab="failed" onclick="selectTab('failed')">Failed <span class="tab-count" id="tab-cnt-failed">0</span></button>
+        <button class="tab-btn" data-tab="archived" onclick="selectTab('archived')">Archived <span class="tab-count" id="tab-cnt-archived">0</span></button>
+        <button class="tab-btn" data-tab="stuck" onclick="selectTab('stuck')">Stuck <span class="tab-count" id="tab-cnt-stuck">0</span></button>
+      </div>
+      <div class="explorer-filters">
+        <select id="queue-filter" onchange="onFilterChange()">
+          <option value="">All queues</option>
+        </select>
+        <input id="filter-input" type="search" placeholder="Search task, ID, tag, error ( / )" style="width: 240px;" />
+      </div>
+    </div>
+    <div class="table-wrap">
       <table>
-        <thead><tr><th>Queue</th><th>Queued</th><th>Running</th><th>Failed</th><th>Actions</th></tr></thead>
-        <tbody id="queues-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Task / Details</th>
+            <th>Queue</th>
+            <th>Status</th>
+            <th>Wait / Duration</th>
+            <th>Worker</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="explorer-body"><tr><td colspan="7" class="empty">Loading jobs…</td></tr></tbody>
       </table>
     </div>
-
-    <!-- Workers -->
-    <div class="card">
-      <h2><span>Workers</span></h2>
-      <table>
-        <thead><tr><th>Worker</th><th>Status</th><th>Active</th><th>Processed</th></tr></thead>
-        <tbody id="workers-body"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
-      </table>
+    <div class="pager">
+      <span id="pager-info">Showing 0 of 0</span>
+      <div style="display:flex; gap:6px;">
+        <button class="sm" id="btn-prev" onclick="changePage(-1)" disabled>&larr; Prev</button>
+        <button class="sm" id="btn-next" onclick="changePage(1)" disabled>Next &rarr;</button>
+      </div>
     </div>
   </section>
 
+  <!-- Queues & Workers -->
   <section class="grid-2">
-    <!-- Stuck / Active Jobs -->
     <div class="card">
-      <h2><span>Stuck &amp; Active Jobs</span></h2>
-      <table>
-        <thead><tr><th>ID</th><th>Task</th><th>Status / Age</th><th>Action</th></tr></thead>
-        <tbody id="jobs-body"><tr><td colspan="4" class="empty">No active or stuck jobs</td></tr></tbody>
-      </table>
+      <h2><span>Queues</span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Queue</th><th>Queued</th><th>Running</th><th>Done</th><th>Failed</th><th>Actions</th></tr></thead>
+          <tbody id="queues-body"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
     </div>
 
-    <!-- Scheduled & Solar Tasks -->
     <div class="card">
-      <h2><span>Scheduled &amp; Solar Tasks</span></h2>
+      <h2><span>Workers</span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Worker</th><th>Status</th><th>Active</th><th>Processed</th><th>Host / PID</th></tr></thead>
+          <tbody id="workers-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scheduled & Solar Tasks -->
+  <section class="card">
+    <h2><span>Scheduled &amp; Solar Tasks</span></h2>
+    <div class="table-wrap">
       <table>
-        <thead><tr><th>Name</th><th>Schedule</th><th>Enabled</th><th>Action</th></tr></thead>
-        <tbody id="tasks-body"><tr><td colspan="4" class="empty">No scheduled tasks</td></tr></tbody>
+        <thead><tr><th>Name</th><th>Task Path</th><th>Schedule</th><th>Next Run</th><th>Enabled</th><th>Action</th></tr></thead>
+        <tbody id="tasks-body"><tr><td colspan="6" class="empty">No scheduled tasks</td></tr></tbody>
       </table>
     </div>
   </section>
 </div>
+
+<!-- Slide-over Job Inspector Drawer -->
+<div class="drawer-backdrop" id="drawer-backdrop" onclick="closeInspector()"></div>
+<aside class="drawer" id="inspector-drawer" aria-hidden="true">
+  <div class="drawer-header">
+    <div>
+      <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+        <span class="mono" id="ins-id">#-</span>
+        <span id="ins-status-badge" class="badge">-</span>
+        <span class="mono" id="ins-queue" style="color:var(--muted)"></span>
+      </div>
+      <div class="drawer-title mono" id="ins-task">Loading…</div>
+    </div>
+    <div style="display:flex; gap:6px; flex-shrink:0;">
+      <button class="sm primary" id="ins-retry-btn" onclick="retryFromInspector()">Retry</button>
+      <button class="sm danger" id="ins-cancel-btn" onclick="cancelFromInspector()">Cancel</button>
+      <button class="sm" onclick="closeInspector()">&times; <span class="kbd">Esc</span></button>
+    </div>
+  </div>
+  <div class="drawer-body" id="inspector-body">
+    <div class="empty">Select a job to inspect</div>
+  </div>
+</aside>
 
 <div id="toast"></div>
 
@@ -212,12 +437,68 @@
   let pollTimer = null;
   let lastSnapshot = null;
 
+  // Job explorer state
+  let currentTab = "all";
+  let currentQueue = "";
+  let currentSearch = "";
+  let currentOffset = 0;
+  const pageSize = 25;
+  let explorerTotal = 0;
+  let explorerController = null;
+  let searchDebounce = null;
+  let activeJobId = null;
+
+  // Fingerprint cache to avoid unnecessary DOM rebuilds (snappy, zero flicker)
+  const domSig = {};
+  function setHtmlIfChanged(key, el, html) {
+    if (domSig[key] === html) return;
+    domSig[key] = html;
+    el.innerHTML = html;
+  }
+
+  function esc(v) {
+    return String(v ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  function fmtDur(sec) {
+    if (sec == null || isNaN(sec)) return "—";
+    if (sec < 1) return Math.round(sec * 1000) + "ms";
+    if (sec < 60) return sec.toFixed(1) + "s";
+    const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+    if (m < 60) return `${m}m ${s}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d)) return esc(iso);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function fmtRel(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d)) return esc(iso);
+    const diff = Math.round((d.getTime() - Date.now()) / 1000);
+    const abs = Math.abs(diff);
+    const str = abs < 60 ? `${abs}s` : abs < 3600 ? `${Math.floor(abs/60)}m` : `${Math.floor(abs/3600)}h`;
+    return diff >= 0 ? `in ${str}` : `${str} ago`;
+  }
+
   function toast(msg) {
     const el = document.getElementById("toast");
     el.textContent = msg;
     el.style.display = "block";
     clearTimeout(el._t);
     el._t = setTimeout(() => { el.style.display = "none"; }, 3200);
+  }
+
+  function copyText(text, label) {
+    navigator.clipboard.writeText(text).then(() => toast(`Copied ${label}`));
   }
 
   async function apiPost(url, body) {
@@ -228,10 +509,10 @@
     });
     const data = await res.json();
     if (!res.ok || data.success === false) {
-      toast("Error: " + (data.error || res.statusText));
+      toast("Error: " + (data.error || data.detail || res.statusText));
     } else {
       toast("Done: " + JSON.stringify(data));
-      fetchSnapshot();
+      refreshAll();
     }
     return data;
   }
@@ -239,10 +520,10 @@
   function renderSparkline(history) {
     const svg = document.getElementById("sparkline");
     if (!history || history.length < 2) {
-      svg.innerHTML = '<text x="10" y="50" fill="#64748b" font-size="12">Collecting live throughput samples…</text>';
+      setHtmlIfChanged("spark", svg, '<text x="10" y="40" fill="#64748b" font-size="12">Collecting live throughput samples…</text>');
       return;
     }
-    const W = 600, H = 96, pad = 6;
+    const W = 600, H = 74, pad = 5;
     const maxVal = Math.max(
       1,
       ...history.map(h => Math.max(h.completed_rate || 0, h.enqueued_rate || 0, h.failed_rate || 0))
@@ -255,17 +536,30 @@
       }).join(" ");
       return `<polyline fill="none" stroke="${color}" stroke-width="2" points="${pts}" />`;
     };
-    svg.innerHTML =
+    setHtmlIfChanged("spark", svg,
       poly("enqueued_rate", "#38bdf8") +
       poly("completed_rate", "#22c55e") +
-      poly("failed_rate", "#ef4444");
+      poly("failed_rate", "#ef4444")
+    );
   }
 
-  function renderData(data) {
+  function updateQueueDropdown(queues) {
+    const sel = document.getElementById("queue-filter");
+    const names = (queues || []).map(q => q.name).sort();
+    const sig = names.join(",");
+    if (domSig.qsel === sig) return;
+    domSig.qsel = sig;
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">All queues</option>' +
+      names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    if (names.includes(prev)) sel.value = prev;
+  }
+
+  function renderSnapshot(data) {
     if (!data) return;
     lastSnapshot = Object.assign({}, lastSnapshot || {}, data);
     const snap = lastSnapshot;
-    const filter = (document.getElementById("filter-input").value || "").toLowerCase();
+    const filter = currentSearch.toLowerCase();
 
     document.getElementById("backend-badge").textContent = snap.backend_type || "sqlery";
     const hb = document.getElementById("health-badge");
@@ -274,98 +568,367 @@
 
     const c = snap.counts || {};
     document.getElementById("cnt-queued").textContent = c.queued ?? 0;
+    document.getElementById("cnt-scheduled").textContent = c.scheduled ?? 0;
     document.getElementById("cnt-running").textContent = c.running ?? 0;
     document.getElementById("cnt-success").textContent = c.success ?? 0;
     document.getElementById("cnt-failed").textContent = c.failed ?? 0;
     document.getElementById("cnt-stuck").textContent = c.stuck ?? 0;
 
+    // Tab counts from snapshot
+    const setTabCnt = (k, v) => {
+      const el = document.getElementById("tab-cnt-" + k);
+      if (el && v != null) el.textContent = v;
+    };
+    setTabCnt("all", c.total ?? 0);
+    setTabCnt("queued", c.queued ?? 0);
+    setTabCnt("scheduled", c.scheduled ?? 0);
+    setTabCnt("running", c.running ?? 0);
+    setTabCnt("success", c.success ?? 0);
+    setTabCnt("failed", c.failed ?? 0);
+    setTabCnt("archived", c.archived ?? 0);
+    setTabCnt("stuck", c.stuck ?? 0);
+
     const tp = snap.throughput || {};
     document.getElementById("tp-comp-sec").textContent = (tp.completed_per_sec ?? 0).toFixed(2) + "/s";
-    document.getElementById("tp-comp-min").textContent = (tp.completed_per_min ?? 0).toFixed(1) + " / min (rolling 60s)";
     document.getElementById("tp-enq-sec").textContent = (tp.enqueued_per_sec ?? 0).toFixed(2) + "/s";
-    document.getElementById("tp-enq-min").textContent = (tp.enqueued_per_min ?? 0).toFixed(1) + " / min";
-    document.getElementById("tp-fail-min").textContent = (tp.failed_per_min ?? 0).toFixed(1) + " failed / min";
+    document.getElementById("tp-fail-sec").textContent = (tp.failed_per_sec ?? 0).toFixed(2) + "/s";
+    document.getElementById("sub-enq").textContent = (tp.enqueued_per_min ?? 0).toFixed(1) + "/min enqueued";
+    document.getElementById("sub-comp").textContent = (tp.completed_per_min ?? 0).toFixed(1) + "/min completed";
+    document.getElementById("sub-fail").textContent = (tp.failed_per_min ?? 0).toFixed(1) + "/min failed";
     document.getElementById("sample-meta").textContent = (tp.sample_count || 0) + " samples";
     renderSparkline(tp.history || []);
+
+    const aliveWorkers = (snap.workers || []).filter(w => !w.is_dead).length;
+    document.getElementById("sub-workers").textContent = `${aliveWorkers} active worker${aliveWorkers === 1 ? "" : "s"}`;
 
     const caps = snap.capabilities || {};
     document.getElementById("autoscale-wrap").style.display = caps.autoscale ? "inline-flex" : "none";
     document.getElementById("btn-bulk-retry").style.display = caps.bulk_retry ? "inline-block" : "none";
     document.getElementById("btn-clear-dead").style.display = caps.clear_dead_workers ? "inline-block" : "none";
 
+    updateQueueDropdown(snap.queues || []);
+
     // Queues
     const qBody = document.getElementById("queues-body");
     const queues = (snap.queues || []).filter(q => !filter || q.name.toLowerCase().includes(filter));
-    qBody.innerHTML = queues.length ? queues.map(q => `
-      <tr>
-        <td class="mono">${q.name} ${q.paused ? '<span class="badge degraded">paused</span>' : ''}</td>
-        <td>${q.queued}</td><td>${q.running}</td><td>${q.failed}</td>
-        <td>
-          <button class="sm" onclick="toggleQueue('${q.name}', ${!q.paused})">${q.paused ? 'Resume' : 'Pause'}</button>
-          <button class="sm danger" onclick="purgeQueue('${q.name}')">Purge</button>
+    const qHtml = queues.length ? queues.map(q => `
+      <tr class="clickable" onclick="filterByQueue('${esc(q.name)}')">
+        <td class="mono">${esc(q.name)} ${q.paused ? '<span class="badge degraded">paused</span>' : ''}</td>
+        <td>${q.queued}</td>
+        <td>${q.running}</td>
+        <td style="color:var(--green)">${q.success ?? 0}</td>
+        <td style="color:${q.failed ? 'var(--red)' : 'inherit'}">${q.failed}</td>
+        <td onclick="event.stopPropagation()">
+          <button class="sm" onclick="toggleQueue('${esc(q.name)}', ${!q.paused})">${q.paused ? 'Resume' : 'Pause'}</button>
+          <button class="sm danger" onclick="purgeQueue('${esc(q.name)}')">Purge</button>
         </td>
-      </tr>`).join("") : '<tr><td colspan="5" class="empty">No queues</td></tr>';
+      </tr>`).join("") : '<tr><td colspan="6" class="empty">No queues</td></tr>';
+    setHtmlIfChanged("queues", qBody, qHtml);
 
     // Workers
     const wBody = document.getElementById("workers-body");
     const workers = snap.workers || [];
-    wBody.innerHTML = workers.length ? workers.map(w => `
+    const wHtml = workers.length ? workers.map(w => `
       <tr>
-        <td class="mono">${w.id}</td>
-        <td><span class="badge ${w.is_dead ? 'clogged' : 'healthy'}">${w.status}</span></td>
-        <td>${w.active_count ?? 0}</td>
+        <td class="mono" title="${esc(w.id)}">${esc(String(w.id).slice(0, 14))}</td>
+        <td><span class="badge ${w.is_dead ? 'clogged' : (w.active_count ? 'running' : 'healthy')}">${esc(w.status)}</span></td>
+        <td>${w.active_count ?? 0}${w.current_job ? ` <a href="#" class="mono" style="color:var(--blue)" onclick="event.preventDefault();openInspector('${esc(w.current_job)}')">#${esc(String(w.current_job).slice(0,8))}</a>` : ''}</td>
         <td>${w.jobs_processed ?? 0}</td>
-      </tr>`).join("") : '<tr><td colspan="4" class="empty">No workers detected</td></tr>';
-
-    // Stuck & Active Jobs
-    const jBody = document.getElementById("jobs-body");
-    const jobs = [...(snap.stuck_jobs || []), ...(snap.recent_jobs || [])].slice(0, 20);
-    jBody.innerHTML = jobs.length ? jobs.map(j => `
-      <tr>
-        <td class="mono">${String(j.id).slice(0, 10)}</td>
-        <td class="mono">${j.task_path}</td>
-        <td>${j.stuck_reason ? '<span class="badge clogged">' + j.stuck_reason + '</span>' : j.status} ${j.running_seconds != null ? '(' + j.running_seconds + 's)' : ''}</td>
-        <td><button class="sm danger" onclick="cancelJob('${j.id}')">Cancel</button></td>
-      </tr>`).join("") : '<tr><td colspan="4" class="empty">No active or stuck jobs</td></tr>';
+        <td class="mono" style="color:var(--muted)">${esc(w.host || 'local')}${w.pid ? ':' + esc(w.pid) : ''}</td>
+      </tr>`).join("") : '<tr><td colspan="5" class="empty">No workers detected</td></tr>';
+    setHtmlIfChanged("workers", wBody, wHtml);
 
     // Scheduled & Solar Tasks
-    const tBody = document.getElementById("tasks-body");
-    const tasks = (snap.scheduled_tasks || []).filter(t => !filter || t.name.toLowerCase().includes(filter));
-    tBody.innerHTML = tasks.length ? tasks.map(t => `
-      <tr>
-        <td>${t.name} ${t.is_solar ? '<span class="badge solar">SOLAR</span>' : ''}</td>
-        <td class="mono">${t.solar_description || t.cron_expression}</td>
-        <td>${t.enabled ? 'Yes' : 'Paused'}</td>
-        <td><button class="sm" onclick="toggleTask('${t.id}', ${!t.enabled})">${t.enabled ? 'Pause' : 'Resume'}</button></td>
-      </tr>`).join("") : '<tr><td colspan="4" class="empty">No scheduled tasks</td></tr>';
+    if (snap.scheduled_tasks) {
+      const tBody = document.getElementById("tasks-body");
+      const tasks = (snap.scheduled_tasks || []).filter(t => !filter || t.name.toLowerCase().includes(filter) || (t.task_path || "").toLowerCase().includes(filter));
+      const tHtml = tasks.length ? tasks.map(t => `
+        <tr>
+          <td>${esc(t.name)} ${t.is_solar ? '<span class="badge solar">SOLAR</span>' : ''}</td>
+          <td class="mono truncate">${esc(t.task_path)}</td>
+          <td class="mono">${esc(t.solar_description || t.cron_expression)}</td>
+          <td class="mono" title="${esc(t.next_run_at || '')}">${fmtRel(t.next_run_at)}</td>
+          <td><span class="badge ${t.enabled ? 'healthy' : 'archived'}">${t.enabled ? 'Active' : 'Paused'}</span></td>
+          <td><button class="sm" onclick="toggleTask('${esc(t.id)}', ${!t.enabled})">${t.enabled ? 'Pause' : 'Resume'}</button></td>
+        </tr>`).join("") : '<tr><td colspan="6" class="empty">No scheduled tasks</td></tr>';
+      setHtmlIfChanged("tasks", tBody, tHtml);
+    }
+  }
+
+  async function fetchJobs() {
+    if (explorerController) explorerController.abort();
+    explorerController = new AbortController();
+    const params = new URLSearchParams({
+      status: currentTab,
+      limit: String(pageSize),
+      offset: String(currentOffset),
+    });
+    if (currentQueue) params.set("queue", currentQueue);
+    if (currentSearch) params.set("q", currentSearch);
+
+    try {
+      const res = await fetch("/api/v2/jobs?" + params.toString(), { signal: explorerController.signal });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderJobs(data);
+    } catch (e) {
+      if (e.name !== "AbortError") console.error(e);
+    }
+  }
+
+  function renderJobs(data) {
+    const body = document.getElementById("explorer-body");
+    const items = data.items || [];
+    explorerTotal = data.total ?? items.length;
+
+    if (data.counts) {
+      for (const [k, v] of Object.entries(data.counts)) {
+        const el = document.getElementById("tab-cnt-" + k);
+        if (el) el.textContent = v;
+      }
+    }
+
+    const html = items.length ? items.map(j => {
+      const badgeCls = j.stuck_reason ? "stuck" : (j.is_scheduled ? "scheduled" : (j.status || "archived"));
+      const statusText = j.stuck_reason ? j.stuck_reason : (j.is_scheduled ? "scheduled" : j.status);
+      const retryPill = (j.max_retries > 0 || j.retry_count > 0)
+        ? ` <span class="badge archived" title="Retries">${j.retry_count}/${j.max_retries}</span>` : "";
+      const tagsHtml = (j.tags || []).slice(0, 3).map(t => `<span class="badge tag">${esc(t)}</span>`).join(" ");
+      const waitStr = j.queue_wait_seconds != null ? `wait ${fmtDur(j.queue_wait_seconds)}` : "";
+      const runStr = j.running_seconds != null
+        ? `run ${fmtDur(j.running_seconds)}`
+        : (j.duration_seconds != null ? `run ${fmtDur(j.duration_seconds)}` : (j.is_scheduled ? fmtRel(j.scheduled_at) : "—"));
+      const timeMeta = [waitStr, runStr].filter(Boolean).join(" · ");
+      const errHtml = j.error ? `<div class="err-preview" title="${esc(j.error)}">${esc(j.error)}</div>` : "";
+      const canCancel = j.status === "queued" || j.status === "running";
+      const selectedCls = String(activeJobId) === String(j.id) ? " selected" : "";
+
+      return `
+        <tr class="clickable${selectedCls}" onclick="openInspector('${esc(j.id)}')">
+          <td class="mono">#${esc(String(j.id).slice(0, 10))}</td>
+          <td>
+            <div class="mono truncate" title="${esc(j.task_path)}">${esc(j.job_name || j.task_path)}</div>
+            ${j.job_name ? `<div class="mono" style="font-size:0.7rem;color:var(--muted)">${esc(j.task_path)}</div>` : ""}
+            ${tagsHtml ? `<div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap">${tagsHtml}</div>` : ""}
+            ${errHtml}
+          </td>
+          <td class="mono">${esc(j.queue_name)} <span style="color:var(--muted)">p${j.priority ?? 0}</span></td>
+          <td><span class="badge ${badgeCls}">${esc(statusText)}</span>${retryPill}</td>
+          <td class="mono" style="color:var(--muted)">${esc(timeMeta)}</td>
+          <td class="mono" style="color:var(--muted)">${j.worker_id ? esc(String(j.worker_id).slice(0, 10)) : "—"}</td>
+          <td onclick="event.stopPropagation()" style="white-space:nowrap">
+            <button class="sm" onclick="openInspector('${esc(j.id)}')">Inspect</button>
+            <button class="sm primary" onclick="retryJob('${esc(j.id)}')">Retry</button>
+            ${canCancel ? `<button class="sm danger" onclick="cancelJob('${esc(j.id)}')">Cancel</button>` : ""}
+          </td>
+        </tr>`;
+    }).join("") : `<tr><td colspan="7" class="empty">No ${esc(currentTab)} jobs match current filters</td></tr>`;
+
+    setHtmlIfChanged("explorer", body, html);
+
+    const start = explorerTotal === 0 ? 0 : currentOffset + 1;
+    const end = Math.min(currentOffset + items.length, explorerTotal);
+    document.getElementById("pager-info").textContent = `Showing ${start}–${end} of ${explorerTotal}`;
+    document.getElementById("btn-prev").disabled = currentOffset <= 0;
+    document.getElementById("btn-next").disabled = currentOffset + pageSize >= explorerTotal;
+  }
+
+  async function openInspector(jobId) {
+    activeJobId = jobId;
+    document.getElementById("drawer-backdrop").classList.add("open");
+    document.getElementById("inspector-drawer").classList.add("open");
+    document.getElementById("ins-id").textContent = "#" + jobId;
+    document.getElementById("inspector-body").innerHTML = '<div class="empty">Loading job details…</div>';
+
+    try {
+      const res = await fetch("/api/v2/jobs/" + encodeURIComponent(jobId));
+      if (!res.ok) {
+        document.getElementById("inspector-body").innerHTML = `<div class="empty">Job #${esc(jobId)} not found</div>`;
+        return;
+      }
+      const j = await res.json();
+      renderInspector(j);
+    } catch (e) {
+      document.getElementById("inspector-body").innerHTML = `<div class="empty">Failed to load job: ${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderInspector(j) {
+    document.getElementById("ins-id").textContent = "#" + j.id;
+    document.getElementById("ins-task").textContent = j.task_path || "(unknown)";
+    document.getElementById("ins-queue").textContent = `${j.queue_name} · p${j.priority ?? 0}`;
+    const sb = document.getElementById("ins-status-badge");
+    sb.className = "badge " + (j.is_scheduled ? "scheduled" : (j.status || "archived"));
+    sb.textContent = j.is_scheduled ? "scheduled" : (j.status || "unknown");
+
+    const canCancel = j.status === "queued" || j.status === "running";
+    document.getElementById("ins-cancel-btn").style.display = canCancel ? "inline-block" : "none";
+
+    const kwargsJson = JSON.stringify(j.kwargs || {}, null, 2);
+    const metaJson = j.meta && Object.keys(j.meta).length ? JSON.stringify(j.meta, null, 2) : "";
+    const attempts = j.attempts || [];
+    const attemptsHtml = attempts.length ? `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Outcome</th><th>Worker / PID</th><th>Claimed</th><th>Duration</th></tr></thead>
+          <tbody>
+            ${attempts.map(a => `
+              <tr>
+                <td class="mono">${esc(a.id)}</td>
+                <td><span class="badge ${a.outcome === 'success' ? 'success' : a.outcome === 'failed' ? 'failed' : 'running'}">${esc(a.outcome)}</span></td>
+                <td class="mono">${esc((a.worker_id || '').slice(0, 10))}${a.worker_pid ? ' :' + esc(a.worker_pid) : ''}${a.node_id ? ' @' + esc(a.node_id) : ''}</td>
+                <td class="mono">${fmtTime(a.claimed_at)}</td>
+                <td class="mono">${fmtDur(a.duration_seconds)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>` : '<div class="empty" style="padding:8px 0">No attempt records</div>';
+
+    const finCls = j.status === "success" ? "done" : (j.status === "failed" ? "fail" : "");
+    const startCls = j.started_at ? (j.status === "running" ? "active" : "done") : "";
+
+    document.getElementById("inspector-body").innerHTML = `
+      <div class="drawer-section">
+        <h3>Lifecycle Timeline</h3>
+        <div class="timeline">
+          <div class="tl-node done">
+            <div class="tl-k">Created</div>
+            <div class="tl-v">${fmtTime(j.created_at)}</div>
+          </div>
+          <div class="tl-node ${j.scheduled_at ? 'done' : ''}">
+            <div class="tl-k">Scheduled</div>
+            <div class="tl-v">${j.scheduled_at ? fmtTime(j.scheduled_at) : "Immediate"}</div>
+          </div>
+          <div class="tl-node ${startCls}">
+            <div class="tl-k">Started</div>
+            <div class="tl-v">${fmtTime(j.started_at)}</div>
+          </div>
+          <div class="tl-node ${finCls}">
+            <div class="tl-k">Finished</div>
+            <div class="tl-v">${fmtTime(j.finished_at)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Metadata &amp; Timings</h3>
+        <div class="kv-grid">
+          <div class="kv-item"><div class="k">Queue Wait</div><div class="v">${fmtDur(j.queue_wait_seconds)}</div></div>
+          <div class="kv-item"><div class="k">Execution</div><div class="v">${fmtDur(j.running_seconds ?? j.duration_seconds)}</div></div>
+          <div class="kv-item"><div class="k">Retries</div><div class="v">${j.retry_count ?? 0} / ${j.max_retries ?? 0}</div></div>
+          <div class="kv-item"><div class="k">Worker</div><div class="v mono">${esc(j.worker_id || "—")}</div></div>
+          <div class="kv-item"><div class="k">Timeout</div><div class="v">${j.timeout_seconds ? j.timeout_seconds + "s" : "None"}</div></div>
+          <div class="kv-item"><div class="k">Parent Job</div><div class="v mono">${j.parent_job_id ? `<a href="#" style="color:var(--blue)" onclick="event.preventDefault();openInspector('${esc(j.parent_job_id)}')">#${esc(j.parent_job_id)}</a>` : "—"}</div></div>
+        </div>
+        ${j.termination_reason ? `<div style="margin-top:8px"><span class="badge clogged">Termination: ${esc(j.termination_reason)}</span></div>` : ""}
+        ${(j.tags && j.tags.length) ? `<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap">${j.tags.map(t => `<span class="badge tag">${esc(t)}</span>`).join("")}</div>` : ""}
+      </div>
+
+      ${j.error || j.traceback ? `
+      <div class="drawer-section">
+        <h3><span>Error &amp; Traceback</span><button class="sm" onclick="copyText(${JSON.stringify((j.error || '') + '\n' + (j.traceback || ''))}, 'traceback')">Copy</button></h3>
+        ${j.error ? `<pre class="code-block err" style="margin-bottom:8px">${esc(j.error)}</pre>` : ""}
+        ${j.traceback ? `<pre class="code-block err">${esc(j.traceback)}</pre>` : ""}
+      </div>` : ""}
+
+      <div class="drawer-section">
+        <h3><span>Arguments (kwargs)</span><button class="sm" onclick="copyText(${JSON.stringify(kwargsJson)}, 'kwargs')">Copy</button></h3>
+        <pre class="code-block">${esc(kwargsJson)}</pre>
+      </div>
+
+      ${j.output ? `
+      <div class="drawer-section">
+        <h3><span>Output / Result</span><button class="sm" onclick="copyText(${JSON.stringify(j.output)}, 'output')">Copy</button></h3>
+        <pre class="code-block">${esc(j.output)}</pre>
+      </div>` : ""}
+
+      ${metaJson ? `
+      <div class="drawer-section">
+        <h3>Metadata (meta)</h3>
+        <pre class="code-block">${esc(metaJson)}</pre>
+      </div>` : ""}
+
+      <div class="drawer-section">
+        <h3>Execution Attempts (${attempts.length})</h3>
+        ${attemptsHtml}
+      </div>
+    `;
+  }
+
+  function closeInspector() {
+    activeJobId = null;
+    document.getElementById("drawer-backdrop").classList.remove("open");
+    document.getElementById("inspector-drawer").classList.remove("open");
+  }
+
+  function selectTab(tab) {
+    currentTab = tab;
+    currentOffset = 0;
+    document.querySelectorAll("#lifecycle-tabs .tab-btn").forEach(b => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll("#pipeline .stage-card").forEach(c => {
+      c.classList.toggle("active", c.dataset.stage === tab);
+    });
+    fetchJobs();
+  }
+
+  function filterByQueue(qname) {
+    currentQueue = currentQueue === qname ? "" : qname;
+    document.getElementById("queue-filter").value = currentQueue;
+    currentOffset = 0;
+    fetchJobs();
+  }
+
+  function onFilterChange() {
+    currentQueue = document.getElementById("queue-filter").value;
+    currentOffset = 0;
+    fetchJobs();
+  }
+
+  function changePage(dir) {
+    const next = currentOffset + dir * pageSize;
+    if (next < 0 || next >= explorerTotal) return;
+    currentOffset = next;
+    fetchJobs();
   }
 
   async function fetchSnapshot() {
     try {
       const res = await fetch("/api/v2/snapshot");
-      renderData(await res.json());
+      renderSnapshot(await res.json());
     } catch (e) {
       document.getElementById("stream-text").textContent = "offline";
     }
   }
 
+  function refreshAll() {
+    fetchSnapshot();
+    fetchJobs();
+    if (activeJobId) openInspector(activeJobId);
+  }
+
+  let sseTick = 0;
   function startStream() {
     stopStream();
-    if (!liveEnabled) return;
+    if (!liveEnabled || document.hidden) return;
     if (window.EventSource) {
       evtSource = new EventSource("/api/v2/stream?interval=1.5");
       evtSource.addEventListener("delta", (ev) => {
         document.getElementById("stream-text").textContent = "SSE live";
-        renderData(JSON.parse(ev.data));
+        renderSnapshot(JSON.parse(ev.data));
+        sseTick++;
+        if (sseTick % 2 === 0) fetchJobs();
       });
       evtSource.onerror = () => {
-        document.getElementById("stream-text").textContent = "polling fallback";
+        document.getElementById("stream-text").textContent = "polling";
         stopStream();
         pollTimer = setInterval(async () => {
-          if (!liveEnabled) return;
+          if (!liveEnabled || document.hidden) return;
           try {
             const res = await fetch("/api/v2/delta");
-            renderData(await res.json());
+            renderSnapshot(await res.json());
+            fetchJobs();
           } catch (_) {}
         }, 2000);
       };
@@ -379,26 +942,32 @@
 
   function toggleLive() {
     liveEnabled = !liveEnabled;
-    document.getElementById("toggle-live-btn").textContent = liveEnabled ? "Pause Live (p)" : "Resume Live (p)";
+    document.getElementById("toggle-live-btn").innerHTML = (liveEnabled ? "Pause Live" : "Resume Live") + ' <span class="kbd">p</span>';
     document.getElementById("stream-text").textContent = liveEnabled ? "SSE live" : "paused";
     if (liveEnabled) startStream(); else stopStream();
   }
 
   function recoverStuck(action) {
-    if (!confirm(`Confirm: ${action} all detected stuck jobs?`)) return;
     apiPost("/api/v2/unclog/recover-stuck", { action });
   }
   function purgeQueue(queue_name) {
-    if (!confirm(`Confirm: purge ALL queued jobs in '${queue_name}'?`)) return;
+    if (!confirm(`Purge ALL queued jobs in '${queue_name}'?`)) return;
     apiPost("/api/v2/unclog/purge-queue", { queue_name });
   }
   function bulkRetry() {
-    if (!confirm("Confirm: retry failed jobs?")) return;
-    apiPost("/api/v2/unclog/bulk-retry", { limit: 100 });
+    apiPost("/api/v2/unclog/bulk-retry", { queue_name: currentQueue || null, limit: 100 });
+  }
+  function retryJob(job_id) {
+    apiPost("/api/v2/unclog/retry-job", { job_id });
   }
   function cancelJob(job_id) {
-    if (!confirm(`Cancel/revoke job ${job_id}?`)) return;
     apiPost("/api/v2/unclog/cancel-job", { job_id, terminate: true });
+  }
+  function retryFromInspector() {
+    if (activeJobId) retryJob(activeJobId);
+  }
+  function cancelFromInspector() {
+    if (activeJobId) cancelJob(activeJobId);
   }
   function clearDeadWorkers() {
     apiPost("/api/v2/unclog/clear-dead-workers", { stale_seconds: 120 });
@@ -415,15 +984,36 @@
     apiPost("/api/v2/unclog/autoscale", { max_concurrency, min_concurrency });
   }
 
-  document.getElementById("filter-input").addEventListener("input", () => renderData(lastSnapshot));
-  document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT") return;
-    if (e.key === "/") { e.preventDefault(); document.getElementById("filter-input").focus(); }
-    if (e.key === "r") fetchSnapshot();
-    if (e.key === "p") toggleLive();
+  document.getElementById("filter-input").addEventListener("input", (e) => {
+    currentSearch = e.target.value || "";
+    currentOffset = 0;
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      renderSnapshot(lastSnapshot);
+      fetchJobs();
+    }, 180);
   });
 
-  fetchSnapshot().then(startStream);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopStream();
+    } else if (liveEnabled) {
+      refreshAll();
+      startStream();
+    }
+  });
+
+  const tabShortcuts = { "1": "all", "2": "queued", "3": "scheduled", "4": "running", "5": "success", "6": "failed", "7": "stuck" };
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activeJobId) { closeInspector(); return; }
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.key === "/") { e.preventDefault(); document.getElementById("filter-input").focus(); }
+    if (e.key === "r") refreshAll();
+    if (e.key === "p") toggleLive();
+    if (tabShortcuts[e.key]) selectTab(tabShortcuts[e.key]);
+  });
+
+  Promise.all([fetchSnapshot(), fetchJobs()]).then(startStream);
 </script>
 </body>
 </html>

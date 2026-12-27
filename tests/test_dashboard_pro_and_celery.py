@@ -271,5 +271,115 @@ def test_fastapi_v2_endpoints_with_celery_backend(monkeypatch):
         r_auto = client.post("/api/v2/unclog/autoscale", json={"max_concurrency": 6, "min_concurrency": 1})
         assert r_auto.status_code == 200
         assert r_auto.json()["success"] is True
+
+        # Lifecycle jobs explorer works in Celery mode too
+        r_jobs = client.get("/api/v2/jobs?status=all")
+        assert r_jobs.status_code == 200
+        assert r_jobs.json()["total"] >= 2
+    finally:
+        set_dashboard_backend(None)
+
+
+def test_sqlery_dashboard_snappiness_and_full_lifecycle(monkeypatch):
+    """Verify deduplicated snapshot queries, TTL cache, full lifecycle explorer, job inspector, and retry."""
+    monkeypatch.setenv("SQLERY_DASHBOARD_AUTH", "disabled")
+    now = datetime.now(UTC)
+    core = _make_fake_core_backend()
+
+    queued_job = SimpleNamespace(
+        id=3, task_path="app.tasks.send_email", job_name="welcome-email", queue_name="emails",
+        status="queued", priority=10, worker_id=None, created_at=now - timedelta(seconds=30),
+        scheduled_at=None, started_at=None, finished_at=None, error="", traceback="",
+        output="", retry_count=0, max_retries=3, kwargs={"to": "user@example.com"},
+        tags=["email", "priority"], meta={"source": "signup"}, dependencies=[], runs=[],
+        timeout_seconds=60, parent_job_id=None, termination_reason="",
+    )
+    failed_job = SimpleNamespace(
+        id=4, task_path="app.tasks.charge_card", job_name=None, queue_name="billing",
+        status="failed", priority=5, worker_id="w-alive", created_at=now - timedelta(minutes=5),
+        scheduled_at=None, started_at=now - timedelta(minutes=4, seconds=50),
+        finished_at=now - timedelta(minutes=4, seconds=45), duration_seconds=5.0,
+        error="CardDeclined: insufficient funds", traceback="Traceback...\nCardDeclined",
+        output="", retry_count=2, max_retries=3, kwargs={"amount": 4999},
+        tags=["billing"], meta={}, dependencies=[], runs=[],
+        timeout_seconds=30, parent_job_id=None, termination_reason="",
+    )
+    success_job = SimpleNamespace(
+        id=5, task_path="app.tasks.build_report", job_name=None, queue_name="default",
+        status="success", priority=1, worker_id="w-alive", created_at=now - timedelta(minutes=2),
+        scheduled_at=None, started_at=now - timedelta(minutes=1, seconds=58),
+        finished_at=now - timedelta(minutes=1, seconds=50), duration_seconds=8.0,
+        error="", traceback="", output='{"rows": 42}', retry_count=0, max_retries=0,
+        kwargs={"month": "2026-12"}, tags=[], meta={}, dependencies=[], runs=[],
+        timeout_seconds=None, parent_job_id=None, termination_reason="",
+    )
+    all_jobs = [queued_job, failed_job, success_job]
+
+    def _get_jobs(status=None, queue_name=None, limit=100, offset=0):
+        res = all_jobs
+        if status:
+            res = [j for j in res if j.status == status]
+        if queue_name:
+            res = [j for j in res if j.queue_name == queue_name]
+        return res[offset : offset + limit]
+
+    core.get_jobs.side_effect = _get_jobs
+    core.get_staged_jobs.return_value = []
+    core.count_jobs.side_effect = lambda status=None, queue_name=None: len(_get_jobs(status, queue_name))
+    core.get_job_by_id.side_effect = lambda jid: next((j for j in all_jobs if j.id == jid), None)
+    core.create_job.return_value = SimpleNamespace(id=99)
+
+    backend = SqleryDashboardBackend(core_backend=core)
+
+    # 1. Deduplicated DB calls in get_snapshot (no duplicate get_running_jobs / get_worker_heartbeats)
+    backend.get_snapshot()
+    assert core.get_running_jobs.call_count == 1
+    assert core.get_worker_heartbeats.call_count == 1
+
+    # 2. TTL cache reuses snapshot within TTL and invalidates on write
+    core.get_running_jobs.reset_mock()
+    backend.get_cached_snapshot()
+    backend.get_cached_snapshot()
+    assert core.get_running_jobs.call_count == 1
+    backend.invalidate_cache()
+    backend.get_cached_snapshot()
+    assert core.get_running_jobs.call_count == 2
+
+    # 3. FastAPI v2 lifecycle explorer + job inspector + retry
+    app = create_dashboard_app(backend=backend)
+    try:
+        client = TestClient(app)
+
+        r_pro = client.get("/pro")
+        assert r_pro.status_code == 200
+        assert "Job Lifecycle Explorer" in r_pro.text
+        assert "inspector-drawer" in r_pro.text
+
+        r_failed = client.get("/api/v2/jobs?status=failed")
+        assert r_failed.status_code == 200
+        payload = r_failed.json()
+        assert payload["total"] == 1
+        assert payload["items"][0]["id"] == "4"
+        assert payload["items"][0]["queue_wait_seconds"] == pytest.approx(10.0, rel=1e-2)
+        assert payload["items"][0]["duration_seconds"] == pytest.approx(5.0, rel=1e-2)
+
+        r_search = client.get("/api/v2/jobs?q=insufficient")
+        assert r_search.status_code == 200
+        assert [j["id"] for j in r_search.json()["items"]] == ["4"]
+
+        r_detail = client.get("/api/v2/jobs/4")
+        assert r_detail.status_code == 200
+        detail = r_detail.json()
+        assert detail["kwargs"] == {"amount": 4999}
+        assert "CardDeclined" in detail["traceback"]
+        assert detail["tags"] == ["billing"]
+
+        r_missing = client.get("/api/v2/jobs/99999")
+        assert r_missing.status_code == 404
+
+        r_retry = client.post("/api/v2/unclog/retry-job", json={"job_id": "4"})
+        assert r_retry.status_code == 200
+        assert r_retry.json()["success"] is True
+        assert r_retry.json()["new_job_id"] == "99"
     finally:
         set_dashboard_backend(None)

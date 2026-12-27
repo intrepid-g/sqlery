@@ -21,6 +21,9 @@ from .api_views import (
     api_clear_jobs,
     api_archive_scheduled_jobs,
     api_manual_intervention,
+    api_jobs_explorer,
+    api_job_detail,
+    api_retry_job,
 )
 
 app_name = "sqlery"
@@ -43,6 +46,9 @@ urlpatterns = [
     path("admin/api/sqlery/jobs/<int:job_id>/remove/", api_remove_queued_job, name="api_remove_queued_job"),
     path("admin/api/sqlery/jobs/<int:job_id>/enqueue-now/", api_enqueue_job_now, name="api_enqueue_job_now"),
     path("admin/api/sqlery/jobs/<int:job_id>/priority/", api_job_priority, name="api_job_priority"),
+    path("admin/api/sqlery/jobs/<int:job_id>/detail/", api_job_detail, name="api_job_detail"),
+    path("admin/api/sqlery/jobs/<int:job_id>/retry/", api_retry_job, name="api_retry_job"),
+    path("admin/api/sqlery/jobs/", api_jobs_explorer, name="api_jobs_explorer"),
     path("admin/api/sqlery/queues/<str:queue_name>/jobs/", api_queue_jobs, name="api_queue_jobs"),
     path("admin/api/sqlery/jobs/clear/", api_clear_jobs, name="api_clear_jobs"),
     path("admin/api/sqlery/jobs/archive-scheduled/", api_archive_scheduled_jobs, name="api_archive_scheduled_jobs"),
