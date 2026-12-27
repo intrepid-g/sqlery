@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-27
+
+### Added
+
+- **Pro Live Dashboard & Full-Lifecycle Explorer (FastAPI + Django):**
+  - FastAPI Pro dashboard (`/pro`) with clickable full-lifecycle pipeline (Queued, Scheduled, Running, Succeeded, Failed, Stuck), live SSE throughput sparkline, tabbed Job Explorer (`/api/v2/jobs`), slide-over Job Inspector (`/api/v2/jobs/{id}`), single-job retry (`/api/v2/unclog/retry-job`), and unclog operations.
+  - Django Unified Dashboard upgraded with full-lifecycle Job Explorer (`/admin/api/sqlery/jobs/`), slide-over Job Inspector (`/admin/api/sqlery/jobs/<id>/detail/` showing kwargs, output, full traceback, and `JobAttempt` history), one-click retry (`/admin/api/sqlery/jobs/<id>/retry/`), and visibility-aware polling.
+  - Drop-in `CeleryDashboardBackend` and Celery solar event scheduling (`sqlery.solar`).
+- **Dashboard Code-as-Contract Party (`sqlery.contract.dashboard`):**
+  - Extracted 11 pure, zero-I/O dashboard clauses (`DSH-1`–`DSH-11`) covering snapshot cache TTL freshness, pagination bounds, lifecycle status normalization, queue wait/duration timings, stuck-job detection, system health status, error preview truncation, and search matching, with full precedents in `tests/precedents/test_dashboard.py`.
+- **RQ 3.x compatibility (#34, #28):** Support RQ 3.x public API and submodule imports in `sqlery.compat.rq`.
+
+### Changed
+
+- **Snappier dashboard updates:** Eliminated duplicate DB queries in `SqleryDashboardBackend.get_snapshot()`, added a short-TTL snapshot cache invalidated on writes, and switched both UIs to fingerprint-gated DOM updates with `AbortController` and `visibilitychange` handling.
+
+### Fixed
+
+- **Dynamic tag concurrency limits:** Load dynamic tag concurrency limits lazily on tagged jobs during claiming.
+
 ## [0.31.0] - 2026-11-29
 
 ### Added
