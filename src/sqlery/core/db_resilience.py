@@ -10,6 +10,7 @@ pure-import smoke tests).
 
 import functools
 import logging
+import os
 import re
 import time
 
@@ -232,6 +233,11 @@ def _pg_session_settings(get_setting, for_job_child: bool) -> dict[str, int]:
     return out
 
 
+def standalone_session_settings_sql() -> list[str]:
+    """The ``SET`` statements every standalone PostgreSQL session starts with."""
+    return [f"SET {guc} = '{int(ms)}'" for guc, ms in _standalone_session_settings.items()]
+
+
 def _install_standalone_pg_settings(settings: dict[str, int]) -> None:
     """Make the standalone SQLAlchemy engine apply ``settings`` to new connections."""
     from sqlalchemy import event
@@ -241,6 +247,12 @@ def _install_standalone_pg_settings(settings: dict[str, int]) -> None:
     engine = get_engine()
     if engine.dialect.name != "postgresql":
         return
+    # A job child asks for its settings before every job. Drop the pool only when they change or
+    # in a new process (a fork inherits the pool, and must not use the parent's connections);
+    # otherwise the child would reconnect for every job (#67).
+    installed = (os.getpid(), dict(settings))
+    if getattr(engine, "_sqlery_pg_settings_installed", None) == installed:
+        return
     _standalone_session_settings.clear()
     _standalone_session_settings.update(settings)
     if not getattr(engine, "_sqlery_pg_guard_installed", False):
@@ -249,8 +261,8 @@ def _install_standalone_pg_settings(settings: dict[str, int]) -> None:
         def _apply(dbapi_conn, _record):
             try:
                 with dbapi_conn.cursor() as cur:
-                    for guc, ms in _standalone_session_settings.items():
-                        cur.execute(f"SET {guc} = '{int(ms)}'")
+                    for statement in standalone_session_settings_sql():
+                        cur.execute(statement)
                 dbapi_conn.commit()
             except Exception as exc:
                 logger.warning("Failed to apply PostgreSQL session settings: %s", exc)
@@ -258,6 +270,7 @@ def _install_standalone_pg_settings(settings: dict[str, int]) -> None:
         engine._sqlery_pg_guard_installed = True
     # Drop idle pooled connections so they are re-created with the settings.
     engine.dispose()
+    engine._sqlery_pg_settings_installed = installed
     logger.info("PostgreSQL session settings for standalone engine: %s", settings)
 
 
@@ -327,6 +340,14 @@ def _is_configured(connection) -> bool:
 def _mark_configured(connection) -> None:
     global _job_child_configured
     _job_child_configured = _raw_connection(connection)
+
+
+def job_session_settings_sql(connection) -> list[str]:
+    """The ``SET`` statements sqlery gave ``connection`` for its jobs; none if it gave it none."""
+    if not _is_configured(connection):
+        return []
+    settings = _pg_session_settings(_get_setting, for_job_child=True)
+    return [f"SET {guc} = '{int(ms)}'" for guc, ms in settings.items()]
 
 
 def _configure_sqlite(connection, get_setting):

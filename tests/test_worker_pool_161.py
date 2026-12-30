@@ -124,15 +124,15 @@ def child_pids(backend, worker, count):
 
 
 def test_defaults_follow_celery(backend):
-    """prefork pool, never recycled, no memory cap, DB refresh tied to the recycle rate."""
+    """prefork pool, never recycled, no memory cap; DB connections renewed every 100 jobs (#67)."""
     worker = WorkerProcess(queues=["default"], backend=backend)
-    assert worker.pool_settings == PoolSettings(POOL_PREFORK, None, None, None)
+    assert worker.pool_settings == PoolSettings(POOL_PREFORK, None, None, 100)
 
 
 def test_db_reuse_defaults_to_recycle_rate():
     assert resolve_pool_settings(POOL_PREFORK, 50).db_reuse_max == 50
     assert resolve_pool_settings(POOL_PREFORK, 50, None, 10).db_reuse_max == 10
-    assert resolve_pool_settings("FORK", 0, -1, "x") == PoolSettings(POOL_FORK)
+    assert resolve_pool_settings("FORK", 0, -1, "x") == PoolSettings(POOL_FORK, db_reuse_max=100)
     assert resolve_pool_settings("gevent").pool == POOL_PREFORK
 
 
