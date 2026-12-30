@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-30
+
+### Added
+
+- **Celery-compatible crash recovery (`acks_late` / `reject_on_worker_lost`, #64):**
+  - Added `@job(acks_late=, reject_on_worker_lost=, max_crash_requeues=)` on core and Django decorators, plus global settings/env vars `TASK_ACKS_LATE` (default `False`), `TASK_REJECT_ON_WORKER_LOST` (default `False`), and `MAX_CRASH_REQUEUES` (default `3`).
+  - Added pure contract clause `zombie_sweep.crash_recovery_action` (`ZS-6`) with precedents in `tests/precedents/test_zombie_sweep.py`.
+  - When enabled, zombie sweeps and forked-child crashes requeue abandoned jobs via `release_job` up to `max_crash_requeues` (counted from existing `sqlery_job_attempt` rows — no DB migration), then fail as `zombie_job` to prevent OOM poison-pill loops. Late completions from dead workers remain fenced by `JobFencingError`.
+
 ## [0.32.0] - 2026-12-27
 
 ### Added
