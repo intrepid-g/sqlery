@@ -1784,13 +1784,16 @@ class WorkerProcess:
             signal.signal(signum, signal.SIG_DFL)
         settings = self.pool_settings
         jobs_done = 0
+        cleaned_at = float("-inf")
         while True:
             job = read_frame(job_fd)
             if job is None:
                 return 0  # the parent closed the pipe: shutdown
             # Like Celery's task_prerun: drop a connection that went stale while idle (#169:
-            # probed, not aged out by CONN_MAX_AGE).
-            ping_db_connections()
+            # probed, not aged out by CONN_MAX_AGE). The clean-up after the previous job already
+            # proved the connection if that was only a moment ago (#67).
+            if time.monotonic() - cleaned_at >= self.FRESH_CONN_WAIT_SECONDS:
+                ping_db_connections()
             exit_code = self.executor.run_job_in_child(job)
             jobs_done += 1
             # Like Celery: the job always completes, then the limits decide.
@@ -1816,6 +1819,7 @@ class WorkerProcess:
                 # after a failure the connections are not trusted at all.
                 failed = exit_code != 0 or self.executor.unpersisted is not None
                 finish_job_sessions(discard=failed)
+                cleaned_at = time.monotonic()
                 refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
             write_all(
                 result_fd,
