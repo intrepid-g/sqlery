@@ -37,6 +37,9 @@ class JobFunction:
         retry_jitter: bool | None = None,
         bind: bool = False,
         soft_time_limit: float | None = None,
+        acks_late: bool | None = None,
+        reject_on_worker_lost: bool | None = None,
+        max_crash_requeues: int | None = None,
     ):
         """Initialize job function wrapper.
 
@@ -63,6 +66,9 @@ class JobFunction:
         self.retry_jitter = retry_jitter
         self.bind = bind
         self.soft_time_limit = soft_time_limit
+        self.acks_late = acks_late
+        self.reject_on_worker_lost = reject_on_worker_lost
+        self.max_crash_requeues = max_crash_requeues
 
         # Copy function metadata
         functools.update_wrapper(self, func)
@@ -419,6 +425,9 @@ def job(
     retry_jitter: bool | None = None,
     bind: bool = False,
     soft_time_limit: float | None = None,
+    acks_late: bool | None = None,
+    reject_on_worker_lost: bool | None = None,
+    max_crash_requeues: int | None = None,
 ) -> Callable[[Callable], JobFunction] | JobFunction:
     """Decorator for marking sync functions as enqueueable jobs.
 
@@ -483,6 +492,9 @@ def job(
             retry_jitter=retry_jitter,
             bind=bind,
             soft_time_limit=soft_time_limit,
+            acks_late=acks_late,
+            reject_on_worker_lost=reject_on_worker_lost,
+            max_crash_requeues=max_crash_requeues,
         )
 
     if func is not None and callable(func):

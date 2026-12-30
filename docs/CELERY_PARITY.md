@@ -10,6 +10,7 @@ is the queue, the result store and the scheduler.
 | `AsyncResult` (`state`, `get()`) | `sqlery.AsyncResult` | follows retries; `REVOKED` state |
 | `countdown` / `eta` / `expires` | `apply_async(countdown=, eta=, expires=)` | `expires` maps to the job TTL |
 | `autoretry_for`, `retry_backoff`, `retry_jitter`, `self.retry()` | `@job(autoretry_for=, retry_backoff_max=, retry_jitter=, bind=True)` | needs `max_retries > 0` |
+| `acks_late`, `reject_on_worker_lost` | `@job(acks_late=, reject_on_worker_lost=, max_crash_requeues=)` | global `TASK_ACKS_LATE`, `TASK_REJECT_ON_WORKER_LOST`, `MAX_CRASH_REQUEUES` (default `False`, `False`, `3`) |
 | `chain`, `group`, `chord` | `sqlery.chain`, `group`, `chord` | built on job dependencies |
 | `soft_time_limit` / `time_limit` | `@job(soft_time_limit=, timeout_seconds=)` | soft is catchable, hard kills |
 | Signals (`task_prerun`, ...) | `sqlery.core.signals` | `prerun`, `postrun`, `success`, `failure`, `retry` |

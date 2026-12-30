@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
-from sqlalchemy import and_, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm.attributes import set_committed_value
 
 from sqlery.core.attempts import (
@@ -61,6 +61,16 @@ def running_with_attempts_stmt(queue_names=None):
     if queue_names:
         stmt = stmt.where(QueuedJob.queue_name.in_(list(queue_names)))
     return stmt
+
+
+def abandoned_counts_stmt(job_ids):
+    """``(job_id, count)`` of prior abandoned attempts for ``job_ids``."""
+    return (
+        select(JobAttempt.job_id, func.count(JobAttempt.id))
+        .where(JobAttempt.job_id.in_(list(job_ids)))
+        .where(JobAttempt.outcome == OUTCOME_ABANDONED)
+        .group_by(JobAttempt.job_id)
+    )
 
 
 def row_columns(attempt) -> dict:

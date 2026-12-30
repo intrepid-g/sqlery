@@ -92,6 +92,10 @@ DEFAULTS = {
     # Modules the launcher imports first. None = each installed app's tasks module
     # (Celery's autodiscover_tasks); [] = none.
     "WORKER_PRELOAD_MODULES": None,
+    # Crash recovery (Celery parity, #64): opt-in requeue on worker loss with poison-pill cap.
+    "TASK_ACKS_LATE": False,
+    "TASK_REJECT_ON_WORKER_LOST": False,
+    "MAX_CRASH_REQUEUES": 3,
     # A lost DB connection is reopened after a random delay up to BASE * 2**attempt seconds,
     # capped at MAX (exponential backoff, full jitter). The worker claims nothing meanwhile.
     "DB_RECONNECT_BACKOFF_BASE": 0.5,

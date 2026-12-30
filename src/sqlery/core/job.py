@@ -29,6 +29,9 @@ class JobWrapper:
         retry_jitter: bool | None = None,
         bind: bool = False,
         soft_time_limit: float | None = None,
+        acks_late: bool | None = None,
+        reject_on_worker_lost: bool | None = None,
+        max_crash_requeues: int | None = None,
     ):
         """Initialize job wrapper.
 
@@ -55,6 +58,9 @@ class JobWrapper:
         self.retry_jitter = retry_jitter
         self.bind = bind
         self.soft_time_limit = soft_time_limit
+        self.acks_late = acks_late
+        self.reject_on_worker_lost = reject_on_worker_lost
+        self.max_crash_requeues = max_crash_requeues
 
         # Calculate task path (module.path.to.function)
         self.task_path = f"{func.__module__}.{func.__qualname__}"
@@ -304,6 +310,9 @@ def job(
     retry_jitter: bool | None = None,
     bind: bool = False,
     soft_time_limit: float | None = None,
+    acks_late: bool | None = None,
+    reject_on_worker_lost: bool | None = None,
+    max_crash_requeues: int | None = None,
 ) -> JobWrapper | Callable:
     """Decorator to mark a function as an enqueueable job.
 
@@ -368,6 +377,9 @@ def job(
             retry_jitter=retry_jitter,
             bind=bind,
             soft_time_limit=soft_time_limit,
+            acks_late=acks_late,
+            reject_on_worker_lost=reject_on_worker_lost,
+            max_crash_requeues=max_crash_requeues,
         )
 
     # Handle both @job and @job(...) syntax

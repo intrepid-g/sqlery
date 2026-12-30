@@ -8,6 +8,9 @@ from sqlery.core.liveness import RunningJobLiveness
 # The heartbeat may lag the daemon's cycle by timing jitter: stale means 3 timeouts silent.
 STALE_FACTOR = 3
 
+# Default cap on crash-induced requeues under acks_late (stops OOM poison-pill loops).
+DEFAULT_MAX_CRASH_REQUEUES = 3
+
 
 def stale_threshold(alive_timeout: float) -> float:
     """Clause ZS-0: how long a worker may stay silent before it counts as unresponsive."""
@@ -109,3 +112,27 @@ def zombie_verdict(
         or worker_abandoned_job(rec, now, alive_timeout, concurrent_workers)
         or heartbeat_is_stale(rec, now, alive_timeout, watched_since)
     )
+
+
+def crash_recovery_action(
+    *,
+    acks_late: bool,
+    reject_on_worker_lost: bool,
+    is_child_crash: bool,
+    abandoned_attempts: int,
+    max_crash_requeues: int,
+) -> str:
+    """Clause ZS-6: ``'requeue'`` a crashed job under ``acks_late``, or ``'fail'`` it.
+
+    - Whole-worker/node loss (``is_child_crash=False``): requeues when ``acks_late`` is True.
+    - Forked child crash (``is_child_crash=True``): requeues only when both ``acks_late`` and
+      ``reject_on_worker_lost`` are True (matching Celery).
+    - Poison-pill guard: once ``abandoned_attempts >= max_crash_requeues`` (including 0), fail.
+    """
+    if not acks_late:
+        return "fail"
+    if is_child_crash and not reject_on_worker_lost:
+        return "fail"
+    if abandoned_attempts >= max_crash_requeues:
+        return "fail"
+    return "requeue"

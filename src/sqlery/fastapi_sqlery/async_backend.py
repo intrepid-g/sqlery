@@ -373,6 +373,10 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             if worker_ids:
                 res = await session.execute(select(Worker).where(Worker.id.in_(worker_ids)))
                 workers = {w.id: w for w in res.scalars().all()}
+            abandoned_counts: dict[int, int] = {}
+            if pairs:
+                res = await session.execute(attempt_sql.abandoned_counts_stmt(pairs.keys()))
+                abandoned_counts = dict(res.all())
 
         records = []
         for job, attempt in pairs.values():
@@ -395,6 +399,8 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     worker_last_heartbeat=_aware(worker.last_heartbeat) if worker else None,
                     worker_friendly_name=friendly,
                     has_worker=worker is not None,
+                    task_path=job.task_path,
+                    abandoned_attempts=abandoned_counts.get(job.id, 0),
                 )
             )
         return records
