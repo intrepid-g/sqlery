@@ -28,7 +28,26 @@ try:
 except ImportError:
     _sa_text = None  # type: ignore[assignment]
 
-__all__ = ["resolve_pg_dsn", "sanitize_queue_name_to_channel", "notify_queue_django", "notify_queue_sqlalchemy"]
+__all__ = ["describe_connect_error", "libpq_url", "resolve_pg_dsn", "sanitize_queue_name_to_channel", "notify_queue_django", "notify_queue_sqlalchemy"]
+
+
+def libpq_url(url: str) -> str:
+    """``url`` without SQLAlchemy's ``+driver`` suffix, which libpq does not know (#68)."""
+    return re.sub(r"^(postgres(?:ql)?)\+[a-z0-9_]+://", r"\1://", str(url))
+
+
+def describe_connect_error(exc: BaseException) -> str:
+    """A connection error for the logs, without credentials (#68).
+
+    A malformed connection string is quoted back by libpq, in part or whole, so nothing of that
+    message is kept; from any other message, URL user info and ``password=`` are removed.
+    """
+    name = type(exc).__name__
+    if name == "ProgrammingError":
+        return f"{name}: invalid connection string"
+    message = re.sub(r"://\S*@", "://***@", str(exc))
+    message = re.sub(r"(password\s*=\s*)('(?:[^'\\]|\\.)*'|\S+)", r"\1***", message)
+    return f"{name}: {message}"
 
 
 def resolve_pg_dsn() -> str | None:
@@ -45,7 +64,7 @@ def resolve_pg_dsn() -> str | None:
     if url:
         if not str(url).startswith(("postgresql", "postgres")):
             return None
-        return re.sub(r"^(postgres(?:ql)?)\+[a-z0-9_]+://", r"\1://", str(url))
+        return libpq_url(url)
     try:
         from django.db import connections
         import psycopg

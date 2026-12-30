@@ -83,7 +83,11 @@ except ImportError:
 
 # Phase 18: guard-import sanitize_queue_name_to_channel for channel naming.
 try:
-    from sqlery.core.pg_notify import sanitize_queue_name_to_channel
+    from sqlery.core.pg_notify import (
+        describe_connect_error,
+        libpq_url,
+        sanitize_queue_name_to_channel,
+    )
     _pg_notify_import_ok = True
 except ImportError:
     sanitize_queue_name_to_channel = None  # type: ignore[assignment]
@@ -1899,7 +1903,8 @@ class WorkerProcess:
             if database_url:
                 if 'postgresql' not in database_url and 'postgres' not in database_url:
                     return
-                dsn = database_url
+                # Old: dsn = database_url  (libpq rejects SQLAlchemy's +driver suffix, #68)
+                dsn = libpq_url(database_url)
             elif connections is not None:
                 # Django mode: build DSN from connection settings dict.
                 try:
@@ -1934,7 +1939,8 @@ class WorkerProcess:
             )
         except Exception as e:
             logger.warning(
-                f"Worker {self.worker_id}: failed to open LISTEN connection: {e}; "
+                f"Worker {self.worker_id}: failed to open LISTEN connection: "
+                f"{describe_connect_error(e)}; "
                 f"falling back to polling"
             )
             # WR-01: close the orphaned connection (opened above) before
@@ -2038,8 +2044,8 @@ class WorkerProcess:
                     return True  # NOTIFY received — wake up to claim immediately
             except Exception as e:
                 logger.warning(
-                    f"Worker {self.worker_id}: LISTEN connection error: {e}; "
-                    f"closing, falling back to polling"
+                    f"Worker {self.worker_id}: LISTEN connection error: "
+                    f"{describe_connect_error(e)}; closing, falling back to polling"
                 )
                 self._close_listen_conn()
                 return False
