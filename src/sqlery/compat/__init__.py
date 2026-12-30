@@ -943,6 +943,10 @@ class DatabaseBackend(ABC):
         """
         pass
 
+    def count_abandoned_attempts(self, job_id: int) -> int:
+        """Count prior abandoned execution attempts for ``job_id`` (crash requeue cap)."""
+        return 0
+
     @abstractmethod
     def get_jobs(
         self,

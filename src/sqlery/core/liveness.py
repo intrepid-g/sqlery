@@ -47,6 +47,76 @@ class RunningJobLiveness:
     worker_last_heartbeat: datetime | None
     worker_friendly_name: str | None
     has_worker: bool
+    task_path: str | None = None
+    abandoned_attempts: int = 0
+
+
+def _env_bool(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    return raw.strip().lower() in ("true", "1", "yes")
+
+
+def _env_int(name: str) -> int | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return None
+
+
+def resolve_crash_policy(task_path: str | None = None) -> tuple[bool, bool, int]:
+    """Resolve ``(acks_late, reject_on_worker_lost, max_crash_requeues)`` for a task.
+
+    Precedence: task decorator ``@job(...)`` > ``SQLERY_*`` env var > global config > default
+    (``False``, ``False``, ``3``). Unimportable tasks fall back to global defaults.
+    """
+    from sqlery.compat import get_config
+    from sqlery.contract.zombie_sweep import DEFAULT_MAX_CRASH_REQUEUES
+
+    env_acks = _env_bool("SQLERY_TASK_ACKS_LATE")
+    env_reject = _env_bool("SQLERY_TASK_REJECT_ON_WORKER_LOST")
+    env_cap = _env_int("SQLERY_MAX_CRASH_REQUEUES")
+
+    acks_late = (
+        env_acks if env_acks is not None else bool(get_config("TASK_ACKS_LATE", False))
+    )
+    reject_on_worker_lost = (
+        env_reject
+        if env_reject is not None
+        else bool(get_config("TASK_REJECT_ON_WORKER_LOST", False))
+    )
+    raw_cap = (
+        env_cap
+        if env_cap is not None
+        else get_config("MAX_CRASH_REQUEUES", DEFAULT_MAX_CRASH_REQUEUES)
+    )
+    max_crash_requeues = (
+        DEFAULT_MAX_CRASH_REQUEUES if raw_cap is None else max(0, int(raw_cap))
+    )
+
+    if task_path:
+        try:
+            from .utils import import_task
+
+            task_func = import_task(task_path)
+        except Exception:
+            task_func = None
+        if task_func is not None:
+            t_acks = getattr(task_func, "acks_late", None)
+            if t_acks is not None:
+                acks_late = bool(t_acks)
+            t_reject = getattr(task_func, "reject_on_worker_lost", None)
+            if t_reject is not None:
+                reject_on_worker_lost = bool(t_reject)
+            t_cap = getattr(task_func, "max_crash_requeues", None)
+            if t_cap is not None:
+                max_crash_requeues = max(0, int(t_cap))
+
+    return acks_late, reject_on_worker_lost, max_crash_requeues
 
 
 def check_liveness_config(heartbeat_interval: float, alive_timeout: float) -> None:

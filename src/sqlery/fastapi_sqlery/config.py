@@ -37,6 +37,10 @@ class StandaloneConfig(Config):
             # override them (read in core/launcher.py, both modes).
             'WORKER_START_METHOD': 'fork',
             'WORKER_PRELOAD_MODULES': None,
+            # Crash recovery (Celery parity, #64): opt-in requeue on worker loss with poison-pill cap.
+            'TASK_ACKS_LATE': False,
+            'TASK_REJECT_ON_WORKER_LOST': False,
+            'MAX_CRASH_REQUEUES': 3,
             # Reconnect backoff after a lost DB connection (seconds; exponential, full jitter).
             # Loaded from SQLERY_DB_RECONNECT_BACKOFF_BASE / SQLERY_DB_RECONNECT_BACKOFF_MAX.
             'DB_RECONNECT_BACKOFF_BASE': 0.5,
@@ -251,6 +255,21 @@ class StandaloneConfig(Config):
         raw_pg_notify = os.getenv("SQLERY_PG_NOTIFY")
         if raw_pg_notify is not None:
             self._config["SQLERY_PG_NOTIFY"] = raw_pg_notify.lower() in ("true", "1", "yes")
+
+        for bool_env, cfg_key in (
+            ("SQLERY_TASK_ACKS_LATE", "TASK_ACKS_LATE"),
+            ("SQLERY_TASK_REJECT_ON_WORKER_LOST", "TASK_REJECT_ON_WORKER_LOST"),
+        ):
+            raw_bool = os.getenv(bool_env)
+            if raw_bool is not None:
+                self._config[cfg_key] = raw_bool.strip().lower() in ("true", "1", "yes")
+
+        raw_cap = os.getenv("SQLERY_MAX_CRASH_REQUEUES")
+        if raw_cap is not None:
+            try:
+                self._config["MAX_CRASH_REQUEUES"] = max(0, int(raw_cap.strip()))
+            except ValueError:
+                pass
 
         # ---------------------------------------------------------------
         # Partition configuration env-var loading.

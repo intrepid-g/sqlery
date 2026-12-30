@@ -2424,6 +2424,11 @@ class SQLAlchemyBackend(DatabaseBackend):
                     w.id: w
                     for w in session.exec(select(Worker).where(Worker.id.in_(worker_ids))).all()
                 }
+            abandoned_counts = (
+                dict(session.exec(attempt_sql.abandoned_counts_stmt(pairs.keys())).all())
+                if pairs
+                else {}
+            )
             records = []
             for job, attempt in pairs.values():
                 worker = workers.get(attempt.worker_id)
@@ -2445,6 +2450,8 @@ class SQLAlchemyBackend(DatabaseBackend):
                         worker_last_heartbeat=_aware(worker.last_heartbeat) if worker else None,
                         worker_friendly_name=friendly,
                         has_worker=worker is not None,
+                        task_path=job.task_path,
+                        abandoned_attempts=abandoned_counts.get(job.id, 0),
                     )
                 )
             return records
@@ -3036,27 +3043,33 @@ class SQLAlchemyBackend(DatabaseBackend):
             task = session.exec(stmt).first()
             return task
 
-    def release_job(self, job_id: int):
+    def release_job(self, job_id: int) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once.
+        queues the job once. Returns True iff an open attempt was released.
         """
         with self._get_session() as session:
             dialect = session.bind.dialect.name if session.bind is not None else ""
             job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
             if job is None or job.status != "queued":
-                return
+                return False
             # Lock order of every writer: ready entry first (insert below), then the row.
             closed = session.exec(
                 attempt_sql.close_unfenced_stmt(job_id, OUTCOME_ABANDONED, datetime.now(UTC))
             ).rowcount
             if closed < 1:
                 session.rollback()
-                return  # not running: nothing to release
+                return False  # not running: nothing to release
             ready_sql.write_ready(session, dialect, [job])
             session.commit()
+            return True
+
+    def count_abandoned_attempts(self, job_id: int) -> int:
+        with self._get_session() as session:
+            rows = dict(session.exec(attempt_sql.abandoned_counts_stmt([job_id])).all())
+            return int(rows.get(job_id, 0))
 
     def get_jobs(
         self,

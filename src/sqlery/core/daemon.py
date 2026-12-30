@@ -927,15 +927,37 @@ class DaemonManager:
                 watched_since=watched_since,
             )
             if reason:
-                # fail_zombie_job closes the open attempt as 'abandoned' in the same
-                # transaction as the failure, so a late completion from the dead worker's
-                # attempt is rejected (JobFencingError) and cannot clobber the recovery.
-                try:
-                    if backend.fail_zombie_job(rec.job_id, reason):
-                        failed_count += 1
-                        logger.info(f"Failed zombie running job #{rec.job_id}: {reason}")
-                except Exception as e:
-                    logger.error(f"Failed to mark zombie job #{rec.job_id}: {e}")
+                acks_late, reject_on_worker_lost, max_requeues = liveness.resolve_crash_policy(
+                    rec.task_path
+                )
+                action = zombie_sweep.crash_recovery_action(
+                    acks_late=acks_late,
+                    reject_on_worker_lost=reject_on_worker_lost,
+                    is_child_crash=False,
+                    abandoned_attempts=rec.abandoned_attempts,
+                    max_crash_requeues=max_requeues,
+                )
+                if action == "requeue" and hasattr(backend, "release_job"):
+                    try:
+                        released = backend.release_job(rec.job_id)
+                        if released is not False:
+                            failed_count += 1
+                            logger.info(
+                                f"Requeued zombie running job #{rec.job_id} "
+                                f"(crash {rec.abandoned_attempts + 1}/{max_requeues}): {reason}"
+                            )
+                    except Exception as e:
+                        logger.error(f"Failed to requeue zombie job #{rec.job_id}: {e}")
+                else:
+                    # fail_zombie_job closes the open attempt as 'abandoned' in the same
+                    # transaction as the failure, so a late completion from the dead worker's
+                    # attempt is rejected (JobFencingError) and cannot clobber the recovery.
+                    try:
+                        if backend.fail_zombie_job(rec.job_id, reason):
+                            failed_count += 1
+                            logger.info(f"Failed zombie running job #{rec.job_id}: {reason}")
+                    except Exception as e:
+                        logger.error(f"Failed to mark zombie job #{rec.job_id}: {e}")
 
         if failed_count > 0:
             logger.info(f"Cleaned up {failed_count} zombie running jobs")

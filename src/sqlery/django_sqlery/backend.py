@@ -1485,7 +1485,19 @@ class DjangoBackend(DatabaseBackend):
             query = query.filter(queue_name__in=queue_names)
 
         jobs = list(query)
-        attempts = self.get_open_attempts([j.id for j in jobs])
+        job_ids = [j.id for j in jobs]
+        attempts = self.get_open_attempts(job_ids)
+        abandoned_counts: dict[int, int] = {}
+        if job_ids:
+            from django.db.models import Count
+
+            abandoned_counts = dict(
+                JobAttempt.objects.filter(
+                    job_id__in=job_ids, outcome=OUTCOME_ABANDONED
+                )
+                .values_list("job_id")
+                .annotate(c=Count("id"))
+            )
         workers = {
             w.id: w
             for w in self.Worker.objects.filter(
@@ -1509,6 +1521,8 @@ class DjangoBackend(DatabaseBackend):
                     worker_last_heartbeat=worker.last_heartbeat if worker else None,
                     worker_friendly_name=worker.friendly_name if worker else None,
                     has_worker=worker is not None,
+                    task_path=job.task_path,
+                    abandoned_attempts=abandoned_counts.get(job.id, 0),
                 )
             )
         return records
@@ -1826,22 +1840,26 @@ class DjangoBackend(DatabaseBackend):
         except self.ScheduledTask.DoesNotExist:
             return None
 
-    def release_job(self, job_id: int):
+    def release_job(self, job_id: int) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once.
+        queues the job once. Returns True iff an open attempt was released.
         """
         with transaction.atomic():
             job = self.QueuedJob.objects.filter(id=job_id, status="queued").first()
             if job is None:
-                return
+                return False
             # Closing the open attempt is the arbiter between a requeue, a completion and a
             # recovery (each closes it exactly once).
             if JobAttempt.close_open(job_id, OUTCOME_ABANDONED) < 1:
-                return
+                return False
             ready.add([job])
+            return True
+
+    def count_abandoned_attempts(self, job_id: int) -> int:
+        return JobAttempt.objects.filter(job_id=job_id, outcome=OUTCOME_ABANDONED).count()
 
     def get_jobs(
         self,

@@ -146,3 +146,88 @@ def test_stale_heartbeat_counts_only_from_when_the_daemon_regained_the_database(
         silent, now=NOW, alive_timeout=30, pid_alive=None, concurrent_workers=False,
         watched_since=ago(10),
     ) is None
+
+
+# ---- Clause ZS-6: crash recovery action (acks_late / reject_on_worker_lost) ------------------
+
+
+def test_crash_recovery_fails_when_acks_late_is_off():
+    assert (
+        zs.crash_recovery_action(
+            acks_late=False,
+            reject_on_worker_lost=True,
+            is_child_crash=False,
+            abandoned_attempts=0,
+            max_crash_requeues=3,
+        )
+        == "fail"
+    )
+
+
+def test_whole_worker_crash_requeues_under_acks_late_until_cap():
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=False,
+            is_child_crash=False,
+            abandoned_attempts=0,
+            max_crash_requeues=3,
+        )
+        == "requeue"
+    )
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=False,
+            is_child_crash=False,
+            abandoned_attempts=2,
+            max_crash_requeues=3,
+        )
+        == "requeue"
+    )
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=False,
+            is_child_crash=False,
+            abandoned_attempts=3,
+            max_crash_requeues=3,
+        )
+        == "fail"
+    )
+
+
+def test_child_crash_requires_both_acks_late_and_reject_on_worker_lost():
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=False,
+            is_child_crash=True,
+            abandoned_attempts=0,
+            max_crash_requeues=3,
+        )
+        == "fail"
+    )
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=True,
+            is_child_crash=True,
+            abandoned_attempts=0,
+            max_crash_requeues=3,
+        )
+        == "requeue"
+    )
+
+
+def test_zero_crash_cap_disables_requeue_even_when_acks_late_is_on():
+    assert (
+        zs.crash_recovery_action(
+            acks_late=True,
+            reject_on_worker_lost=True,
+            is_child_crash=False,
+            abandoned_attempts=0,
+            max_crash_requeues=0,
+        )
+        == "fail"
+    )

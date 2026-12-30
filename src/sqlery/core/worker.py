@@ -1571,7 +1571,35 @@ class WorkerProcess:
         elif exit_status == 0:
             return {'success': True, 'output': ''}
         else:
-            # Child crashed — mark failed if not already marked by child
+            # Child crashed — requeue under acks_late + reject_on_worker_lost (capped), else fail.
+            from ..contract import zombie_sweep
+            from . import liveness
+
+            acks_late, reject_on_worker_lost, max_requeues = liveness.resolve_crash_policy(
+                getattr(job, "task_path", None)
+            )
+            abandoned = (
+                self.backend.count_abandoned_attempts(job_id)
+                if hasattr(self.backend, "count_abandoned_attempts")
+                else 0
+            )
+            action = zombie_sweep.crash_recovery_action(
+                acks_late=acks_late,
+                reject_on_worker_lost=reject_on_worker_lost,
+                is_child_crash=True,
+                abandoned_attempts=abandoned,
+                max_crash_requeues=max_requeues,
+            )
+            if action == "requeue" and hasattr(self.backend, "release_job"):
+                try:
+                    self.backend.release_job(job_id)
+                    logger.warning(
+                        f"Requeued job {job_id} after child crash "
+                        f"(exit {exit_status}, crash {abandoned + 1}/{max_requeues})"
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to requeue crashed job {job_id}: {e}")
+                return {'success': False, 'error': f'Child exited with status {exit_status}'}
             try:
                 self.backend.mark_job_failed(
                     job_id,
