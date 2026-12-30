@@ -2,7 +2,7 @@
 
 > Database-backed Python job queue and cron scheduler (PostgreSQL or SQLite, no broker) with a Celery/RQ-like API, for Django and for standalone code (FastAPI, Flask, scripts).
 
-Version 0.30.0, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
+Version 0.34.0, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
 
 Every snippet below was run against SQLite on sqlery 0.28.0 unless marked UNVERIFIED.
 
@@ -11,12 +11,12 @@ Every snippet below was run against SQLite on sqlery 0.28.0 unless marked UNVERI
 Extras: `postgres` (`psycopg[binary]`), `django` (Django >= 5.2), `standalone` (SQLModel, FastAPI, uvicorn, Typer, Alembic), `cli` (Typer + Rich only).
 
 ```
-pip install "sqlery[standalone] @ git+https://github.com/intrepid-g/sqlery.git@v0.30.0"                # standalone mode
-pip install "sqlery[django,postgres] @ git+https://github.com/intrepid-g/sqlery.git@v0.30.0"           # Django mode
+pip install "sqlery[standalone] @ git+https://github.com/intrepid-g/sqlery.git@v0.34.0"                # standalone mode
+pip install "sqlery[django,postgres] @ git+https://github.com/intrepid-g/sqlery.git@v0.34.0"           # Django mode
 uv pip install -e ".[standalone]"         # from a checkout
 ```
 
-sqlery is not on PyPI yet, so install from GitHub. Pin a release tag (the `@v0.30.0` above; tags are on the releases page), never `main`: it can contain unreleased schema changes.
+sqlery is not on PyPI yet, so install from GitHub. Pin a release tag (the `@v0.34.0` above; tags are on the releases page), never `main`: it can contain unreleased schema changes.
 
 Gotcha: the Django migrations import `django.contrib.postgres`, which needs an importable psycopg even when you run on SQLite. The `postgres` extra is `psycopg[binary]`, which bundles libpq. For the system libpq, install `psycopg[c]` instead.
 
@@ -59,7 +59,7 @@ Low-level, no decorator: `from sqlery import enqueue, enqueue_at, get_queue` and
 | `max_retries`, `retry_backoff` | Default 0 retries, backoff multiplier 1.0. A retry is a NEW job row (new id); the failed row becomes `archived`. `AsyncResult` follows retries (verified: 1 retry = 2 attempts, 2 ids). |
 | `autoretry_for`, `retry_backoff_max`, `retry_jitter`, `bind=True` | Celery-style retry policy. Needs `max_retries > 0`. With `autoretry_for` set, only matching exceptions retry; unset means any exception retries. |
 | `timeout` / `timeout_seconds`, `soft_time_limit` | Hard limit (job is killed) and catchable soft limit. Django `@job` default timeout is None; `DEFAULT_TIMEOUT_SECONDS` setting exists (600). |
-| `allow_parallel` | Django-flavoured `@job` defaults to True; `enqueue()` defaults to `DEFAULT_ALLOW_PARALLEL` (False). False serializes jobs of one queue on every claim path (workers, async worker, Lambda, HTTP trigger). A holder whose worker is silent for 3 x `WORKER_ALIVE_TIMEOUT` stops blocking. |
+| `allow_parallel` | Django-flavoured `@job` defaults to True; `enqueue()` defaults to `DEFAULT_ALLOW_PARALLEL` (False). False serializes jobs of one queue on every claim path (workers, Lambda, HTTP trigger, the Django async worker) except the standalone `AsyncWorker`, which ignores it (#72). A holder whose worker is silent for 3 x `WORKER_ALIVE_TIMEOUT` stops blocking. |
 | `tags` | Used with `TAG_CONCURRENCY_LIMITS` / `TAG_RATE_LIMITS` settings. |
 
 ## Standalone mode

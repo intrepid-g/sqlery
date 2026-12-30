@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-30
+
+### Security
+
+- **Database password in the logs (#68).** A standalone sync worker with `SQLERY_PG_NOTIFY` on and a `postgresql+psycopg://` URL logged the start of that URL, password included. LISTEN errors are now logged without credentials. If you ran that setup, check your worker logs and consider changing the password.
+
+### Changed
+
+- **Nothing a job does to its PostgreSQL session reaches the next job (#67).** The prefork child resets the session after each job (settings, role, temporary tables, advisory locks) and closes the connection after a failed job. In Django, `connection_created` handlers therefore run after every job as well. Engines that standalone tasks create themselves are not covered.
+- **Connections are renewed every 100 jobs by default (#67)** when neither `WORKER_DB_REUSE_MAX` nor `WORKER_MAX_TASKS_PER_CHILD` is set. `1` gives every job a new connection; `0` never forces a renewal.
+
+### Fixed
+
+- **Adding workers no longer slows down a queue of `allow_parallel=False` jobs (#66).** Blocked workers read and locked every waiting job, which starved the one that could claim. On a local PostgreSQL with Django, four workers went from 2.5 to 14.5 no-op jobs per second. `get_claimable_jobs()` takes an optional `exclude_serial_queues`; custom backends without it scan as before.
+- **Standalone workers no longer reconnect for every job (#67).** One worker went from about 8.6 to 14.5 no-op jobs per second on a local PostgreSQL.
+- **Standalone sync workers wake on NOTIFY with `postgresql+psycopg://` URLs (#68)** instead of falling back to polling.
+
+### Known issues
+
+- The standalone `AsyncWorker` ignores `allow_parallel=False` (#72).
+
 ## [0.33.0] - 2026-12-30
 
 ### Added
