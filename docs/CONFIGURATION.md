@@ -239,7 +239,7 @@ DJANGO_SQL_JOBS = {
     "WORKER_POOL": "prefork",              # or "fork" for RQ semantics
     "WORKER_MAX_TASKS_PER_CHILD": None,    # e.g. 1000 to bound leaks; 1 behaves like "fork"
     "WORKER_MAX_MEMORY_PER_CHILD": None,   # KiB, e.g. 200_000
-    "WORKER_DB_REUSE_MAX": None,           # None = same as WORKER_MAX_TASKS_PER_CHILD
+    "WORKER_DB_REUSE_MAX": None,           # None = WORKER_MAX_TASKS_PER_CHILD, else 100; 0 = never; 1 = every job
 }
 ```
 
@@ -249,7 +249,16 @@ Standalone mode reads the same keys from `SQLERY_WORKER_POOL`, `SQLERY_WORKER_MA
 **DB connections follow the recycle rate.** With prefork, the child and the parent keep their
 connections across jobs and force-refresh them every `WORKER_DB_REUSE_MAX` jobs. Left unset,
 that is `WORKER_MAX_TASKS_PER_CHILD`, so connections are renewed when the child is. When neither
-is set (Celery's defaults), connections are never force-closed. Around each job, and on every
+is set, that is every 100 jobs. Set it to `1` for a new connection for every job, or to `0` to
+never force-close them.
+
+**Nothing leaks from one job to the next.** After each job the prefork child resets its PostgreSQL
+sessions: settings changed with `SET`, the role, temporary tables and advisory locks are gone.
+Django's connection setup then runs again (time zone, role and your `connection_created` handlers,
+which therefore run after every job). After a failed job the connections are closed instead. In
+standalone mode this covers sqlery's own engine; engines your tasks create are yours to clean.
+
+Around each job, and on every
 iteration of the worker loop, only Django connections that are unusable are closed (an idle
 connection is probed with `SELECT 1` before the child runs a job; one inside a transaction is
 never closed; one whose autocommit a job left off is). Workers keep their own connection regardless of `CONN_MAX_AGE`, even at Django's

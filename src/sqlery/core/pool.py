@@ -20,7 +20,9 @@ variables (so a CLI flag reaches the worker processes a daemon spawns), and per 
 
 DB connections are refreshed at the recycle rate: ``WORKER_DB_REUSE_MAX`` (default ``None``
 = ``WORKER_MAX_TASKS_PER_CHILD``) force-closes them every N jobs, in the child and in the
-parent. When neither is set, connections are closed around each job only when unusable.
+parent. When neither is set, that is every 100 jobs; ``0`` means never, ``1`` a new connection
+for every job. Between jobs the child also resets its PostgreSQL sessions, and drops them after
+a failed job (``session_reset``, #67).
 ``CONN_MAX_AGE`` is a request-cycle setting and is ignored here (#169): a worker keeps its
 own connection from job to job, even at Django's default ``CONN_MAX_AGE = 0``.
 """
@@ -39,6 +41,10 @@ logger = logging.getLogger(__name__)
 POOL_PREFORK = "prefork"
 POOL_FORK = "fork"
 POOLS = (POOL_PREFORK, POOL_FORK)
+
+#: Jobs between forced reconnects when neither WORKER_DB_REUSE_MAX nor
+#: WORKER_MAX_TASKS_PER_CHILD is set (#67). Old: never.
+DEFAULT_DB_REUSE_MAX = 100
 
 _FRAME_HEADER = struct.Struct("!I")
 
@@ -84,7 +90,8 @@ def resolve_pool_settings(
     """Normalise the raw settings; an unknown pool falls back to prefork with a warning.
 
     ``db_reuse_max`` unset follows ``max_tasks_per_child``: connections are refreshed at
-    the same rate the child is recycled.
+    the same rate the child is recycled, or every ``DEFAULT_DB_REUSE_MAX`` jobs if it never is.
+    An explicit 0 disables the forced refresh.
     """
     name = str(pool or POOL_PREFORK).strip().lower()
     if name not in POOLS:
@@ -92,11 +99,13 @@ def resolve_pool_settings(
         name = POOL_PREFORK
     max_tasks = _positive_int(max_tasks_per_child)
     reuse = _positive_int(db_reuse_max)
+    if reuse is None and str(db_reuse_max).strip() != "0":
+        reuse = max_tasks or DEFAULT_DB_REUSE_MAX
     return PoolSettings(
         pool=name,
         max_tasks_per_child=max_tasks,
         max_memory_per_child=_positive_int(max_memory_per_child),
-        db_reuse_max=reuse if reuse is not None else max_tasks,
+        db_reuse_max=reuse,
     )
 
 

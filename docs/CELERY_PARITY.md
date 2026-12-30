@@ -20,7 +20,7 @@ is the queue, the result store and the scheduler.
 | Task rate limits / routing | tag limits + named queues | `TAG_RATE_LIMITS`, `TAG_CONCURRENCY_LIMITS` |
 | Priority queues | `priority=` | higher runs first |
 | `--pool=prefork`, `worker_max_tasks_per_child`, `worker_max_memory_per_child` | `WORKER_POOL="prefork"`, `WORKER_MAX_TASKS_PER_CHILD`, `WORKER_MAX_MEMORY_PER_CHILD` | same defaults; `"fork"` = RQ's fork-per-job |
-| `CELERY_DB_REUSE_MAX` | `WORKER_DB_REUSE_MAX` | defaults to the child recycle rate |
+| `CELERY_DB_REUSE_MAX` | `WORKER_DB_REUSE_MAX` | defaults to the child recycle rate, else 100 |
 | pool children forked from a preloaded main process; `imports` / `autodiscover_tasks()` | `WORKER_START_METHOD="fork"` (default), `WORKER_PRELOAD_MODULES` | `"spawn"` keeps fresh interpreters |
 | `-c` / `worker_concurrency` | `--concurrency` / `MAX_WORKERS_PER_NODE` | defaults to the CPU count, capped to the container quota |
 
@@ -177,7 +177,7 @@ PostgreSQL it is serialised per tag.
 | `WORKER_POOL` | `"prefork"` | `"fork"` forks a child per job (RQ) |
 | `WORKER_MAX_TASKS_PER_CHILD` | none | recycle the prefork child after N jobs |
 | `WORKER_MAX_MEMORY_PER_CHILD` | none | recycle it once its max RSS exceeds N KiB |
-| `WORKER_DB_REUSE_MAX` | none | force-refresh DB connections every N jobs (none = the recycle rate) |
+| `WORKER_DB_REUSE_MAX` | none | force-refresh DB connections every N jobs (none = the recycle rate, else 100; 0 = never) |
 | `DB_RECONNECT_BACKOFF_BASE` / `_MAX` | `0.5` / `30` | reconnect backoff (seconds, full jitter) after a lost DB connection |
 | `REVOKE_POLL_INTERVAL` | `2.0` | seconds between terminate-flag checks (`0` disables) |
 | `LOG_TASK_ARGUMENTS` | `False` | log task argument values (they can contain secrets) |

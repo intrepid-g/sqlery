@@ -42,6 +42,7 @@ from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT, HEARTBEAT_INTERVAL_DEF
 from .liveness import check_liveness_config
 from .security import check_task_module_allowed, warn_if_unconfigured
 from .fork_safety import ForkSafeExecutor
+from .session_reset import finish_job_sessions
 from .pool import (
     POOL_FORK,
     POOL_PREFORK,
@@ -860,7 +861,7 @@ class WorkerProcess:
             max_memory_per_child: ... or once its max RSS exceeds N KiB (default:
                 WORKER_MAX_MEMORY_PER_CHILD, never).
             db_reuse_max: Force-refresh DB connections every N jobs (default:
-                WORKER_DB_REUSE_MAX, else the recycle rate).
+                WORKER_DB_REUSE_MAX, else the recycle rate, else 100).
         """
         if backend is None:
             # from ..compat import get_backend  # moved to top-level
@@ -1807,6 +1808,10 @@ class WorkerProcess:
                     f"(WORKER_MAX_TASKS_PER_CHILD)"
                 )
             if not recycle:
+                # Nothing of this job may reach the next one through a kept connection (#67);
+                # after a failure the connections are not trusted at all.
+                failed = exit_code != 0 or self.executor.unpersisted is not None
+                finish_job_sessions(discard=failed)
                 refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
             write_all(
                 result_fd,
