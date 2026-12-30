@@ -317,8 +317,8 @@ def test_db_reuse_max_overrides_the_rate(backend, make_worker, refresh_log):
     assert refresh_log(pids[0]) == 2  # after jobs 2 and 4, child not recycled
 
 
-def test_celery_default_never_forces_a_refresh(backend, make_worker, refresh_log):
-    """No WORKER_MAX_TASKS_PER_CHILD / WORKER_DB_REUSE_MAX: only obsolete connections close."""
+def test_the_default_does_not_refresh_after_every_job(backend, make_worker, refresh_log):
+    """No WORKER_MAX_TASKS_PER_CHILD / WORKER_DB_REUSE_MAX: renewed only every 100 jobs (#67)."""
     worker = make_worker()
     pids = child_pids(backend, worker, 3)
     assert refresh_log(pids[0]) == 0
