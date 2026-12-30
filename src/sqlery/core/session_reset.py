@@ -72,17 +72,17 @@ def _clean_django(conn) -> None:
 
     from .db_resilience import job_session_settings_sql
 
-    with conn.connection.cursor() as cursor:  # the driver's own: not a query of the project
-        cursor.execute(RESET_SESSION_SQL)
+    # One transaction, so one commit per job. The driver's cursor: not a query of the project.
+    with conn.connection.cursor() as cursor:
+        cursor.execute("BEGIN; " + RESET_SESSION_SQL)
     # What Django and the project do on connect: time zone, role, connection_created handlers.
     if getattr(conn, "pool", None):
         conn._configure_connection(conn.connection)  # Django leaves this to its pool
     conn.init_connection_state()
     connection_created.send(sender=conn.__class__, connection=conn)
     own_settings = job_session_settings_sql(conn)  # last, as when a job child first connects
-    if own_settings:
-        with conn.connection.cursor() as cursor:
-            cursor.execute("; ".join(own_settings))
+    with conn.connection.cursor() as cursor:
+        cursor.execute("; ".join([*own_settings, "COMMIT"]))
 
 
 def _drop_django(conn) -> None:
