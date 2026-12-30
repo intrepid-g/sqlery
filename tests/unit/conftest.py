@@ -632,9 +632,13 @@ class FakeBackend(DatabaseBackend):
     def acquire_tag_locks(self, tags: list[str]) -> None:
         self._record("acquire_tag_locks", tuple(tags))
 
-    def get_claimable_jobs(self, queues, priority_weights=None, limit=1, exclude_ids=None) -> list:
+    def get_claimable_jobs(
+        self, queues, priority_weights=None, limit=1, exclude_ids=None, exclude_serial_queues=None
+    ) -> list:
         out = [j for j in self._jobs.values() if j.status == "queued" and j.queue_name in queues]
         out = [j for j in out if j.id not in (exclude_ids or ())]
+        serial = exclude_serial_queues or ()
+        out = [j for j in out if j.allow_parallel or j.queue_name not in serial]
         # Order by priority desc, then created_at asc.
         out.sort(key=lambda j: (-j.priority, j.created_at))
         # Optional queue weighting

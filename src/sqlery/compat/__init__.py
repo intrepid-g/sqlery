@@ -419,6 +419,7 @@ class DatabaseBackend(ABC):
         priority_weights: dict[str, int] | None = None,
         limit: int = 1,
         exclude_ids: list | None = None,
+        exclude_serial_queues: list[str] | None = None,
     ) -> list:
         """Get next claimable jobs ordered by queue priority, job priority, age.
 
@@ -429,6 +430,8 @@ class DatabaseBackend(ABC):
             priority_weights: Optional {queue_name: weight} for ordering
             limit: Max jobs to return
             exclude_ids: Job ids to leave out (already inspected and skipped)
+            exclude_serial_queues: Queues whose ``allow_parallel=False`` jobs to leave out,
+                because a live holder has the queue's lock (#66). Optional for custom backends.
 
         Returns:
             List of claimable job instances

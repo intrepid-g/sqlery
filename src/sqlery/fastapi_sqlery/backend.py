@@ -586,7 +586,10 @@ class SQLAlchemyBackend(DatabaseBackend):
             queue_locks: dict = {}  # queue -> holds a live non-parallel lock, per claim scan
             while True:
                 entry = session.exec(
-                    ready_sql.next_entry_stmt(queues, now, cursor, lock=lock)
+                    ready_sql.next_entry_stmt(
+                        queues, now, cursor, lock=lock,
+                        locked_queues=[q for q, locked in queue_locks.items() if locked],
+                    )
                 ).scalars().first()
                 if entry is None:
                     session.commit()
@@ -787,6 +790,7 @@ class SQLAlchemyBackend(DatabaseBackend):
                 text("SELECT pg_try_advisory_xact_lock(hashtext(:t))").bindparams(t=key)
             ).scalar()
             if not got:
+                cache[job.queue_name] = True  # stays locked for the rest of this scan (#66)
                 return True
         return queue_locked(
             job, lambda q: self._queue_lock_holders(session, q), cache
@@ -2722,6 +2726,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         priority_weights: dict[str, int] | None = None,
         limit: int = 1,
         exclude_ids: list | None = None,
+        exclude_serial_queues: list[str] | None = None,
     ) -> list:
         """Next claimable jobs in claim order, read through the ready queue (#139).
 
@@ -2741,6 +2746,8 @@ class SQLAlchemyBackend(DatabaseBackend):
             )
             if exclude_ids:
                 stmt = stmt.where(t.job_id.not_in(exclude_ids))
+            if exclude_serial_queues:
+                stmt = stmt.where(ready_sql.not_serial_in(exclude_serial_queues))
             dialect = session.bind.dialect.name if session.bind is not None else ""
             if determine_claim_strategy(dialect) == "skip_locked":
                 stmt = stmt.with_for_update(skip_locked=True, of=t)

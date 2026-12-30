@@ -1705,6 +1705,7 @@ class DjangoBackend(DatabaseBackend):
         priority_weights: dict[str, int] | None = None,
         limit: int = 1,
         exclude_ids: list | None = None,
+        exclude_serial_queues: list[str] | None = None,
     ) -> list:
         """Next claimable jobs in claim order, read through the ready queue (#139).
 
@@ -1720,6 +1721,15 @@ class DjangoBackend(DatabaseBackend):
 
         if exclude_ids:
             queryset = queryset.exclude(job_id__in=exclude_ids)
+        if exclude_serial_queues:
+            serial = self.QueuedJob.objects.filter(
+                id=db_models.OuterRef("job_id"),
+                created_at=db_models.OuterRef("created_at"),
+                allow_parallel=False,
+            )
+            queryset = queryset.exclude(
+                db_models.Q(queue_name__in=exclude_serial_queues) & db_models.Exists(serial)
+            )
 
         queryset = atomic_claim_job_queryset(queryset)
 
