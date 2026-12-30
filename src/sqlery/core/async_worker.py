@@ -397,6 +397,8 @@ class AsyncWorker:
         import psycopg
         import psycopg.sql as psql
 
+        from .pg_notify import describe_connect_error
+
         delay = 1.0
         while not self._shutting_down:
             try:
@@ -413,8 +415,8 @@ class AsyncWorker:
                 raise
             except Exception as e:
                 logger.warning(
-                    f"AsyncWorker {self.worker_id}: LISTEN connection error: {e}; "
-                    f"polling, retry in {delay:.0f}s"
+                    f"AsyncWorker {self.worker_id}: LISTEN connection error: "
+                    f"{describe_connect_error(e)}; polling, retry in {delay:.0f}s"
                 )
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30.0)
