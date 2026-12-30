@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime, UTC
 from typing import Any
 
-from sqlalchemy import and_, delete, event, inspect, or_, select, text, update
+from sqlalchemy import and_, delete, event, inspect, not_, or_, select, text, update
 from sqlalchemy.orm import Session as _SASession
 
 from .models import (
@@ -179,12 +179,29 @@ def update_ready_stmt(job_id: int, values: dict):
     )
 
 
-def next_entry_stmt(queues, now: datetime, after=None, lock: bool = False, limit: int = 1):
+def not_serial_in(queues):
+    """Leaves out the ready entries of ``allow_parallel=False`` jobs in ``queues`` (#66)."""
+    t = JobReady
+    serial = (
+        select(QueuedJob.id)
+        .where(QueuedJob.id == t.job_id)
+        .where(QueuedJob.created_at == t.created_at)
+        .where(QueuedJob.allow_parallel.is_(False))
+        .correlate(t)
+        .exists()
+    )
+    return not_(and_(t.queue_name.in_(list(queues)), serial))
+
+
+def next_entry_stmt(
+    queues, now: datetime, after=None, lock: bool = False, limit: int = 1, locked_queues=()
+):
     """Next claimable entries in claim order, strictly after the keyset cursor ``after``.
 
     ``after`` is ``(priority, created_at, job_id)`` of the last entry inspected. Paging by
     cursor (not by an ever-growing exclusion list) means entries skipped as tag-limited are
-    never revisited within one claim and the scan always makes progress.
+    never revisited within one claim and the scan always makes progress. ``locked_queues`` are
+    queues with a live non-parallel holder: their non-parallel jobs are left out.
     """
     t = JobReady
     stmt = (
@@ -192,6 +209,8 @@ def next_entry_stmt(queues, now: datetime, after=None, lock: bool = False, limit
         .where(t.queue_name.in_(list(queues)))
         .where(or_(t.scheduled_at.is_(None), t.scheduled_at <= now))
     )
+    if locked_queues:
+        stmt = stmt.where(not_serial_in(locked_queues))
     if after is not None:
         priority, created_at, job_id = after
         stmt = stmt.where(

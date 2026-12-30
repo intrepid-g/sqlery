@@ -7,6 +7,7 @@ claim) is pure algorithm parameterized by backend calls.
 All database operations are delegated to the DatabaseBackend ABC.
 """
 
+import inspect
 import logging
 import os
 import socket
@@ -66,6 +67,22 @@ def _alive_timeout() -> float:
         return float(get_config("WORKER_ALIVE_TIMEOUT", 30))
     except Exception:
         return 30.0
+
+
+def _locked_queue_kwargs(queue_locks: dict, fn) -> dict:
+    """Tell ``get_claimable_jobs`` which queues are locked, so their non-parallel jobs are left
+    out by the query instead of being read page by page (#66).
+
+    A custom backend whose method predates the keyword gets nothing, and scans as before.
+    """
+    locked = sorted(queue for queue, is_locked in queue_locks.items() if is_locked)
+    if not locked:
+        return {}
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    return {"exclude_serial_queues": locked} if "exclude_serial_queues" in params else {}
 
 
 def queue_locked(job, holders_of, cache: dict | None = None) -> bool:
@@ -327,6 +344,7 @@ def claim_next_job_with_queue_priority(
             priority_weights=queue_priorities,
             limit=max_attempts,
             exclude_ids=seen,
+            **_locked_queue_kwargs(queue_locks, backend.get_claimable_jobs),
         )
         candidates = [job for job in candidates if job.id not in seen]
         if not candidates:
@@ -350,7 +368,12 @@ def _claim_from_candidates(
     queue_locks: dict | None = None,
 ):
     """Try each candidate in order; return the first one that passes every check and claims."""
+    if queue_locks is None:
+        queue_locks = {}
     for job in candidates:
+        # Known to be locked in this scan: ask nothing more about it (#66).
+        if not getattr(job, "allow_parallel", True) and queue_locks.get(job.queue_name):
+            continue
 
         # Acquire exclusive locks on tag coordination rows
         tags = getattr(job, 'tags', None)
@@ -393,6 +416,8 @@ def _claim_from_candidates(
         # two non-parallel jobs of one queue at once; a per-queue CAS row would close it.
         if not getattr(job, "allow_parallel", True):
             if backend.acquire_tag_locks([QUEUE_LOCK_PREFIX + job.queue_name]) is False:
+                # Another worker is claiming from this queue: it stays locked for this scan.
+                queue_locks[job.queue_name] = True
                 continue
             if queue_locked(job, backend.queue_lock_holders, queue_locks):
                 continue
