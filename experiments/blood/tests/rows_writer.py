@@ -38,7 +38,7 @@ def number():
 def job(i):
     return dict(
         task_path="app.tasks." + text(), kwargs={text(): tree() for _ in range(3)}, queue_name="q", priority=rng.randrange(-9, 9), status="queued",
-        retry_count=i, retry_backoff=number(), allow_parallel=rng.random() < 0.5, timeout_seconds=rng.choice([None, 5]), job_name=f"n{i}" + text(),
+        retry_count=i, retry_backoff=number(), allow_parallel=rng.random() < 0.5, timeout_seconds=rng.choice([None, 5]), job_name=f"n{i}-" + text(),
         tags=[text()], retry_intervals=rng.choice([None, [1, 2.0]]), meta=rng.choice([None, {}, {"x": tree()}]), dependencies=[2**60 + i], parent_job_id=rng.choice([None, 2**62]),
         runs=[tree()], scheduled_at=stamp(), started_at=stamp(), finished_at=stamp(), duration_seconds=rng.choice([None, number()]), output=text(), error=text(),
     )  # fmt: skip

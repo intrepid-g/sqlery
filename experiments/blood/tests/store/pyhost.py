@@ -225,6 +225,8 @@ def call(r):
         from sqlery.core.attempts import attempt_of
 
         backend.update_job_child_pid(held.id, r["child_pid"], created_at=held.created_at, attempt=attempt_of(held))
+        if DJANGO:
+            held.child_pid = r["child_pid"]  # as the child does before it runs the job (core/worker.py)
     elif op == "claimable":
         return backend.has_claimable_ready(queues)
     elif op == "due_delay":
