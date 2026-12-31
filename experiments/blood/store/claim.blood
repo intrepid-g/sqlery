@@ -84,6 +84,7 @@ priv fn digits(text: str) -> bool {
 priv fn count_tag(mut s: Store, tag: str, since: Option<db.Timestamp>) -> i64 needs { db.Native } fails { db.Error } {
     let name = if since.is_some() { "tag.started" } else { "tag.running" }
     let params: Vec<(str, db.Value)> = [("tag_list", .Json(db.Json.List([.Text(tag.clone())]).dumps()))]
+    if since is .Some(_) { meets_naive(s, .Stored)? }
     if since is .Some(t) { params.push(("since", .Time(t))) }
     let rows = q(mut s, name, params)?
     if s.target is .DjangoPostgres { return rows.int(0, 0)? }
@@ -162,8 +163,13 @@ priv fn queue_locked(mut s: Store, queue: str, except: Option<i64>) -> bool need
     for h in holders {
         if h.registered {
             let .Some(beat) = h.beat else { continue }
-            if !h.dead && (now.us - beat.us).to_f64() / 1_000_000.0 < s.config.alive_timeout * 3.0 { return true }
-        } else if now.us < later(h.claimed_at, h.timeout + 60.0).us { return true }
+            if h.dead { continue }
+            meets_naive(s, .Subtracted)?
+            if (now.us - beat.us).to_f64() / 1_000_000.0 < s.config.alive_timeout * 3.0 { return true }
+        } else {
+            meets_naive(s, .Compared)?
+            if now.us < later(h.claimed_at, h.timeout + 60.0).us { return true }
+        }
     }
     false
 }

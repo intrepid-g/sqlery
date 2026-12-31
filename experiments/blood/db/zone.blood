@@ -383,6 +383,8 @@ pub fn Times.naive(move zone: Zone, tz: Option<str>) -> Times needs { Native } {
     Times { clock: .Naive, zone }
 }
 
+pub fn Times.is_naive(t: Times) -> bool { t.clock is .Naive }
+
 /// The wall time of an instant, as Django's `timezone.now()` gives it with `USE_TZ=False`, and else in the zone.
 pub fn Times.local(t: Times, at: Timestamp) -> Local needs { Native } fails { std.Overflow } {
     if !(t.clock is .Naive) { return t.zone.local(at)? }

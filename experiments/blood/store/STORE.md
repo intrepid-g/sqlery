@@ -155,4 +155,5 @@ Bugs of today's Python that are copied and are not in BUGS.md:
 
 - Django mode: a job blocked at the moment its dependency finishes can stay blocked until the leader's next `maintain_ready_queue`.
 - Standalone mode: `TAG_CONCURRENCY_LIMITS` is counted without a lock, so concurrent workers can exceed it. Both races are on SQLite only.
+- Django with `USE_TZ=False`: serial jobs of a queue with a holder, the zombie sweep and the dead-worker sweep fail with a `TypeError`; on SQLite retries, tag rate limits, cron and interval tasks fail too, and on partitioned PostgreSQL retries. All of it is in `meets_naive` in rows.blood. One difference: if the zombie sweep meets such a job after others, it returns those and fails at the next call.
 - Django mode on PostgreSQL: one drained live partition that somebody has locked fails the whole partition pass instead of being skipped, because Django wraps the psycopg exceptions that `core/partitioning.py` catches.

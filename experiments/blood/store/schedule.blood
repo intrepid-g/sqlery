@@ -82,6 +82,7 @@ priv fn enqueue_for(mut s: Store, t: Task) -> Option<Made> needs { db.Native, st
         }
         let made = create_job(mut s, spec_of(t))?
         if t.kind == "interval" && t.interval > 0 {
+            meets_naive(s, .Stored)?
             let _ = q(mut s, "schedule.set_next_run", [("next_run_at", .Time(later_within(db.Timestamp.now(), t.interval.to_f64())?)), ("task_id", .Int(t.id))])?
         } else if t.kind == "once" {
             let _ = q(mut s, "schedule.finish", [("task_id", .Int(t.id))])?
@@ -105,6 +106,7 @@ priv fn spec_of(t: Task) -> Spec {
 priv fn advance(mut s: Store, t: Task, next: db.Timestamp) -> Option<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     begin(mut s)?
     errdefer undo(mut s)
+    meets_naive(s, .Stored)?
     if s.target is .StandalonePostgres {
         let rows = q(mut s, "schedule.lock", [("task_id", .Int(t.id))])?
         let mine = rows.len() > 0 && rows.bool(0, at(rows, "enabled")?)? && (maybe_time(rows, 0, "next_run_at", s.times)? ?? db.Timestamp { us: 0 }).us == t.next_run_at.us
@@ -127,9 +129,12 @@ priv fn advance(mut s: Store, t: Task, next: db.Timestamp) -> Option<Made> needs
 /// No such schedule; `reason` is the text of Python's exception.
 pub struct BadCron { pub reason: str }
 
-priv fn next_run(mut s: Store, cron: str, base: db.Timestamp) -> db.Timestamp needs { std.sys.Clock } fails { db.Error } {
+priv fn next_run(mut s: Store, cron: str, base: db.Timestamp) -> db.Timestamp needs { db.Native, std.sys.Clock } fails { db.Error } {
     let clamped = false
-    let got = try clamp(cron, base, db.Timestamp.now(), mut clamped)
+    // A naive time is the wall time, which Python takes for UTC here.
+    let from = base
+    if s.times.is_naive() { if (try s.times.local(base)) is .Ok(wall) { from = db.Timestamp { us: wall.us } } }
+    let got = try clamp(cron, from, db.Timestamp.now(), mut clamped)
     if clamped { note(mut s, .Warning, SCHEDULER, "calculate_next_run hit clamp cap ($MAX_CLAMP) for '$cron'; recomputing from now to avoid re-fire loop") }
     match got {
         .Ok(t) => t

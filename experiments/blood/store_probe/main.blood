@@ -167,7 +167,7 @@ priv fn times_of(request: db.Json) -> db.Times needs { db.Native, std.sys.Fs } f
     let paths = names(request, "zone_paths")
     let name = get(request, "zone")
     match request.field("use_tz") {
-        .Some(.Bool(true)) => db.Times.aware(if name == "" { db.Zone.utc() } else { db.Zone.load(name, paths)? })
+        .Some(.Bool(true)) => db.Times.aware(db.Zone.utc())  // TIME_ZONE only matters without USE_TZ
         .Some(.Bool(false)) => db.Times.naive(db.Zone.load(name, paths)?, .Some(name))
         _ => db.Times.utc()
     }

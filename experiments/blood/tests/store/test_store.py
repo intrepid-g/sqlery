@@ -525,3 +525,39 @@ def test_a_delay_beyond_the_calendar(cell, count):
     answers = [s.send({"op": "retry", "job_id": 1})["result"] for s in p.sides]
     assert all("error" in a for a in answers), answers
     p.do("pending_retry")
+
+
+@pytest.mark.parametrize("use_tz", [True, False])
+@pytest.mark.parametrize("zone", ["America/New_York", "Asia/Kolkata", "UTC"])
+def test_time_zones(cell, use_tz, zone):
+    """Every step in Django's other time settings. Where today's Python fails, so must Blood."""
+    if not cell.django:
+        pytest.skip("standalone mode has no such settings")
+    p = cell.begin(use_tz=use_tz, zone=zone, alive_timeout=30)
+    p.job(1, ttl=5000)
+    p.job(2, ttl=5)
+    p.job(3, scheduled_at=ago(-50))
+    p.job(4, scheduled_at=ago(50), allow_parallel=False)
+    p.job(5, ready=False)
+    finished_with_retry(p, 6)
+    p.job(7, ready=False)
+    p.attempt(7, worker_id=p.worker(3, last_heartbeat=ago(9999), status="busy", current_job_id=7))
+    p.job(8, ready=False, status="success", finished_at=ago(100))
+    p.task(1)
+    p.task(2, cron_expression="30 2 * * *", next_run_at=ago(86400 * 2))
+    p.task(3, schedule_type="interval", interval=5, interval_unit="minutes", cron_expression="")
+    p.worker(4, last_heartbeat=ago(9999))
+    p.worker(5, paused_until=ago(-60), node_id="node-a", pid=4242)
+    wrong = []
+    for op, args in [
+        ("beat", {"worker_id": ME, "status": "idle", "jobs_processed": 2}), ("paused", {"worker_id": ME}), ("workers", {}), ("due_delay", {"queues": ["q"]}),
+        ("lease", {"queues": ["q"], "holder": "h", "ttl": 9}), ("renew", {"queues": ["q"], "holder": "h", "ttl": 90}), ("next_run", {"queues": ["q"]}),
+        ("claim", {"queues": ["q"], "worker_id": ME}), ("success", {"job_id": 1, "output": "o"}), ("claim", {"queues": ["q"], "worker_id": ME}),
+        ("claim", {"queues": ["q"], "worker_id": ME}), ("failed", {"job_id": 4, "error": "e"}), ("pending_retry", {}), ("retry", {"job_id": 6}),
+        ("run_due", {"queues": ["q"]}), ("repair", {}), ("zombies", {}), ("reap", {}),
+    ]:  # fmt: skip
+        try:
+            p.do(op, fails=None, **args)
+        except AssertionError as e:
+            wrong.append(str(e))
+    assert not wrong, '\n\n'.join(wrong)

@@ -217,6 +217,23 @@ priv fn later(t: db.Timestamp, seconds: f64) -> db.Timestamp {
     db.Timestamp { us: t.us + whole.to_i64() * 1_000_000 + std.f64.round_ties_even((seconds - whole) * 1_000_000.0).to_i64() }
 }
 
+/// With `USE_TZ=False` today's Python still takes aware times in `core/`, and fails where one meets a
+/// naive time of Django's. Every such place asks here; to mend them all, return at once.
+///
+/// - Comparing: a serial job while its queue has a holder, the zombie sweep, the dead-worker sweep, and
+///   on partitioned PostgreSQL the creation of a retry.
+/// - Storing on SQLite: retries, tag rate limits, the next run of cron and interval tasks.
+priv fn meets_naive(s: Store, how: Meeting) fails { db.Error } {
+    if !django(s) || !s.times.is_naive() { return }
+    match how {
+        .Compared => fail wrong("can't compare offset-naive and offset-aware datetimes")
+        .Subtracted => fail wrong("can't subtract offset-naive and offset-aware datetimes")
+        .Stored => if !postgres(s) { fail wrong("SQLite backend does not support timezone-aware datetimes when USE_TZ is False.") }
+    }
+}
+@derive(Copy)
+priv enum Meeting { Compared, Subtracted, Stored }
+
 /// `later`, refusing what Python's datetime cannot hold.
 priv fn later_within(t: db.Timestamp, seconds: f64) -> db.Timestamp fails { db.Error } {
     if !(seconds < 300_000_000_000.0 && seconds > -60_000_000_000.0) { fail wrong("date value out of range") }

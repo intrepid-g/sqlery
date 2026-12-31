@@ -144,7 +144,10 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
         let a = attempts[k].clone()
         let owner: Option<WorkerRow> = .None
         if a.worker_id is .Some(id) { for w in workers { if w.id == id { owner = .Some(w.clone()) } } }
-        let .Some(reason) = zombie_verdict(s, a, owner, now) else { continue }
+        let said = try zombie_verdict(s, a, owner, now)
+        // Python has dealt with the ones before this by now: give those out first, fail the next time.
+        if said is .Err(_) { if out.len() > 0 { break } }
+        let .Some(reason) = said? else { continue }
         let abandoned: i64 = 0
         for i in 0..counts.len() { if counts.int(i, 0)? == ids[k] { abandoned = counts.int(i, 1)? } }
         out.push(Zombie { job_id: ids[k], task_path: paths[k].clone(), reason, abandoned_attempts: abandoned })
@@ -153,8 +156,9 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
 }
 
 /// Clauses ZS-1, 2, 3 and 5; ZS-4 does not apply to workers with several jobs. The first that holds wins.
-priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } {
+priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } fails { db.Error } {
     let .Some(w) = owner else {
+        meets_naive(s, .Compared)?
         if a.claimed_at.us >= later(now, -s.config.alive_timeout).us { return .None }
         return .Some("Running job has no worker assigned")
     }
@@ -163,6 +167,7 @@ priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.T
     if pid != 0 && w.node_id == s.config.node_id && !db.process_exists(pid) { return .Some("Worker PID $pid no longer exists on ${w.node_id}") }
     if w.status == "dead" { return .Some("Assigned worker ${friendly(w.id)} is dead") }
     let threshold = s.config.alive_timeout * 3.0
+    meets_naive(s, .Compared)?
     if w.last_heartbeat.us < later(now, -threshold).us {
         let age = (now.us - w.last_heartbeat.us) / 1_000_000
         let shown = if s.config.alive_timeout_is_int { "${threshold.to_i64()}" } else { db.float_text(threshold) }

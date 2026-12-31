@@ -10,6 +10,7 @@ import logging
 import os
 import socket
 import sys
+import time
 import uuid
 from datetime import datetime
 
@@ -36,6 +37,9 @@ if DJANGO:
     import django
     from django.conf import settings
 
+    # As a settings module does it; `configure` leaves the process in the machine's zone.
+    os.environ["TZ"] = opening.get("zone") or "UTC"
+    time.tzset()
     settings.configure(
         SECRET_KEY="x", INSTALLED_APPS=["django.contrib.contenttypes", "django.contrib.auth", "sqlery.django_sqlery"],
         DATABASES={"default": opening["database"]}, USE_TZ=opening.get("use_tz", True),

@@ -13,6 +13,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -225,7 +226,8 @@ class Pair:
         if self.pg:
             return value
         if isinstance(value, datetime):
-            return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+            zone = UTC if (self.options or {}).get("use_tz", True) else ZoneInfo(self.options["zone"])
+            return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S.%f")
         return value.hex if isinstance(value, uuid.UUID) else value
 
     def job(self, id, ready=True, **row):

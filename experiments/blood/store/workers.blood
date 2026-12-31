@@ -215,7 +215,7 @@ pub fn cleanup_dead_workers(mut s: Store, started: [i64], watched_since: Option<
         // B7: the sweep knows its node by the host name, whatever NODE_ID says.
         let here = w.node_id == s.config.hostname
         let exists: Option<bool> = if here { .Some(db.process_exists(w.pid)) } else { .None }
-        let .Some(reason) = reap_verdict(s, w, now, exists, watched_since, here && listed(started, w.pid)) else { continue }
+        let .Some(reason) = reap_verdict(s, w, now, exists, watched_since, here && listed(started, w.pid))? else { continue }
         let id = w.id.text()
         match (try update_worker_heartbeat(mut s, id, Beat { status: "dead" })) {
             .Ok(_) => {
@@ -234,12 +234,13 @@ priv fn listed(ids: [i64], id: i64) -> bool {
 }
 
 /// `contract/dead_worker_reaper.py::reap_verdict`: why this worker is dead, or `.None`.
-priv fn reap_verdict(s: Store, w: WorkerRow, now: db.Timestamp, exists: Option<bool>, watched_since: Option<db.Timestamp>, started: bool) -> Option<str> needs { db.Native } {
+priv fn reap_verdict(s: Store, w: WorkerRow, now: db.Timestamp, exists: Option<bool>, watched_since: Option<db.Timestamp>, started: bool) -> Option<str> needs { db.Native } fails { db.Error } {
     if (exists ?? false) && started { return .None }
     if w.pid == 0 || w.status == "dead" { return .None }
     let beat = w.last_heartbeat
     if watched_since is .Some(t) { if t.us > beat.us { beat = t } }
     let limit = s.config.alive_timeout
+    meets_naive(s, .Compared)?
     if beat.us <= later(now, -limit).us {
         let age = seconds(s, beat, now).trunc().to_i64()
         return .Some("heartbeat too old (${age}s > ${general(limit)}s threshold)")
