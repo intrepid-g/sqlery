@@ -48,6 +48,7 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "deaf_to_notify": ("notify_wakes",),
     "polls_slowly": ("poll_bound",),
     "dies_without_database": ("database_outage",),
+    "slow_after_restart": ("database_restart",),
     "ignores_pause": ("pause",),
     "version_off_by_one": ("results",),
     "makes_no_partitions": ("partitions_premade",),

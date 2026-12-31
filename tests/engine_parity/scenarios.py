@@ -12,6 +12,7 @@ import signal
 import time
 
 from .runner import Run, kill, scenario
+from .snapshot import Approx, as_time
 
 PG = ("pg",)
 FILES = ("sqlite", "libsql")
@@ -1047,6 +1048,13 @@ def database_restart(run: Run):
     run.restart_database()
     run.open_gate("body")
     run.wait_done("hit", timeout=60)
+    # Neither the server's absence nor the start of the child is in this one: how long the engine
+    # needs to find the server again and store the outcome.
+    stored = run.db.query(
+        "SELECT finished_at FROM sqlery_job_all WHERE id = %s", (run.jobs["hit"],)
+    )[0]["finished_at"]
+    ended = next(e["t"] for e in run.events("end") if e.get("tag") == "hit")
+    run.note("body end to outcome", Approx(as_time(stored).timestamp() - ended, 2))
     run.wait_idle(timeout=60)
     run.restart_database()
     run.job("after", "ok")
