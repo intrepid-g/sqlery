@@ -244,3 +244,20 @@ def test_a_webhook_is_delivered(project, task):
     signed = json.dumps(json.loads(body), sort_keys=True, separators=(",", ":")).encode()
     assert signature == "sha256=" + hmac.new(b"s3cret", signed, "sha256").hexdigest()
     assert json.loads(body)["event"] == ("success" if task == "add" else "failure")
+
+
+@pytest.mark.parametrize("project", ["django"], indirect=True)
+def test_a_django_project_starts_without_the_standalone_mode(project):
+    """The launcher imports nothing for its checks that the Python worker imports with its first job."""
+    code = (
+        "from sqlery.core import worker_runner; worker_runner.setup_project()\n"
+        "import sys; before = set(sys.modules)\n"
+        "from sqlery.native import launch, refusals\n"
+        "assert refusals.first(['default']) is None\n"
+        "launch._discard_connections()\n"
+        "print([m for m in ('fastapi', 'sqlmodel', 'sqlalchemy') if m in set(sys.modules) - before])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=project.env, capture_output=True, text=True, timeout=60
+    )
+    assert done.stdout.strip() == "[]", done.stderr

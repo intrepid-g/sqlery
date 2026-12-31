@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import socket
+import unicodedata
 import zoneinfo
 from pathlib import Path
 from typing import Any, Callable
@@ -204,6 +205,7 @@ def settings(queues: list[str]) -> dict[str, Any]:
         ),
         "DB_RECONNECT_BACKOFF_BASE": backoff_base,
         "DB_RECONNECT_BACKOFF_MAX": backoff_max,
+        "UNICODE": int(unicodedata.unidata_version.split(".")[0]),
     }
 
 

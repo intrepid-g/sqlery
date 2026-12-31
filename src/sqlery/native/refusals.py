@@ -64,15 +64,15 @@ def _kept_connection() -> str | None:
     Its session (temporary tables, ``SET``, advisory locks) lives as long as the worker then. The
     native engine closes it. Without the setting the first fork closes it today as well.
     """
-    from ..core.fork_safety import ForkSafeExecutor
+    from ..compat import get_config, is_django_mode
+    from ..core.fork_safety import KEEP_PG_CONNECTION_SETTING, ForkSafeExecutor
 
-    executor = ForkSafeExecutor.auto_configure()
-    if not executor.keep_pg_connection:
+    if not is_django_mode() or not get_config(KEEP_PG_CONNECTION_SETTING, False):
         return None
     from django.db import connections
 
     for connection in connections.all(initialized_only=True):
-        if executor._django_conn_keepable(connection):
+        if ForkSafeExecutor._django_conn_keepable(connection):
             return connection.alias
     return None
 

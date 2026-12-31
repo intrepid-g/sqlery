@@ -367,6 +367,7 @@ It holds the database password. It exists only on the socket: never in arguments
 | `SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS` | number | S / C | 1 / 7 |
 | `DB_RECONNECT_BACKOFF_BASE` | number, at least 0.001 | C | 0.5 |
 | `DB_RECONNECT_BACKOFF_MAX` | number, at least 0.001 | C | 30.0 |
+| `UNICODE` | int | not a setting: the major version of the interpreter's Unicode data, which decides what cron and rate parsing take for a digit | 15 on Python 3.13, 16 on 3.14 |
 
 Settings that only Python reads (`LOG_TASK_ARGUMENTS`, `WEBHOOK_*`, `TASK_ACKS_LATE` and its two companions, which arrive through `policy`) are not sent. `PG_*_TIMEOUT_MS` and `SQLITE_*` are inside `database.setup`. `DB_RETRY_MAX_ATTEMPTS` and `DB_RETRY_BACKOFF_BASE` have no reader today: the decorator uses 3 and 0.1 whatever they say, so they are constants.
 
