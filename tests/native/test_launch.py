@@ -398,3 +398,10 @@ def test_host_variables_are_named_once():
     for name in (launch.HOST_ENV, launch.HOST_ARGV_ENV, launch.SYS_PATH_ENV, launch.LOGGING_ENV):
         assert name in text
     assert os.path.basename(launch.PACKAGED_BINARY) == "sqlery-engine"
+
+
+def test_a_path_in_the_manifest_reads_the_same_on_every_python():
+    """Python 3.13 calls the class pathlib._local.PosixPath, 3.14 pathlib.PosixPath."""
+    from sqlery.native import originals
+
+    assert list(originals.of_module("sqlery.sql")) == []
