@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 import os
 import pickle
+import select
 import struct
 import sys
 from dataclasses import dataclass
@@ -306,14 +307,31 @@ def max_rss_kib() -> int | None:
     return rss // 1024 if sys.platform == "darwin" else rss  # macOS reports bytes
 
 
-def _close_unusable_django_connections(ping: bool = False) -> None:
+def _server_has_spoken(conn) -> bool:
+    """Whether unread bytes, or an end of stream, wait on an idle Django connection's socket.
+
+    A server that closes a session says so there, and a healthy idle session is silent. This
+    looks at the socket only: no statement, no round trip. False without a socket (SQLite).
+    """
+    try:
+        poller = select.poll()
+        poller.register(conn.connection.fileno(), select.POLLIN)
+        return bool(poller.poll(0))
+    except AttributeError:
+        return False
+    except Exception:
+        return True  # e.g. already closed: let the probe decide
+
+
+def _close_unusable_django_connections(ping: bool = False, ping_if_signalled=False) -> None:
     """Close Django connections that are broken, keeping every healthy one open.
 
     Unlike ``close_old_connections()`` (the request cycle), this ignores ``CONN_MAX_AGE``:
     with Django's default of 0 that would close the connection after every job. A
     connection inside a transaction is left alone. One that saw an error is closed unless
     ``is_usable()`` still answers; with ``ping`` an idle connection is probed too (one
-    ``SELECT 1``), to catch a session the server dropped while the process sat idle. Like
+    ``SELECT 1``), to catch a session the server dropped while the process sat idle, and with
+    ``ping_if_signalled`` only one whose socket has something to read. Like
     Django's ``close_if_unusable_or_obsolete()``, a connection whose autocommit no longer
     matches its settings is closed: a job that left autocommit off (and maybe a transaction
     open) must not hand that to the next job.
@@ -335,7 +353,8 @@ def _close_unusable_django_connections(ping: bool = False) -> None:
         if not autocommit_restored:
             conn.close()
             continue
-        if conn.errors_occurred or ping:
+        # Old: if conn.errors_occurred or ping:
+        if conn.errors_occurred or ping or (ping_if_signalled and _server_has_spoken(conn)):
             if conn.is_usable():
                 conn.errors_occurred = False
             else:
@@ -367,8 +386,11 @@ def refresh_db_connections(force: bool) -> None:
         logger.warning(f"Refreshing Django DB connections failed: {e}")
 
 
-def ping_db_connections() -> None:
+def ping_db_connections(only_signalled: bool = False) -> None:
     """Probe idle Django connections (one ``SELECT 1``) and close the dead ones.
+
+    ``only_signalled`` probes only a connection whose server sent something unasked, as it
+    does when it ends the session (#104); a healthy one then costs no statement.
 
     For a process that sat idle (the prefork child between jobs), where the server may have
     dropped the session without the connection having seen an error yet.
@@ -377,7 +399,9 @@ def ping_db_connections() -> None:
         from django.conf import settings
 
         if settings.configured:
-            _close_unusable_django_connections(ping=True)
+            _close_unusable_django_connections(
+                ping=not only_signalled, ping_if_signalled=only_signalled
+            )
     except ImportError:
         pass
     except Exception as e:

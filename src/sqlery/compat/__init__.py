@@ -207,6 +207,17 @@ class DatabaseBackend(ABC):
         """
         pass
 
+    def release_unstarted_claims(self, worker_id: str, since: datetime) -> list:
+        """Put back the jobs ``worker_id`` claimed at or after ``since`` and never started.
+
+        For a claim that was stored although the worker got an error instead of the job (its
+        connection was lost while the claim committed, #105). Only open attempts of that very
+        worker without a child PID count, and each is closed by its own id, so a job that
+        another worker holds by now is left alone. Returns the ids of the released jobs.
+        Backends without attempts return ``[]``.
+        """
+        return []
+
     def attempt_table_exists(self) -> bool:
         """Whether the execution attempt table exists (workers refuse to start without it).
 

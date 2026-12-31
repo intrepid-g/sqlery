@@ -396,13 +396,9 @@ class JobExecutor:
             # instead of clobbering the reclaiming worker's outcome.
             try:
                 output = serialize_result(result)
-                job = self.backend.mark_job_success(
-                    job.id,
-                    output=output,
-                    expected_version=expected_version,
-                    **attempt_kwargs(attempt, self.backend.mark_job_success),
-                    **job_kwargs(job, self.backend.mark_job_success),
-                )
+                # Old: one try only; a lost connection went straight to the parent, which
+                # stores the outcome but never runs on_success (#107)
+                job = self._mark_success(job, output, expected_version, attempt)
                 self.recorded = (True, output)
             except JobFencingError as e:
                 logger.warning(
@@ -500,6 +496,29 @@ class JobExecutor:
             return 1
         finally:
             _disarm_alarm()
+
+    def _mark_success(self, job, output, expected_version, attempt):
+        """Child: record a success; if the connection was lost, once more on a new one (#107).
+
+        A failure is recorded on a new connection too. Both tries carry the same fence, so
+        the outcome is stored once, and the caller runs ``on_success`` only when this returns.
+        """
+        mark = self.backend.mark_job_success
+        fences = {"expected_version": expected_version, **attempt_kwargs(attempt, mark)}
+        try:
+            return mark(job.id, output=output, **fences, **job_kwargs(job, mark))
+        except JobFencingError:
+            raise
+        except Exception as e:
+            if not is_connection_lost(e):
+                raise
+            logger.warning(
+                f"Job {job.id}: DB connection lost while recording its success ({e}); "
+                f"trying once more on a new connection"
+            )
+        discard_connections()
+        # Without ``job``: the failed try may have changed the object, so the row is read.
+        return mark(job.id, output=output, **fences)
 
     def _hand_over(self, outcome: "UnpersistedOutcome", error: BaseException) -> None:
         """Child: the connection is gone, so leave ``outcome`` for the supervisor to persist."""
@@ -920,6 +939,10 @@ class WorkerProcess:
             pool, max_tasks_per_child, max_memory_per_child, db_reuse_max
         )
         self._pool_child: _PoolChild | None = None
+        # This process lost its DB connection since it last gave the child a job (#104).
+        self._connection_was_lost = False
+        # When the claim began whose job has not gone to a child yet; None: no such claim (#105).
+        self._claim_open_since: datetime | None = None
         # An outcome the job's child could not persist (connection lost), set while waiting.
         self._handed_over: UnpersistedOutcome | None = None
         # What the job's child said it recorded as the outcome (#172).
@@ -1090,6 +1113,7 @@ class WorkerProcess:
 
                     self._last_loop_time = time.monotonic()
                     self._check_heartbeat()
+                    self._release_lost_claim()
 
                     # --- Idle tick (#110): scheduler election, due-task lookup, heartbeat
                     # and next-delayed-job lookup. Runs at most every tick_interval, and
@@ -1115,6 +1139,7 @@ class WorkerProcess:
                         try:
                             with self.backend.idle_transaction():
                                 if may_claim:
+                                    self._claim_open_since = datetime.now(timezone.utc)
                                     job = self.backend.claim_job(self.queues, self.worker_id)
                         except Exception as e:
                             claim_error = e
@@ -1129,6 +1154,8 @@ class WorkerProcess:
                     self._maybe_run_maintenance()
                     if claim_error is not None:
                         raise claim_error
+                    if job is None:
+                        self._claim_open_since = None  # committed, and nothing was claimed
 
                     if not job and claim_hot and quick_retries < self._CLAIM_RETRIES:
                         # Retry only if due ready entries remain (lost race, SKIP LOCKED
@@ -1169,6 +1196,7 @@ class WorkerProcess:
                             f"(allow_parallel={job.allow_parallel}) - releasing"
                         )
                         self.backend.release_job(job.id)
+                        self._claim_open_since = None
                         self._heartbeat('idle')
                         # Sleep before retrying — without this the worker spins
                         # in a tight loop claiming and releasing the same job
@@ -1186,6 +1214,7 @@ class WorkerProcess:
                     sys.stderr.flush()
                     logger.info(f"Worker {self.worker_id}: Claimed job {job.id} ({job.task_path})")
                     self.current_job = job
+                    self._claim_open_since = None  # from here on the job may have started
 
                     try:
                         job_start = time.monotonic()
@@ -1668,6 +1697,7 @@ class WorkerProcess:
             f"Worker {self.worker_id}: database connection lost ({error}); "
             f"not claiming new jobs until it is back"
         )
+        self._connection_was_lost = True
         base, cap = reconnect_backoff_settings()
         attempt = 0
         while not self.shutdown_requested:
@@ -1684,6 +1714,23 @@ class WorkerProcess:
             logger.info(f"Worker {self.worker_id}: database reachable again, resuming claims")
             return True
         return False
+
+    def _release_lost_claim(self) -> None:
+        """Put back a job whose claim ended in an error although it was stored (#105).
+
+        Such a claim is open, this worker owns it, and it began with the claim that failed:
+        whatever this worker started before is older. Does nothing after a normal claim.
+        """
+        since = self._claim_open_since
+        # A custom backend may predate release_unstarted_claims.
+        if since is None or not hasattr(self.backend, "release_unstarted_claims"):
+            return
+        for job_id in self.backend.release_unstarted_claims(self.worker_id, since):
+            logger.warning(
+                f"Worker {self.worker_id}: job {job_id} was claimed but never started "
+                f"(the claim's confirmation was lost); released it"
+            )
+        self._claim_open_since = None
 
     def _with_reconnect(self, fn, what: str):
         """Run ``fn``; on a lost connection, discard it, back off with jitter and retry.
@@ -1709,6 +1756,7 @@ class WorkerProcess:
                     f"Worker {self.worker_id}: DB connection lost while {what} ({e}); "
                     f"reconnecting in {delay:.2f}s (attempt {attempt})"
                 )
+                self._connection_was_lost = True
                 discard_connections()
                 time.sleep(delay)
 
@@ -1737,6 +1785,11 @@ class WorkerProcess:
         except Exception as e:
             logger.warning(f"Job {job.id} cannot be sent to the prefork child ({e}); forking it")
             return self._fork_and_execute(job)
+        if self._connection_was_lost:
+            # What closed our connection probably closed the child's too, and the child probes
+            # only after a longer wait: this job would fail on it. A new child reconnects (#104).
+            self._connection_was_lost = False
+            self._stop_pool_child()
         pool = self._ensure_pool_child()
         self._record_child_pid(job, pool.pid)  # before the child gets the job
         try:
@@ -1837,6 +1890,9 @@ class WorkerProcess:
             # proved the connection if that was only a moment ago (#67).
             if time.monotonic() - cleaned_at >= self.FRESH_CONN_WAIT_SECONDS:
                 ping_db_connections()
+            else:
+                # The server may have cut it since, with or without the parent noticing (#104).
+                ping_db_connections(only_signalled=True)
             exit_code = self.executor.run_job_in_child(job)
             jobs_done += 1
             failed = exit_code != 0 or self.executor.unpersisted is not None
