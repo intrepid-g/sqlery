@@ -1,0 +1,15 @@
+{
+  "type": "policy_is",
+  "code": 10,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "id": 1,
+    "acks_late": true,
+    "reject_on_worker_lost": true,
+    "max_crash_requeues": 3,
+    "may_retry": true,
+    "backoff_max": 60,
+    "jitter": false
+  }
+}

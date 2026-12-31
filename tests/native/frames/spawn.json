@@ -1,0 +1,10 @@
+{
+  "type": "spawn",
+  "code": 5,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "id": 1,
+    "kind": "prefork"
+  }
+}

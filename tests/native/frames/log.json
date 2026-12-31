@@ -1,0 +1,13 @@
+{
+  "type": "log",
+  "code": 13,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "logger": "sqlery.core.worker",
+    "level": 20,
+    "message": "Worker worker_web-1_4242: Claimed job 814692263582544285 (shop.tasks.charge)",
+    "time": 1772357400.125,
+    "exc": null
+  }
+}

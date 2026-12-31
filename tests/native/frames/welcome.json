@@ -1,0 +1,13 @@
+{
+  "type": "welcome",
+  "code": 2,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "protocol": [
+      1,
+      0
+    ],
+    "pid": 4242
+  }
+}

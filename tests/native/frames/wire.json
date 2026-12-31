@@ -1,0 +1,122 @@
+[
+  {
+    "about": "a short frame",
+    "to": "host",
+    "hex": "00000018087b22706964223a343235302c227369676e616c223a31357d",
+    "frames": [
+      {
+        "code": 8,
+        "body": {
+          "pid": 4250,
+          "signal": 15
+        }
+      }
+    ]
+  },
+  {
+    "about": "NUL, an emoji and quotes, unescaped where JSON allows it",
+    "to": "parent",
+    "hex": "00000037217b226f6b223a747275652c226f7574707574223a22615c753030303062205c22f09f98805c22222c227365636f6e6473223a302e32357d",
+    "frames": [
+      {
+        "code": 33,
+        "body": {
+          "ok": true,
+          "output": "a\u0000b \"😀\"",
+          "seconds": 0.25
+        }
+      }
+    ]
+  },
+  {
+    "about": "the same body with every non-ASCII character escaped",
+    "to": "parent",
+    "hex": "00000044217b226f6b223a20747275652c20226f7574707574223a2022615c753030303062205c225c75643833645c75646530305c22222c20227365636f6e6473223a20302e32357d",
+    "frames": [
+      {
+        "code": 33,
+        "body": {
+          "ok": true,
+          "output": "a\u0000b \"😀\"",
+          "seconds": 0.25
+        }
+      }
+    ]
+  },
+  {
+    "about": "a blob in three pieces, the first ending inside a character, the last empty; an unknown field",
+    "to": "parent",
+    "hex": "000000077f000000010068c3000000087f0000000100a9c3a9000000057f000000010100000039217b226f6b223a747275652c226f7574707574223a7b2224626c6f62223a317d2c227365636f6e6473223a312c226c61746572223a6e756c6c7d",
+    "frames": [
+      {
+        "code": 33,
+        "body": {
+          "ok": true,
+          "output": "héé",
+          "seconds": 1,
+          "later": null
+        }
+      }
+    ]
+  },
+  {
+    "about": "unknown type",
+    "to": "parent",
+    "hex": "00000002637b7d",
+    "error": true
+  },
+  {
+    "about": "a type of the other direction",
+    "to": "parent",
+    "hex": "00000002207b7d",
+    "error": true
+  },
+  {
+    "about": "a length over the limit",
+    "to": "parent",
+    "hex": "0100000121",
+    "error": true
+  },
+  {
+    "about": "a blob piece over the limit",
+    "to": "parent",
+    "hex": "001000067f",
+    "error": true
+  },
+  {
+    "about": "invalid JSON",
+    "to": "parent",
+    "hex": "00000005247b2261223a",
+    "error": true
+  },
+  {
+    "about": "not UTF-8",
+    "to": "parent",
+    "hex": "000000042422ff2220",
+    "error": true
+  },
+  {
+    "about": "not an object",
+    "to": "parent",
+    "hex": "00000002245b5d",
+    "error": true
+  },
+  {
+    "about": "a field is missing",
+    "to": "parent",
+    "hex": "0000000a247b2265786974223a307d",
+    "error": true
+  },
+  {
+    "about": "an unknown blob",
+    "to": "parent",
+    "hex": "0000002c217b226f6b223a747275652c226f7574707574223a7b2224626c6f62223a397d2c227365636f6e6473223a317d",
+    "error": true
+  },
+  {
+    "about": "a blob nobody uses",
+    "to": "parent",
+    "hex": "000000067f0000000101780000001a247b2265786974223a302c2272656379636c65223a66616c73657d",
+    "error": true
+  }
+]

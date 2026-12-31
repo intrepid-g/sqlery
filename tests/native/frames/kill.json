@@ -1,0 +1,10 @@
+{
+  "type": "kill",
+  "code": 8,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "pid": 4250,
+    "signal": 15
+  }
+}

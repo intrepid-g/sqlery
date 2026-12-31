@@ -1,0 +1,10 @@
+{
+  "type": "policy",
+  "code": 9,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "id": 1,
+    "task_path": "shop.tasks.charge"
+  }
+}

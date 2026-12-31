@@ -1,0 +1,12 @@
+{
+  "type": "call",
+  "code": 11,
+  "from": "parent",
+  "to": "host",
+  "body": {
+    "id": 2,
+    "name": "webhook",
+    "job_id": 814692263582544285,
+    "event": "failure"
+  }
+}
