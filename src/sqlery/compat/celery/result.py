@@ -16,7 +16,6 @@ from sqlery.core.canvas import GroupResult as _CoreGroupResult
 from sqlery.core.checkpoint import CHECKPOINT_META_KEY
 from sqlery.core.result import AsyncResult as _CoreResult, TaskFailedError, deserialize_result
 from sqlery.core.result import TaskRevokedError as _CoreRevoked
-from sqlery.core.retry import is_retry_pending
 
 from . import states
 from .exceptions import TaskRevokedError, TimeoutError
@@ -84,13 +83,9 @@ class AsyncResult(_CoreResult):
         state, job = super().state, self._job()
         if state == states.STARTED:
             return (self._progress(job) or {}).get("state", state)
-        if state == states.PENDING and getattr(job, "retry_count", 0):
-            return states.RETRY
-        # The worker marks an attempt failed just before it creates the retry. The marker on the
-        # row tells that from a final failure; job recovery removes it if the worker died.
-        if state == states.FAILURE and (
-            getattr(job, "status", None) != "failed"
-            or is_retry_pending(getattr(job, "termination_reason", None))
+        # A retry that is queued, or about to be: the failed attempt is still the newest row.
+        if state == states.PENDING and (
+            getattr(job, "retry_count", 0) or getattr(job, "status", None) == "failed"
         ):
             return states.RETRY
         return state

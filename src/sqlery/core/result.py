@@ -14,6 +14,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .retry import is_retry_pending
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -125,6 +127,15 @@ class AsyncResult:
             job = child
         return job
 
+    @staticmethod
+    def _failed(job: Any) -> bool:
+        """Whether ``job`` failed for good. The worker marks an attempt failed just before it
+        creates the retry; until then the row carries the ``retry_pending`` marker. If the
+        worker died in between, the sweep creates the retry or removes the marker."""
+        return getattr(job, "status", None) == "failed" and not is_retry_pending(
+            getattr(job, "termination_reason", None)
+        )
+
     def exists(self) -> bool:
         return self.backend.get_job_by_id(self.id) is not None
 
@@ -134,6 +145,8 @@ class AsyncResult:
         if job is None:
             return "PENDING"  # Celery semantics: unknown ids look pending
         status = getattr(job, "status", "queued")  # staged (far-future) jobs have none yet
+        if status == "failed" and not self._failed(job):
+            return "PENDING"  # its retry is about to be queued (#101)
         if status == "failed" and getattr(job, "error", "") in _REVOKED_ERRORS:
             return "REVOKED"
         return _STATE_MAP.get(status, "PENDING")
@@ -166,14 +179,14 @@ class AsyncResult:
     @property
     def error(self) -> str | None:
         job = self._job()
-        if job is not None and getattr(job, "status", None) == "failed":
+        if self._failed(job):
             return getattr(job, "error", "") or ""
         return None
 
     @property
     def traceback(self) -> str | None:
         job = self._job()
-        if job is not None and getattr(job, "status", None) == "failed":
+        if self._failed(job):
             return getattr(job, "traceback", "") or ""
         return None
 
