@@ -66,7 +66,7 @@ def test_odd_dependencies(cell, kind):
     p.do("retry", fails=None, job_id=7)
 
 
-TAGS = [["gpu"], "gpu", "a gpu b", "x", {"gpu": 1}, 5, 0, None, True, [5, None, "gpu"], [["gpu"]], [{"gpu": 1}], [], "", ["gpu", "gpu"]]
+TAGS = [["gpu"], "gpu", "a gpu b", "x", {"gpu": 1}, 5, 0, None, True, [5, None, "gpu"], ["x", 5], [None, None], [2.5, True, 7], [{"a": 1}, {"b": 2}], [["gpu"]], [{"gpu": 1}], [], "", ["gpu", "gpu"]]
 
 
 @pytest.mark.parametrize("tags", TAGS, ids=map(repr, TAGS))
