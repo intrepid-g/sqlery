@@ -21,8 +21,19 @@ Every database operation of the native worker, as functions of namespace `store`
 | `Store.probe(mut s)` | `SELECT 1`, for the wait during an outage |
 | `Store.enter(mut s)`, `Store.leave(mut s)`, `Store.abort(mut s)` | `idle_transaction()`: BEGIN or a savepoint. After `enter` call exactly one of the others; `abort` cannot fail. Hooks (dependency rechecks, NOTIFY) run when the outermost `leave` has committed. Write `s.enter()?` then `errdefer s.abort()` |
 | `Store.take_log(mut s) -> Vec<Record>` | pure |
+| `require_schema(mut s)` | START-4, before registering. Attempt table, then ready and blocked, then history. A missing one fails with kind `Other`, `message` = today's exact text and `code` = the Python class (`AttemptTableMissingError`, `ReadyTablesMissingError`, `HistoryTableMissingError`); any other error is the database's |
+| `Store.take_webhooks(mut s) -> Vec<Webhook>` | pure; see below |
 | `reconnect_delay(attempt: i64, base: f64, cap: f64) -> f64` | needs `std.sys.Random`; seconds |
 | `listen_channel(queue: str) -> str` | pure; `sanitize_queue_name_to_channel` |
+
+### Webhooks of jobs the store fails
+
+`take_webhooks` returns, in the order Python sends them, the jobs with a `webhook_url` that the *store* failed: expired by ttl, failed because a dependency failed, failed as a zombie. Send the host `webhook` for each.
+
+- Call it after `claim_job`, `mark_job_success`, `mark_job_failed`, `settle_webhook`, `recover_zombie`, `maintain_ready_queue`, and after the outermost `leave`. An entry appears only once its transaction has committed and is dropped if that rolls back. Python sends from inside the claim's transaction, so also for an expiry that is then rolled back; this is the one difference.
+- The job given to `mark_job_success` or `mark_job_failed` is **not** in it: its living child delivers, or else the supervisor asks the host.
+- An event missing from `webhook_events` is still returned: the delivery then sends nothing, but it is what moves the job from the live table to history.
+- Never in it, because Python sends none: ancestors (`cascade_ancestor_status`), `mark_job_archived`, `settle_retry_pending`, strays settled by `maintain_ready_queue`, and everything in standalone mode, which has no webhooks.
 
 ## Registration, heartbeats, pause: workers.blood
 
@@ -65,7 +76,7 @@ Every database operation of the native worker, as functions of namespace `store`
 |---|---|
 | `retry_budget_left(job: Job) -> bool`, `pending_reason(reason: str) -> str` | pure |
 | `retry_delay(config: Config, job: Job, shape: RetryShape) -> f64` | needs `std.sys.Random`; seconds |
-| `retry_job(mut s, job: Job, shape: RetryShape) -> Made` | Idempotent. Creates the retry, archives the original, clears its marker |
+| `retry_job(mut s, job: Job, shape: RetryShape) -> Made` | Idempotent. Creates the retry, archives the original, clears its marker. `existed`: the retry was there already, only the original was tidied; Python then sends no `task_retry` |
 | `get_jobs_pending_retry(mut s, older_than: f64, limit: i64) -> Vec<Job>` | RETRY-8: for each, `retry_job` if `retry_budget_left`, else `settle_retry_pending` |
 | `mark_job_archived(mut s, job_id: i64)`, `settle_retry_pending(mut s, job_id: i64)` | |
 

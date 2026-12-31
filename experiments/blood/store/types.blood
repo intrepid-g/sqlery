@@ -29,6 +29,8 @@ pub struct Config {
     pub registries: bool = true
     /// [SQLERY_PG_NOTIFY]
     pub pg_notify: bool = false
+    /// [DEFAULT_TIMEOUT_SECONDS], for a scheduled task that names none.
+    pub default_timeout: i64 = 600
     /// [RETRY_BACKOFF_MAX]; `.None` or 0 is no cap.
     pub retry_backoff_max: Option<f64> = .None
     /// [RETRY_JITTER]
@@ -176,9 +178,16 @@ pub struct RetryShape {
 @derive(Copy)
 pub struct Made {
     pub id: i64
+    pub created_at: db.Timestamp
     /// It waits in `sqlery_scheduled_job`, not in the queue.
     pub staged: bool = false
+    /// Somebody had created this retry before: nothing was made, so no `task_retry` signal is due.
+    pub existed: bool = false
 }
+
+/// A job the store itself failed and whose `webhook_url` is still to be called. `event` is always
+/// `failure`: nothing succeeds without a worker.
+pub struct Webhook { pub job_id: i64, pub event: str }
 
 /// A running job nobody runs any more.
 pub struct Zombie {

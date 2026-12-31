@@ -9,6 +9,8 @@ pub fn Store.enter(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Rando
 pub fn Store.leave(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn Store.abort(mut s: Store) needs { db.Native } { let _ = s.depth }
 pub fn Store.take_log(mut s: Store) -> Vec<Record> { std.mem.take(mut s.log) }
+pub fn require_schema(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
+pub fn Store.take_webhooks(mut s: Store) -> Vec<Webhook> { std.mem.take(mut s.webhooks) }
 pub fn reconnect_delay(attempt: i64, base: f64, cap: f64) -> f64 needs { std.sys.Random } { 0.0 }
 pub fn listen_channel(queue: str) -> str { queue.clone() }
 pub fn delete_worker_registration(mut s: Store, worker_id: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }

@@ -15,6 +15,8 @@ pub linear struct Store {
     priv hooks: Vec<Hook>
     priv next_savepoint: u64
     priv log: Vec<Record>
+    /// Committed failures of the store whose webhook the host must send.
+    priv webhooks: Vec<Webhook>
     priv partitioned: Option<bool>
 }
 
@@ -28,6 +30,7 @@ priv struct Hook { priv depth: u64, priv action: Action }
 priv enum Action {
     Recheck { job_id: i64, created_at: db.Timestamp }
     Notify(str)
+    Deliver(i64)
 }
 
 pub fn open(move target: db.Target, move options: db.Options, move config: Config) -> Store needs { db.Native } fails { db.Error } {
@@ -38,7 +41,7 @@ pub fn open(move target: db.Target, move options: db.Options, move config: Confi
         .Django => if postgres { .DjangoPostgres } else { .DjangoSqlite }
         .Standalone => if postgres { .StandalonePostgres } else { .StandaloneSqlite }
     }
-    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, log: [], partitioned: .None }
+    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, log: [], webhooks: [], partitioned: .None }
 }
 
 pub fn Store.close(move s: Store) needs { db.Native } {
