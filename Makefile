@@ -559,6 +559,12 @@ test-postgres: ## Run PostgreSQL-specific tests (requires running PG)
 	@echo "$(BLUE)→ Running PostgreSQL-specific tests...$(NC)"
 	@$(UV) run pytest tests/test_atomic_claiming.py tests/test_atomic_scheduler.py -v --timeout=30
 
+# --- In Docker ---
+
+.PHONY: test-docker
+test-docker: ## Run the CI steps in Docker (e.g., make test-docker PARTS="unit postgres" PY=3.14 SHARDS=3)
+	@PYTHON=$(or $(PY),3.13) DJANGO=$(or $(DJANGO),6.1) POSTGRES=$(or $(POSTGRES),15) tests/docker.sh $(PARTS)
+
 # --- Quick ---
 
 .PHONY: test-quick

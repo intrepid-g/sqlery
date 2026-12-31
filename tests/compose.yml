@@ -1,11 +1,36 @@
+# Run through tests/docker.sh (make test-docker), which sets the variables.
 name: sqlery-tests
 
 services:
 
+  postgres:
+    image: postgres:${POSTGRES:-15}
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: sqlery_test
+    # A throwaway database in memory: nothing to keep, nothing to clean up on the disk.
+    tmpfs: ["/var/lib/postgresql"]
+    healthcheck:
+      # -h: the server that runs during initialisation listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 60
+
   test:
+    image: sqlery-tests:py${PYTHON:-3.13}-dj${DJANGO:-6.1}
     build:
       context: ..
       dockerfile: tests/Dockerfile
+      args:
+        PYTHON: ${PYTHON:-3.13}
+        DJANGO: ${DJANGO:-6.1}
+    init: true
+    # The database is on localhost, as in CI.
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       DJANGO_SETTINGS_MODULE: tests.settings
     command: ["pytest", "tests/", "-v", "--tb=short"]
