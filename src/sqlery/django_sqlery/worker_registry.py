@@ -5,7 +5,8 @@ import logging
 import os
 import signal
 
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from .models import QueuedJob, Worker
 from .settings import get_setting

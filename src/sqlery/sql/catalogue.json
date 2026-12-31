@@ -9,7 +9,7 @@
   "{rows}": "The text in 'repeat', once per row, joined by its separator; the parameters marked \"in\": \"rows\" belong to a row.",
   "types": {
    "bigint, integer, smallint, double, text, uuid": "The PostgreSQL type. On SQLite: INTEGER, REAL, TEXT; a uuid is 32 lowercase hex digits without dashes.",
-   "timestamptz": "PostgreSQL: timestamptz (Django with USE_TZ=False: timestamp in local time). SQLite: UTC text 'YYYY-MM-DD HH:MM:SS.ffffff'; Django omits the fraction when it is zero, standalone never does.",
+   "timestamptz": "PostgreSQL: timestamptz. SQLite: UTC text 'YYYY-MM-DD HH:MM:SS.ffffff' (Django with USE_TZ=False: the local time of TIME_ZONE); Django omits the fraction when it is zero, standalone never does.",
    "json": "PostgreSQL: json (standalone) or jsonb (django). SQLite: JSON text."
   }
  },

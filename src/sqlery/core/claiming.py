@@ -506,7 +506,7 @@ def _release_job(worker, job, status, **kwargs):
             job.id, OUTCOME_SUCCESS if status == "success" else OUTCOME_ABANDONED
         )
         expected_version = job.version
-        finished_at = _django_timezone.now()
+        finished_at = datetime.now(timezone.utc)  # Old: Django's, naive with USE_TZ=False (#88)
         duration_seconds = None
         if started_at:
             duration_seconds = (finished_at - started_at).total_seconds()

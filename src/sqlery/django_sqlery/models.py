@@ -16,7 +16,9 @@ from django.db import models, router
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from django.utils.timezone import now as _django_now
+from sqlery.django_sqlery import timezone
 from uuid6 import uuid7
 
 from sqlery.core.attempts import (
@@ -46,6 +48,7 @@ def _generate_job_id() -> int:
     return uuid7().int & ((1 << 62) - 1)
 from .friendly_name import uuid_to_friendly
 from .settings import get_setting
+from .timezone import AwareDateTimeField
 from .utils import calculate_next_run, validate_cron_expression
 
 logger = logging.getLogger(__name__)
@@ -147,7 +150,7 @@ class ScheduledTask(models.Model):
     )
 
     # Once schedule fields
-    scheduled_time = models.DateTimeField(
+    scheduled_time = AwareDateTimeField(
         null=True,
         blank=True,
         help_text="Exact datetime to run the task once. Required for once type.",
@@ -168,16 +171,16 @@ class ScheduledTask(models.Model):
     enabled = models.BooleanField(default=True, help_text="Whether this task should run")
 
     # Execution tracking
-    last_run_at = models.DateTimeField(
+    last_run_at = AwareDateTimeField(
         null=True, blank=True, help_text="Last successful execution time (UTC)"
     )
-    next_run_at = models.DateTimeField(
+    next_run_at = AwareDateTimeField(
         null=True, blank=True, help_text="Next scheduled execution time (UTC)"
     )
 
     # Metadata
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    created_at = AwareDateTimeField(auto_now_add=True)
+    updated_at = AwareDateTimeField(auto_now=True)
 
     class Meta:
         db_table = "sqlery_scheduled_task"
@@ -768,15 +771,15 @@ class QueuedJob(models.Model):
     )
 
     # Timing
-    created_at = models.DateTimeField(auto_now_add=True, help_text="When job was enqueued")
-    scheduled_at = models.DateTimeField(
+    created_at = AwareDateTimeField(auto_now_add=True, help_text="When job was enqueued")
+    scheduled_at = AwareDateTimeField(
         null=True,
         blank=True,
         db_index=True,
         help_text="When job should run (NULL = run immediately)",
     )
-    started_at = models.DateTimeField(null=True, blank=True, help_text="When execution began")
-    finished_at = models.DateTimeField(null=True, blank=True, help_text="When execution completed")
+    started_at = AwareDateTimeField(null=True, blank=True, help_text="When execution began")
+    finished_at = AwareDateTimeField(null=True, blank=True, help_text="When execution completed")
     duration_seconds = models.FloatField(null=True, blank=True)
 
     # Results
@@ -1545,11 +1548,11 @@ class JobRegistry(models.Model):
         db_index=True,
         help_text="Registry type",
     )
-    entered_at = models.DateTimeField(
+    entered_at = AwareDateTimeField(
         auto_now_add=True,
         help_text="When job entered this registry",
     )
-    exited_at = models.DateTimeField(
+    exited_at = AwareDateTimeField(
         null=True,
         blank=True,
         help_text="When job exited this registry (NULL = still active)",
@@ -1623,15 +1626,15 @@ class Worker(models.Model):
     )
 
     # Heartbeat and lifecycle
-    last_heartbeat = models.DateTimeField(
+    last_heartbeat = AwareDateTimeField(
         auto_now=True,
         db_index=True,
         help_text="Last time worker sent heartbeat",
     )
-    started_at = models.DateTimeField(auto_now_add=True)
+    started_at = AwareDateTimeField(auto_now_add=True)
 
     # Pause support
-    paused_until = models.DateTimeField(
+    paused_until = AwareDateTimeField(
         null=True,
         blank=True,
         help_text="If set, worker will not claim jobs until this time",
@@ -1723,8 +1726,8 @@ class DaemonCommand(models.Model):
     payload = models.JSONField(default=dict, blank=True, encoder=DjangoJSONEncoder)
     status = models.CharField(max_length=20, default='pending', choices=STATUS_CHOICES)
     result = models.JSONField(default=dict, blank=True, encoder=DjangoJSONEncoder)
-    created_at = models.DateTimeField(auto_now_add=True)
-    processed_at = models.DateTimeField(null=True, blank=True)
+    created_at = AwareDateTimeField(auto_now_add=True)
+    processed_at = AwareDateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "sqlery_daemon_command"
@@ -1783,8 +1786,8 @@ class ResultCache(models.Model):
     cache_key = models.CharField(max_length=255, primary_key=True)
     task_path = models.CharField(max_length=500, blank=True, default="")
     output = models.TextField(blank=True, default="")
-    created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = AwareDateTimeField(auto_now_add=True)
+    expires_at = AwareDateTimeField(null=True, blank=True, db_index=True)
 
     class Meta:
         db_table = "sqlery_result_cache"
@@ -1815,8 +1818,8 @@ class DaemonLease(models.Model):
     daemon_id = models.CharField(max_length=255, help_text="daemon_{node_id}_{pid}")
     node_id = models.CharField(max_length=255)
     pid = models.IntegerField()
-    acquired_at = models.DateTimeField()
-    expires_at = models.DateTimeField(db_index=True)
+    acquired_at = AwareDateTimeField()
+    expires_at = AwareDateTimeField(db_index=True)
 
     class Meta:
         db_table = "sqlery_daemon_lease"
@@ -1855,7 +1858,7 @@ class ScheduledJob(models.Model):
         encoder=DjangoJSONEncoder,
         help_text="Serialised job kwargs dict",
     )
-    scheduled_at = models.DateTimeField(
+    scheduled_at = AwareDateTimeField(
         help_text="UTC datetime when this job becomes due for promotion",
     )
     priority = models.IntegerField(
@@ -1866,7 +1869,7 @@ class ScheduledJob(models.Model):
         default=0,
         help_text="Max retry attempts after failure",
     )
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = AwareDateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "sqlery_scheduled_job"
@@ -1908,8 +1911,8 @@ class JobAttempt(models.Model):
     worker_id = models.UUIDField(null=True, blank=True, help_text="Claiming worker, if registered")
     worker_pid = models.IntegerField(null=True, blank=True, help_text="PID of the claiming process")
     child_pid = models.IntegerField(null=True, blank=True, help_text="PID of the forked child")
-    claimed_at = models.DateTimeField(default=timezone.now)
-    finished_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = AwareDateTimeField(default=_django_now)
+    finished_at = AwareDateTimeField(null=True, blank=True)
     outcome = models.CharField(
         max_length=10, null=True, blank=True, help_text="success / failed / abandoned"
     )
@@ -2036,8 +2039,8 @@ class JobReady(models.Model):
     job_id = models.BigIntegerField()
     queue_name = models.CharField(max_length=50)
     priority = models.IntegerField(default=0)
-    created_at = models.DateTimeField(help_text="The job's created_at (its partition key)")
-    scheduled_at = models.DateTimeField(null=True, blank=True)
+    created_at = AwareDateTimeField(help_text="The job's created_at (its partition key)")
+    scheduled_at = AwareDateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "sqlery_job_ready"
@@ -2064,8 +2067,8 @@ class JobBlocked(models.Model):
     pk = models.CompositePrimaryKey("job_id", "dependency_id")
     job_id = models.BigIntegerField()
     dependency_id = models.BigIntegerField()
-    created_at = models.DateTimeField(help_text="The blocked job's created_at")
-    blocked_at = models.DateTimeField(default=timezone.now)
+    created_at = AwareDateTimeField(help_text="The blocked job's created_at")
+    blocked_at = AwareDateTimeField(default=_django_now)
 
     class Meta:
         db_table = "sqlery_job_blocked"

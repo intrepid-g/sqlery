@@ -4,7 +4,8 @@ from datetime import timedelta
 
 from django.db import connection, transaction
 from django.db.models import Count, Sum
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from .models import DaemonCommand, JobAll, JobHistory, JobRegistry
 from .settings import get_setting

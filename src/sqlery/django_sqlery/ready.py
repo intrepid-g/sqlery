@@ -14,7 +14,8 @@ from contextlib import contextmanager
 
 from django.db import connection, router, transaction
 from django.db.models import Exists, OuterRef
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.compat import get_config
 from sqlery.core import ready as ready_core
