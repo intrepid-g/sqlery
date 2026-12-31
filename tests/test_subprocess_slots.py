@@ -44,6 +44,17 @@ def _children(marker: str) -> list[int]:
     return pids
 
 
+def _has_ended(pid: int) -> bool:
+    """Whether ``pid`` is a zombie or gone: only then the kernel has released its locks.
+
+    ``_children`` drops a killed process a moment earlier, as soon as its command line is empty.
+    """
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in "ZX"
+    except OSError:
+        return True
+
+
 @pytest.fixture
 def sleeper_project(tmp_path, settings):
     """A project whose manage.py sleeps; every child is killed on teardown."""
@@ -104,8 +115,10 @@ def test_slot_freed_when_child_is_sigkilled(sleeper_project):
     (pid,) = _children(marker)
     os.kill(pid, signal.SIGKILL)
     deadline = time.time() + 5
-    while _children(marker) and time.time() < deadline:
+    # Old: while _children(marker) and ...: it could end before the slot's lock was released
+    while not _has_ended(pid) and time.time() < deadline:
         time.sleep(0.05)
+    assert _has_ended(pid)
     assert _drive(marker, 1, pause=0.3) == 1  # a new child took the freed slot
 
 
