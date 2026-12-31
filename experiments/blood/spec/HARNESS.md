@@ -78,3 +78,18 @@ Covered behavior with a hole in it:
 ## Can it fail?
 
 `mutants` runs today's worker with one behavior broken (`project/parity_mutant.py`) and demands that the scenarios named in `mutants.py` notice. A mutant that passes is reported as `ESCAPED`.
+
+## Results so far
+
+Reference against reference, all 431 cells with `--slow`, `-j 8`, load average 9 to 14, about 28 minutes each:
+
+| Run | Pass | Fail | Note |
+|---|---|---|---|
+| 1 | 429 | 2 | `lease_takeover`, `database_file_locked`: races of the harness, fixed |
+| 2 | 431 | 0 | |
+| 3 | 429 | 2 | `remote_worker_lost` (tolerance 3 s, now 6 s), `unstorable_results` (order of two independent jobs), fixed |
+| 4 | 431 | 0 | the committed scenarios |
+
+So the final scenarios have one full run behind them; a rare failure under load is still possible. Rerun a lone failure with `--repeat` before blaming a candidate.
+
+Broken workers: 36 mutants, 173 cells, all caught on the committed scenarios.
