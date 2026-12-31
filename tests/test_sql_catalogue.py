@@ -45,8 +45,12 @@ def test_standalone_text_is_what_sqlalchemy_renders(dialect):
 
 
 def _django_text(vendor):
+    import django
     from django.db import connection
 
+    if django.VERSION < (6, 1):
+        # Same queries, other spelling: "U0" unquoted, NOT "x" for "x" = 0.
+        pytest.skip("the file has the text of Django 6.1")
     if connection.vendor != vendor:
         pytest.skip(f"this run is on {connection.vendor}")
     _same(f"django.{vendor}", refs.django_refs(connection), refs.django_columns())
