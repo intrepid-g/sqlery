@@ -9,11 +9,12 @@ import socket
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone as dt_timezone, UTC
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from sqlalchemy import and_, or_, text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, select, func, delete
 
 from ..compat import DatabaseBackend, JobFencingError, get_config
@@ -27,8 +28,11 @@ from ..core.attempts import (
     attach_attempt,
     claim_verdict,
     decide_close,
+    new_token,
 )
+from ..core.claiming import get_node_id
 from ..core import history as history_core
+from ..core import lean
 from ..core import ready as ready_core
 from ..core import ready_sql
 from ..core.models import (
@@ -86,6 +90,39 @@ def determine_claim_strategy(dialect_name: str | None) -> str:
         return "optimistic_version"
     # Fallback for other databases (mysql, oracle, etc.)
     return "basic_lock"
+
+
+_RAN = {"finished_at", "duration_seconds", "runs"}
+_FROM_ATTEMPT = {"started_at", "worker_id", "worker_pid", "child_pid"}
+#: Which columns a terminal transition sets -> its query in the catalogue.
+_OUTCOMES = {
+    frozenset(_RAN | {"output"}): "success",
+    frozenset(_RAN | {"error", "traceback", "termination_reason"}): "failed",
+}
+
+
+def _finish_queries(
+    values: dict, created_at, expected_version, require_status, require_idle: bool
+) -> tuple[str, str, str] | None:
+    """The catalogue's ``(lock, insert, delete)`` names for a terminal transition that sets
+    the columns ``values`` under these fences, or None if it has none."""
+    columns = frozenset(values)
+    outcome = _OUTCOMES.get(columns - _FROM_ATTEMPT)
+    if outcome and created_at is None and require_status is None and not require_idle:
+        if not columns & _FROM_ATTEMPT:
+            outcome += ".no_attempt"
+        elif not columns >= _FROM_ATTEMPT:
+            return None
+        fence = "" if expected_version is None else ".versioned"
+        return f"finish.lock{fence}", f"finish.insert.{outcome}{fence}", f"finish.delete{fence}"
+    if created_at is None or expected_version is not None or not isinstance(require_status, str):
+        return None
+    if columns == {"termination_reason"} and not require_idle:
+        return "finish.lock.settle", "finish.insert.settle", "finish.delete.settle"
+    waiting = columns == {"error", "termination_reason", "finished_at"}
+    if waiting and require_idle and require_status == "queued":
+        return "finish.lock.waiting", "finish.insert.waiting", "finish.delete.waiting"
+    return None
 
 
 class SQLAlchemyBackend(DatabaseBackend):
@@ -408,32 +445,23 @@ class SQLAlchemyBackend(DatabaseBackend):
         now = datetime.now(UTC)
         with self._get_session() as session:
             # The earliest not-yet-due entry of the ready table (no scan of the job table).
-            nxt = session.exec(ready_sql.next_due_stmt(queues, now)).scalar()
+            nxt = lean.scalar(
+                session, "ready.next_due", "timestamptz", queues=queues, now=now
+            )
         if nxt is None:
             return None
-        if nxt.tzinfo is None:
-            nxt = nxt.replace(tzinfo=UTC)
         return (nxt - now).total_seconds()
 
     def has_claimable_ready(self, queues: list[str]) -> bool:
         now = datetime.now(UTC)
         with self._get_session() as session:
-            return (
-                session.exec(ready_sql.next_entry_stmt(queues, now, None, lock=False)).first()
-                is not None
-            )
+            return bool(lean.rows(session, "ready.any_claimable", queues=queues, now=now))
 
     def next_scheduled_run_at(self, queue_names: list[str]) -> datetime | None:
         with self._get_session() as session:
-            nxt = session.exec(
-                select(func.min(ScheduledTask.next_run_at)).where(
-                    ScheduledTask.enabled == True,  # noqa: E712
-                    ScheduledTask.queue_name.in_(queue_names),
-                )
-            ).first()
-        if nxt is not None and nxt.tzinfo is None:
-            nxt = nxt.replace(tzinfo=UTC)
-        return nxt
+            return lean.scalar(
+                session, "schedule.next_run", "timestamptz", queues=queue_names
+            )
 
     # ----- execution attempts (#138) --------------------------------------
 
@@ -455,12 +483,22 @@ class SQLAlchemyBackend(DatabaseBackend):
         abandoned here, and "one open attempt per job" is the claim's invariant.
         """
         now = now or datetime.now(UTC)
-        row = attempt_sql.new_attempt(job_id, worker_id, now)
-        session.add(row)
-        session.flush()
-        return AttemptHandle(row.id, row.token, job_id, now, worker_id, row.worker_pid)
+        if lean.observed(JobAttempt):
+            row = attempt_sql.new_attempt(job_id, worker_id, now)
+            session.add(row)
+            session.flush()
+            return AttemptHandle(row.id, row.token, job_id, now, worker_id, row.worker_pid)
+        token, worker_pid = new_token(), os.getpid()
+        result = lean.execute(
+            session, "attempt.open", job_id=job_id, token=token, worker_id=worker_id,
+            worker_pid=worker_pid, child_pid=None, claimed_at=now, finished_at=None,
+            outcome=None, node_id=get_node_id(),
+        )
+        # PostgreSQL returns the new id, SQLite reports it on the cursor.
+        attempt_id = result.scalar() if result.returns_rows else result.lastrowid
+        return AttemptHandle(attempt_id, token, job_id, now, worker_id, worker_pid)
 
-    def _start_attempt(self, session, dialect: str, job, worker_id, now):
+    def _start_attempt(self, session, job, worker_id, now):
         """Second half of a claim, after the claimer deleted the job's ready entry (rowcount 1).
 
         The job row is locked (PostgreSQL ``FOR UPDATE SKIP LOCKED``; SQLite's single writer
@@ -471,27 +509,14 @@ class SQLAlchemyBackend(DatabaseBackend):
         ``claimed``; ``keep`` (leave it deleted: the job is gone, not queued or running already,
         so the entry was stale); ``restore`` (put it back: only the row moved or is busy).
         """
-        stmt = (
-            select(QueuedJob.status, QueuedJob.version)
-            .where(QueuedJob.id == job.id)
-            .where(QueuedJob.created_at == job.created_at)
+        row = lean.rows(
+            session, "job.lock_for_claim", job_id=job.id, created_at=job.created_at
         )
-        if dialect == "postgresql":
-            stmt = stmt.with_for_update(skip_locked=True)
-        row = session.exec(stmt).first()
-        if row is None:
+        if not row:
             # Gone (deleted, moved to history) or locked by a writer right now.
             return None, "restore"
-        stored_status, version = row[0], row[1]
-        running = (
-            session.exec(
-                select(JobAttempt.id)
-                .where(JobAttempt.job_id == job.id)
-                .where(JobAttempt.finished_at.is_(None))
-                .limit(1)
-            ).first()
-            is not None
-        )
+        stored_status, version = row[0]
+        running = self._is_running(session, job.id)
         verdict = claim_verdict(
             stored_status=stored_status,
             version=version,
@@ -516,10 +541,16 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         now = datetime.now(UTC)
         if attempt is not None:
-            res = session.exec(attempt_sql.close_exact_stmt(attempt, outcome, now))
+            res = lean.execute(
+                session, "attempt.close", attempt_id=attempt.id, token=attempt.token,
+                outcome=outcome, now=now,
+            )
             decide_close(res.rowcount, attempt)
             return
-        session.exec(attempt_sql.close_unfenced_stmt(job_id, outcome, now))
+        lean.execute(
+            session, "attempt.close_open", job_id=job_id, now=now,
+            outcome=OUTCOME_SUCCESS if outcome == OUTCOME_SUCCESS else OUTCOME_ABANDONED,
+        )
 
     def attempt_table_exists(self) -> bool:
         from sqlalchemy import inspect as sa_inspect
@@ -531,7 +562,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         ids = list(job_ids)
         if not ids:
             return {}
-        rows = session.exec(attempt_sql.open_attempts_stmt(ids)).scalars().all()
+        rows = lean.objects(session, "attempt.open_of_jobs", JobAttempt, job_ids=ids)
         # Newest wins if several are open (cannot happen through claim; defensive).
         return {
             r.job_id: AttemptInfo(
@@ -546,7 +577,10 @@ class SQLAlchemyBackend(DatabaseBackend):
 
     def abandon_attempts(self, job_id: int) -> int:
         with self._get_session() as session:
-            res = session.exec(attempt_sql.abandon_open_stmt(job_id, datetime.now(UTC)))
+            res = lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
+                outcome=OUTCOME_ABANDONED,
+            )
             session.commit()
             return res.rowcount
 
@@ -580,49 +614,44 @@ class SQLAlchemyBackend(DatabaseBackend):
             session.expire_on_commit = False
             now = datetime.now(UTC)
             dialect = session.bind.dialect.name if session.bind is not None else ""
-            lock = determine_claim_strategy(dialect) == "skip_locked"
             attempt_worker = self._attempt_worker_id(worker_id)
             cursor = None
             queue_locks: dict = {}  # queue -> holds a live non-parallel lock, per claim scan
             while True:
-                entry = session.exec(
-                    ready_sql.next_entry_stmt(
-                        queues, now, cursor, lock=lock,
-                        locked_queues=[q for q, locked in queue_locks.items() if locked],
-                    )
-                ).scalars().first()
+                entry = self._next_entry(
+                    session, queues, now, cursor, [q for q, held in queue_locks.items() if held]
+                )
                 if entry is None:
                     session.commit()
                     return None
                 slot, job_id, created_at = entry.slot, entry.job_id, entry.created_at
                 cursor = (entry.priority, created_at, job_id)
 
-                job = session.exec(ready_sql.job_of_entry_stmt(entry)).scalars().first()
+                job = lean.first(
+                    session, "job.by_key", QueuedJob, job_id=job_id, created_at=created_at
+                )
                 if job is None:  # not found by (created_at, id): fall back to the id alone
-                    job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+                    job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
                 if job is None or job.status != "queued" or self._is_running(session, job_id):
                     # Stale entry (the job was cancelled, deleted, or is claimed elsewhere: a
                     # queued job with an open attempt is running).
-                    session.exec(ready_sql.delete_entry_stmt(slot, job_id))
+                    self._delete_entry(session, slot, job_id)
                     session.commit()
                     continue
 
                 decision = self._claim_decision(session, job, now)
                 if decision in ("expired", "failed"):
                     # Marked failed by _claim_decision; its entries are dropped with it.
-                    session.exec(ready_sql.delete_ready_stmt([job_id]))
+                    lean.execute(session, "ready.delete_jobs", job_ids=[job_id])
                     session.commit()
                     failed.append(job_id)
                     continue
                 if decision == "pending":
                     # Waiting on dependencies: out of the ready table, not examined again
                     # until a dependency reaches a terminal state.
-                    insert = ready_sql.insert_blocked_stmt(dialect, job)
-                    if (
-                        insert is not None
-                        and session.exec(ready_sql.delete_entry_stmt(slot, job_id)).rowcount == 1
-                    ):
-                        session.exec(insert)
+                    waits = self._blocked_rows(job)
+                    if waits and self._delete_entry(session, slot, job_id) == 1:
+                        lean.execute(session, "blocked.add", rows=waits)
                         blocked.append((job_id, created_at))
                     # (no usable dependency id to wait on: the job just stays ready)
                     session.commit()
@@ -636,7 +665,7 @@ class SQLAlchemyBackend(DatabaseBackend):
 
                 # Claim: deleting the entry is the mutex (a lost race deletes nothing). The job
                 # row is then only read (and locked), never written: the attempt is the claim.
-                if session.exec(ready_sql.delete_entry_stmt(slot, job_id)).rowcount != 1:
+                if self._delete_entry(session, slot, job_id) != 1:
                     session.commit()
                     continue
                 if dialect != "postgresql" and self._queue_locked(session, job, queue_locks):
@@ -644,7 +673,7 @@ class SQLAlchemyBackend(DatabaseBackend):
                     # the commit: another worker took the queue since the check above (#72).
                     session.rollback()  # the job stays ready
                     continue
-                handle, outcome = self._start_attempt(session, dialect, job, attempt_worker, now)
+                handle, outcome = self._start_attempt(session, job, attempt_worker, now)
                 if handle is None:
                     if outcome == "restore":
                         # The job moved under the entry we own (or its row is busy): whoever
@@ -657,17 +686,36 @@ class SQLAlchemyBackend(DatabaseBackend):
                 return self._as_running(job, handle)
 
     @staticmethod
+    def _next_entry(session, queues, now, after, locked_queues):
+        """The next claimable ready entry in claim order, or None (see
+        ``ready_sql.next_entry_stmt``; locked with SKIP LOCKED on PostgreSQL)."""
+        name, params = "ready.next", {"queues": queues, "now": now}
+        if after is not None:
+            name += ".after"
+            params["after_priority"], params["after_created_at"], params["after_job_id"] = after
+            if locked_queues:
+                name += ".serial"
+                params["locked_queues"] = locked_queues
+        return lean.first(session, name, JobReady, **params)
+
+    @staticmethod
+    def _delete_entry(session, slot, job_id) -> int:
+        """Delete exactly one ready entry (1 = the caller owns the claim)."""
+        return lean.execute(session, "ready.delete_entry", slot=slot, job_id=job_id).rowcount
+
+    @staticmethod
+    def _blocked_rows(job) -> list[dict]:
+        """One blocked row per usable dependency of ``job``."""
+        now = datetime.now(UTC)
+        return [
+            {"job_id": job.id, "dependency_id": dep, "created_at": job.created_at, "blocked_at": now}
+            for dep in ready_core.dependency_ids(job)
+        ]
+
+    @staticmethod
     def _is_running(session, job_id) -> bool:
         """True iff an attempt is open for the job (a queued row with one is running)."""
-        return (
-            session.exec(
-                select(JobAttempt.id)
-                .where(JobAttempt.job_id == job_id)
-                .where(JobAttempt.finished_at.is_(None))
-                .limit(1)
-            ).first()
-            is not None
-        )
+        return bool(lean.rows(session, "attempt.is_open", job_id=job_id))
 
     @staticmethod
     def _as_running(job, handle: AttemptHandle):
@@ -716,8 +764,8 @@ class SQLAlchemyBackend(DatabaseBackend):
         the job row: the lock order of a claim). If the job is no longer queued the move
         touches nothing and the transaction is left to the caller to commit or roll back.
         """
-        session.exec(ready_sql.delete_ready_stmt([job.id]))
-        session.exec(ready_sql.delete_blocked_stmt([job.id]))
+        lean.execute(session, "ready.delete_jobs", job_ids=[job.id])
+        lean.execute(session, "blocked.delete_jobs", job_ids=[job.id])
         return SQLAlchemyBackend._finish_in(
             session,
             job.id,
@@ -748,6 +796,30 @@ class SQLAlchemyBackend(DatabaseBackend):
         in the state the fences demand; the caller decides whether that is stale (rollback)
         or fine.
         """
+        values = dict(values or {})
+        names = _finish_queries(values, created_at, expected_version, require_status, require_idle)
+        if names is not None:
+            now = datetime.now(UTC)
+            params = {
+                "job_id": job_id, "status": status, "created_at": created_at,
+                "expected_version": expected_version, "expected_status": require_status,
+                "now": now, **values,
+            }
+            lock, insert, dele = names
+            if not lean.rows(session, lock, **params):
+                return False
+            inserted = lean.execute(session, insert, **params)
+            if not history_sql.moved(inserted, lean.execute(session, dele, **params)):
+                # Cannot happen after the row lock; never leave a half move behind.
+                raise RuntimeError(
+                    f"moving job {job_id} to history touched an unexpected row count"
+                )
+            lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
+                outcome=OUTCOME_SUCCESS if status == "success" else OUTCOME_ABANDONED,
+            )
+            return True
+        # Any other set of columns or fences (release_claimed_job's kwargs, a retry's ancestors).
         lock, ins, dele = history_sql.move_statements(
             job_id,
             status,
@@ -773,10 +845,10 @@ class SQLAlchemyBackend(DatabaseBackend):
         from sqlery.core.retry import is_retry_pending
 
         # A dependency may be live or finished (history): read both through the union view.
-        rows = {d.id: d for d in session.exec(history_sql.anywhere_in_stmt(deps)).all()}
+        rows = {d.id: d for d in lean.objects(session, "any_job.by_ids", JobAll, job_ids=deps)}
 
         def latest_retry(job_id):
-            return session.exec(history_sql.latest_retry_stmt(job_id)).first()
+            return lean.first(session, "any_job.latest_retry", JobAll, job_id=job_id)
 
         return ready_core.judge_dependencies(deps, rows.get, latest_retry, is_retry_pending)
 
@@ -791,10 +863,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             # lock means another worker is claiming from this queue: skip, never wait.
             # SQLite has no such lock: the claim asks again once it holds the write lock.
             key = QUEUE_LOCK_PREFIX + job.queue_name
-            got = session.exec(
-                text("SELECT pg_try_advisory_xact_lock(hashtext(:t))").bindparams(t=key)
-            ).scalar()
-            if not got:
+            if not lean.scalar(session, "lock.try_advisory", key=key):
                 cache[job.queue_name] = True  # stays locked for the rest of this scan (#66)
                 return True
         return queue_locked(
@@ -820,25 +889,18 @@ class SQLAlchemyBackend(DatabaseBackend):
             # Never wait on another worker's transaction: if the tag lock is busy, treat the
             # candidate as tag-limited (the caller skips it and releases our locks).
             for tag in limited:
-                got = session.exec(
-                    text("SELECT pg_try_advisory_xact_lock(hashtext(:t))").bindparams(t=tag)
-                ).scalar()
-                if not got:
+                if not lean.scalar(session, "lock.try_advisory", key=tag):
                     return True
         for tag in limited:
             limit = conc.get(tag)
-            if limit is not None and self._count_tag_in_session(
-                session, tag, ["running"]
-            ) >= limit:
+            if limit is not None and self._count_tag_in_session(session, tag) >= limit:
                 return True
             if rate.get(tag):
                 try:
                     count, window = parse_rate_limit(rate[tag])
                 except ValueError:
                     continue
-                started = self._count_tag_in_session(
-                    session, tag, ["running", "success", "failed"], since=now - window
-                )
+                started = self._count_tag_in_session(session, tag, since=now - window)
                 if started >= count:
                     return True
         return False
@@ -848,27 +910,13 @@ class SQLAlchemyBackend(DatabaseBackend):
         with self._get_session() as session:
             # The revoke flag is one of the few writes to a running job's row (the row is
             # otherwise untouched while it runs): the worker polls it.
-            res = session.exec(
-                update(QueuedJob)
-                .where(QueuedJob.id == job_id)
-                .where(attempt_sql.running_clause())
-                .values(termination_reason="revoke_requested")
-                .execution_options(synchronize_session=False)
-            )
+            res = lean.execute(session, "job.request_revoke", job_id=job_id)
             session.commit()
             return res.rowcount > 0
 
     def is_job_revoke_requested(self, job_id: int) -> bool:
         with self._get_session() as session:
-            return (
-                session.exec(
-                    select(QueuedJob.id)
-                    .where(QueuedJob.id == job_id)
-                    .where(attempt_sql.running_clause())
-                    .where(QueuedJob.termination_reason == "revoke_requested")
-                ).first()
-                is not None
-            )
+            return bool(lean.rows(session, "job.revoke_requested", job_id=job_id))
 
     def get_jobs_pending_retry(self, older_than_seconds: float = 60, limit: int = 100) -> list:
         """Failed jobs whose retry was never created (see DatabaseBackend)."""
@@ -891,11 +939,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         """No retry is owed any more: the failed job becomes final (moves to history as
         ``failed`` with the marker cleared). A job already in history is left alone."""
         with self._get_session() as session:
-            row = session.exec(
-                select(QueuedJob.created_at, QueuedJob.termination_reason).where(
-                    QueuedJob.id == job_id, QueuedJob.status == "failed"
-                )
-            ).first()
+            row = self._failed_job(session, job_id)
             if row is not None:
                 created_at, reason = row
                 self._finish_in(
@@ -908,11 +952,17 @@ class SQLAlchemyBackend(DatabaseBackend):
                 )
                 session.commit()
 
+    @staticmethod
+    def _failed_job(session, job_id):
+        """``(created_at, termination_reason)`` of a failed live job, or None."""
+        found = lean.rows(session, "job.failed_by_id", "timestamptz", None, job_id=job_id)
+        return found[0] if found else None
+
     def get_latest_retry(self, job_id: int):
         """Newest retry attempt (child via parent_job_id) of ``job_id``, live or finished,
         or None."""
         with self._get_session() as session:
-            return session.exec(history_sql.latest_retry_stmt(job_id)).first()
+            return lean.first(session, "any_job.latest_retry", JobAll, job_id=job_id)
 
     def claim_job_by_id(self, job_id, worker_id: str):
         """Atomically claim one specific queued job (Lambda / HTTP-trigger paths).
@@ -924,27 +974,18 @@ class SQLAlchemyBackend(DatabaseBackend):
             session.expire_on_commit = False
             dialect = session.bind.dialect.name if session.bind is not None else ""
             if dialect == "postgresql":
-                held = session.exec(
-                    select(JobReady)
-                    .where(JobReady.slot.in_(ready_core.SLOTS))
-                    .where(JobReady.job_id == job_id)
-                    .with_for_update(skip_locked=True)
-                ).all()
-                if not held and session.exec(
-                    select(JobReady.job_id)
-                    .where(JobReady.slot.in_(ready_core.SLOTS))
-                    .where(JobReady.job_id == job_id)
-                ).first() is not None:
+                held = lean.rows(session, "ready.lock_job", job_id=job_id)
+                if not held and lean.rows(session, "ready.has_job", job_id=job_id):
                     session.commit()
                     return None  # the entry exists but is locked: someone else is claiming it
-            job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+            job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
             if job is None or job.status != "queued" or self._is_running(session, job_id):
                 session.commit()
                 return None
-            session.exec(ready_sql.delete_ready_stmt([job_id]))
-            session.exec(ready_sql.delete_blocked_stmt([job_id]))
+            lean.execute(session, "ready.delete_jobs", job_ids=[job_id])
+            lean.execute(session, "blocked.delete_jobs", job_ids=[job_id])
             handle, _outcome = self._start_attempt(
-                session, dialect, job, self._attempt_worker_id(worker_id), datetime.now(UTC)
+                session, job, self._attempt_worker_id(worker_id), datetime.now(UTC)
             )
             if handle is None:
                 session.rollback()  # keeps the entries: the job was not claimed by us
@@ -1434,6 +1475,28 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         return False
 
+    @staticmethod
+    def _beat(session, worker, status, current_job_id, jobs_processed) -> None:
+        """Write a heartbeat: its time, and what else changed since ``worker`` was read."""
+        name, values = "worker.beat", {}
+        if status != worker.status:
+            name += ".status"
+            values["status"] = status
+        if current_job_id != worker.current_job_id:
+            name += ".job"
+            values["current_job_id"] = current_job_id
+        if jobs_processed is not None and jobs_processed != worker.jobs_processed:
+            name += ".count"
+            values["jobs_processed"] = jobs_processed
+        matched = lean.execute(
+            session, name, worker_id=worker.id, last_heartbeat=datetime.now(UTC), **values
+        ).rowcount
+        if matched != 1:  # deleted since it was read: fail as an ORM flush does
+            raise StaleDataError(
+                f"UPDATE statement on table '{Worker.__tablename__}' expected to update 1 "
+                f"row(s); {matched} were matched."
+            )
+
     def update_worker_heartbeat(
         self,
         worker_id: str,
@@ -1450,7 +1513,15 @@ class SQLAlchemyBackend(DatabaseBackend):
         # import socket  # moved to top-level
 
         with self._get_session() as session:
-            worker = session.get(Worker, self._worker_pk(worker_id))
+            worker_pk = self._worker_pk(worker_id)
+            if lean.observed(Worker):
+                worker = session.get(Worker, worker_pk)
+            else:
+                worker = lean.first(session, "worker.by_id", Worker, worker_id=worker_pk)
+                if worker:
+                    self._beat(session, worker, status, current_job_id, jobs_processed)
+                    session.commit()
+                    return
 
             if worker:
                 worker.status = status
@@ -1914,7 +1985,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         with self._get_session() as session:
             # session.get(QueuedJob, job_id)  # Replaced: composite PK requires (created_at, id)
-            job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+            job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
             if job is not None:
                 if job.status == "queued":
                     # Running is derived from the open attempt (the claim leaves the row alone).
@@ -1923,7 +1994,7 @@ class SQLAlchemyBackend(DatabaseBackend):
                     )
                 return job
             # A finished job is in history (read-only).
-            finished = session.exec(history_sql.history_by_id_stmt(job_id)).first()
+            finished = lean.first(session, "history.by_id", JobHistory, job_id=job_id)
             if finished is not None:
                 return finished
             # Fall back to staging table on partitioned PG (D6 gate)
@@ -1965,13 +2036,10 @@ class SQLAlchemyBackend(DatabaseBackend):
         # Old: if job: job.mark_success(...)  <-- AttributeError for ScheduledJob (IN-01)
         if job and hasattr(job, "mark_success"):
             with self._get_session() as session:
-                db_job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+                # Detached, so changing it below writes nothing: the fenced statements of
+                # _fenced_update are the only write path.
+                db_job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
                 if db_job:
-                    # Detach before mutating: an attached instance's dirty attributes
-                    # would autoflush unconditionally on the next session.exec() call,
-                    # bypassing the version-fenced UPDATE below (the CAS check has to
-                    # be the only write path, not a side effect of ORM tracking).
-                    session.expunge(db_job)
                     running = self._open_attempts_in(session, [job_id]).get(job_id)
                     attempt_sql.overlay_running(db_job, running)  # started_at lives on the attempt
                     db_job.mark_success(output=output)
@@ -2011,9 +2079,10 @@ class SQLAlchemyBackend(DatabaseBackend):
         # Old: if job: job.mark_failed(...)  <-- AttributeError for ScheduledJob (IN-01)
         if job and hasattr(job, "mark_failed"):
             with self._get_session() as session:
-                db_job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+                # Detached, so changing it below writes nothing: the fenced statements of
+                # _fenced_update are the only write path.
+                db_job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
                 if db_job:
-                    session.expunge(db_job)
                     running = self._open_attempts_in(session, [job_id]).get(job_id)
                     attempt_sql.overlay_running(db_job, running)  # started_at lives on the attempt
                     db_job.mark_failed(
@@ -2086,13 +2155,21 @@ class SQLAlchemyBackend(DatabaseBackend):
         from sqlery.core.retry import is_retry_pending
 
         if status == "failed" and is_retry_pending(row_values.get("termination_reason")):
-            stmt = update(QueuedJob).where(QueuedJob.id == job_id)
-            if expected_version is not None:
-                stmt = stmt.where(QueuedJob.version == expected_version)
-            stmt = stmt.values(version=QueuedJob.version + 1, **values).execution_options(
-                synchronize_session=False
-            )
-            applied = session.exec(stmt).rowcount > 0
+            if "worker_id" in values:
+                name = "job.fail_in_place" + (".versioned" if expected_version is not None else "")
+                res = lean.execute(
+                    session, name, job_id=job_id, expected_version=expected_version, **row_values
+                )
+            else:  # no open attempt: its columns stay as they are
+                stmt = update(QueuedJob).where(QueuedJob.id == job_id)
+                if expected_version is not None:
+                    stmt = stmt.where(QueuedJob.version == expected_version)
+                res = session.exec(
+                    stmt.values(version=QueuedJob.version + 1, **values).execution_options(
+                        synchronize_session=False
+                    )
+                )
+            applied = res.rowcount > 0
         else:
             applied = self._finish_in(
                 session, job_id, status, row_values, expected_version=expected_version
@@ -2117,10 +2194,9 @@ class SQLAlchemyBackend(DatabaseBackend):
     @staticmethod
     def _find_job(session, job_id):
         """The job as a model object: the live row, else its history row, else None."""
-        job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
-        if job is not None:
-            return job
-        return session.exec(history_sql.history_by_id_stmt(job_id)).first()
+        return lean.first(session, "job.by_id", QueuedJob, job_id=job_id) or lean.first(
+            session, "history.by_id", JobHistory, job_id=job_id
+        )
 
     def mark_job_archived(self, job_id: int):
         """Mark a failed job as archived (a retry has been created for it): the job moves to
@@ -2131,11 +2207,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         Mirrors DjangoBackend.mark_job_archived (Phase 16 item 8).
         """
         with self._get_session() as session:
-            row = session.exec(
-                select(QueuedJob.created_at, QueuedJob.termination_reason).where(
-                    and_(QueuedJob.id == job_id, QueuedJob.status == "failed")
-                )
-            ).first()
+            row = self._failed_job(session, job_id)
             if row is not None:
                 created_at_val, reason = row
                 self._finish_in(
@@ -2481,8 +2553,9 @@ class SQLAlchemyBackend(DatabaseBackend):
             attempts = self._open_attempts_in(session, [job_id])
             if job_id not in attempts:
                 return False  # not running
-            closed = session.exec(
-                attempt_sql.close_unfenced_stmt(job_id, OUTCOME_ABANDONED, datetime.now(UTC))
+            closed = lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
+                outcome=OUTCOME_ABANDONED,
             ).rowcount
             # Old: if closed < 1  (clause DB-3)
             if not db_contract.closed_the_attempt(closed):
@@ -2537,6 +2610,16 @@ class SQLAlchemyBackend(DatabaseBackend):
     def _queue_lock_holders(session, queue_name: str, exclude_job_id: int | None = None) -> list:
         from sqlery.contract.queue_lock import Holder
 
+        default_timeout = get_config("DEFAULT_TIMEOUT_SECONDS", 600)
+        if not exclude_job_id:
+            return [
+                Holder(status, beat, claimed, timeout or default_timeout)
+                for timeout, claimed, status, beat in lean.rows(
+                    session, "queue.lock_holders", None, "timestamptz", None, "timestamptz",
+                    queue_name=queue_name,
+                )
+            ]
+
         def aware(dt):
             return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=UTC)
 
@@ -2552,10 +2635,8 @@ class SQLAlchemyBackend(DatabaseBackend):
             ))
             .outerjoin(Worker, Worker.id == JobAttempt.worker_id)
             .where(QueuedJob.queue_name == queue_name, QueuedJob.status == "queued")
+            .where(QueuedJob.id != exclude_job_id)
         )
-        if exclude_job_id:
-            stmt = stmt.where(QueuedJob.id != exclude_job_id)
-        default_timeout = get_config("DEFAULT_TIMEOUT_SECONDS", 600)
         return [
             Holder(status, aware(beat), aware(claimed), timeout or default_timeout)
             for timeout, claimed, status, beat in session.exec(stmt).all()
@@ -2575,7 +2656,15 @@ class SQLAlchemyBackend(DatabaseBackend):
         # now lives on the attempt; #CLEANUP: drop QueuedJob.child_pid once no reader falls
         # back to it.
         with self._get_session() as session:
-            session.exec(attempt_sql.child_pid_stmt(job_id, child_pid, attempt))
+            if attempt is not None:
+                lean.execute(
+                    session, "attempt.set_child_pid", child_pid=child_pid,
+                    attempt_id=attempt.id, token=attempt.token,
+                )
+            else:
+                lean.execute(
+                    session, "attempt.set_child_pid.by_job", child_pid=child_pid, job_id=job_id
+                )
             session.commit()
 
     def delete_worker_registration(self, worker_id: str) -> int:
@@ -2660,26 +2749,26 @@ class SQLAlchemyBackend(DatabaseBackend):
         return result
 
     @staticmethod
-    def _count_tag_in_session(session, tag: str, statuses: list[str], since=None) -> int:
-        """Count jobs carrying ``tag``. Filters in Python: JSON ``contains`` is not portable
+    def _count_tag_in_session(session, tag: str, since=None) -> int:
+        """Count the running jobs carrying ``tag``, or with ``since`` those started since then
+        (running or finished). Filters in Python: JSON ``contains`` is not portable
         (unsupported on SQLite, wrong operator on PostgreSQL ``json``)."""
-        # Finished jobs live in history: read the union view.
-        stmt = select(JobAll.tags).where(JobAll.status.in_(statuses))
-        if since is not None:
-            stmt = stmt.where(JobAll.started_at != None, JobAll.started_at >= since)  # noqa: E711
-        return sum(1 for tags in session.exec(stmt).all() if tags and tag in tags)
+        # Finished jobs live in history: both queries read the union view.
+        if since is None:
+            found = lean.rows(session, "tag.running", "json")
+        else:
+            found = lean.rows(session, "tag.started", "json", since=since)
+        return sum(1 for (tags,) in found if tags and tag in tags)
 
     def count_running_with_tag(self, tag: str) -> int:
         """Count currently running jobs with the given tag."""
         with self._get_session() as session:
-            return self._count_tag_in_session(session, tag, ["running"])
+            return self._count_tag_in_session(session, tag)
 
     def count_started_with_tag_since(self, tag: str, threshold: datetime) -> int:
         """Count jobs with the given tag that started since threshold."""
         with self._get_session() as session:
-            return self._count_tag_in_session(
-                session, tag, ["running", "success", "failed"], since=threshold
-            )
+            return self._count_tag_in_session(session, tag, since=threshold)
 
     def get_expired_ttl_jobs(self) -> list:
         """Get queued jobs whose TTL has expired (detached rows: expire them through
@@ -2767,12 +2856,11 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         with self._get_session() as session:
             session.expire_on_commit = False
-            dialect = session.bind.dialect.name if session.bind is not None else ""
-            if session.exec(ready_sql.delete_ready_stmt([job.id])).rowcount < 1:
+            if lean.execute(session, "ready.delete_jobs", job_ids=[job.id]).rowcount < 1:
                 session.commit()
                 return False  # not ready (claimed by someone else, cancelled, or blocked)
             handle, outcome = self._start_attempt(
-                session, dialect, job, getattr(worker, "id", None), datetime.now(UTC)
+                session, job, getattr(worker, "id", None), datetime.now(UTC)
             )
             if handle is None:
                 if outcome == "restore":
@@ -2806,14 +2894,13 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         created_at = job.created_at
         with self._get_session() as session:
-            dialect = session.bind.dialect.name if session.bind is not None else ""
-            insert = ready_sql.insert_blocked_stmt(dialect, job)
-            if insert is None:
+            waits = self._blocked_rows(job)
+            if not waits:
                 return False  # no usable dependency id to wait on: the job stays ready
-            if session.exec(ready_sql.delete_ready_stmt([job.id])).rowcount < 1:
+            if lean.execute(session, "ready.delete_jobs", job_ids=[job.id]).rowcount < 1:
                 session.commit()
                 return False
-            session.exec(insert)
+            lean.execute(session, "blocked.add", rows=waits)
             session.commit()
         self._recheck_blocked_quietly(job.id, created_at)
         return True
@@ -2849,27 +2936,22 @@ class SQLAlchemyBackend(DatabaseBackend):
             hops = 0
             while parent and parent not in ids and hops < ready_core.MAX_CHAIN_HOPS:
                 ids.append(parent)
-                parent = session.exec(
-                    select(JobAll.parent_job_id).where(JobAll.id == parent)
-                ).first()
+                parent = lean.scalar(session, "any_job.parent", job_id=parent)
                 hops += 1
-            rows = session.exec(
-                select(JobBlocked.job_id, JobBlocked.created_at)
-                .where(JobBlocked.dependency_id.in_(ids))
-                .distinct()
-            ).all()
-            return [(r[0], r[1]) for r in rows]
+            return lean.rows(
+                session, "blocked.dependents", None, "timestamptz", dependency_ids=ids
+            )
 
     def _recheck_blocked(self, job_id: int, created_at) -> str:
         """Re-judge one blocked job: ``ready``, ``failed``, ``blocked`` or ``gone``."""
         with self._get_session() as session:
             session.expire_on_commit = False
             dialect = session.bind.dialect.name if session.bind is not None else ""
-            job = session.exec(
-                select(QueuedJob).where(QueuedJob.id == job_id).where(QueuedJob.created_at == created_at)
-            ).first()
+            job = lean.first(
+                session, "job.by_key", QueuedJob, job_id=job_id, created_at=created_at
+            )
             if job is None or job.status != "queued" or self._is_running(session, job_id):
-                session.exec(ready_sql.delete_blocked_stmt([job_id]))
+                lean.execute(session, "blocked.delete_jobs", job_ids=[job_id])
                 session.commit()
                 return "gone"
             verdict = self._judge_dependencies(session, ready_core.dependency_ids(job))
@@ -2883,7 +2965,7 @@ class SQLAlchemyBackend(DatabaseBackend):
                 )
                 session.commit()
                 return "failed"
-            session.exec(ready_sql.delete_blocked_stmt([job_id]))
+            lean.execute(session, "blocked.delete_jobs", job_ids=[job_id])
             ready_sql.write_ready(session, dialect, [job])
             session.commit()
             return "ready"
@@ -3064,12 +3146,13 @@ class SQLAlchemyBackend(DatabaseBackend):
         """
         with self._get_session() as session:
             dialect = session.bind.dialect.name if session.bind is not None else ""
-            job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
+            job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
             if job is None or job.status != "queued":
                 return False
             # Lock order of every writer: ready entry first (insert below), then the row.
-            closed = session.exec(
-                attempt_sql.close_unfenced_stmt(job_id, OUTCOME_ABANDONED, datetime.now(UTC))
+            closed = lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
+                outcome=OUTCOME_ABANDONED,
             ).rowcount
             if closed < 1:
                 session.rollback()
