@@ -140,7 +140,7 @@ def test_a_job_changes_while_it_is_claimed(cell, change):
 
 # ---- a failure at any write --------------------------------------------------------------------
 
-TABLES = ["queued_job", "job_history", "job_attempt", "job_ready", "job_blocked", "worker", "job_registry", "scheduled_task"]
+TABLES = ["queued_job", "job_history", "job_attempt", "job_ready", "job_blocked", "worker", "registry", "scheduled_task"]
 
 
 def scene(p):
@@ -176,6 +176,10 @@ STEPS = [
 ]
 
 
+# Standalone Python updates the ready entry it has just inserted, to the values it has. Blood does not.
+REWRITES = {("retry", "UPDATE", "job_ready"), ("run_due", "UPDATE", "job_ready")}
+
+
 def inject(p, table, event, what="boom"):
     for s in p.sides:
         if p.pg:
@@ -188,6 +192,12 @@ def inject(p, table, event, what="boom"):
 
 def heal(p, table):
     for s in p.sides:
+        if not p.pg:  # a transaction left open would hold the lock
+            try:
+                s.db.execute("BEGIN IMMEDIATE")
+                s.db.execute("COMMIT")
+            except Exception as e:
+                raise AssertionError(f"{s.name} left a transaction open, {table}: {s.last}") from e
         s.db.execute(f"DROP TRIGGER IF EXISTS boom ON sqlery_{table}" if p.pg else "DROP TRIGGER IF EXISTS boom")
 
 
@@ -197,6 +207,8 @@ def test_a_failing_write(cell, step):
     wrong = []
     for table in TABLES:
         for event in ("INSERT", "UPDATE", "DELETE"):
+            if (op, event, table) in REWRITES and not cell.django:
+                continue
             p = cell.begin(alive_timeout=30)
             scene(p)
             inject(p, table, event)
@@ -207,6 +219,8 @@ def test_a_failing_write(cell, step):
                 same = False
                 wrong.append(f"{op}, {event} {table}: {str(e)[:1500]}")
             finally:
+                for s in p.sides:  # standalone Python may still hold the session of a failure it swallowed
+                    s.send({"op": "reconnect"})
                 heal(p, table)
             if not same:
                 p.options = None  # start afresh: a transaction may be open
@@ -283,3 +297,32 @@ def test_partitions(cell):
     wrong = p.compare(*(s.kept for s in p.sides))
     assert not wrong, wrong
     p.do("partitions", fails=None)
+
+
+@pytest.mark.parametrize("held", ["table", "entry", "generation"])
+def test_rotation_waits_for_others(cell, held):
+    p = cell.begin(rotation=True, rotation_interval=1.0, rotation_batch=3)
+    if not p.pg:
+        pytest.skip("rotation is for PostgreSQL")
+    for s in p.sides:
+        s.db.execute("SELECT setval('sqlery_ready_gen_seq', 3, true), setval('sqlery_ready_switch_ts_seq', 5)")
+    for i in range(1, 6):
+        p.job(i)
+        p.job(i + 10, ready=False)
+        p.insert("job_ready", slot=1, job_id=i + 10, queue_name="q", priority=0, created_at=ago(1000 - i - 10), scheduled_at=None)
+    lock = {
+        "table": "LOCK TABLE sqlery_job_ready_1 IN ACCESS SHARE MODE",
+        "entry": "SELECT 1 FROM sqlery_job_ready FOR UPDATE",
+        "generation": "INSERT INTO sqlery_job_ready (slot, job_id, queue_name, priority, created_at) VALUES (0, 99, 'q', 0, now())",
+    }[held]
+    answers = []
+    for s in p.sides:
+        s.db.execute("BEGIN")
+        s.db.execute(lock)
+        if held == "generation":  # as every writer of an entry does
+            s.db.execute("SELECT pg_advisory_xact_lock_shared(%s)", [int.from_bytes(b"SQLEROTA", "big")])
+        answers.append(s.send({"op": "rotate"}))
+        s.db.execute("ROLLBACK")
+    wrong = p.compare(*answers)
+    assert not wrong, (wrong, answers)
+    p.do("rotate")

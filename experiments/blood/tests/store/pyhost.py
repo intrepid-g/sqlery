@@ -4,6 +4,7 @@ Runs one integration mode against one database. The process id and host name are
 rows it writes can be compared with those of the probe.
 """
 
+import gc
 import json
 import logging
 import os
@@ -199,6 +200,11 @@ def call(r):
     if op == "enter":
         idle = backend.idle_transaction()
         idle.__enter__()
+    elif op == "reconnect":
+        from sqlery.core.db_resilience import discard_connections
+
+        discard_connections()
+        gc.collect()  # a session caught in the traceback of a swallowed error
     elif op == "leave":
         idle.__exit__(None, None, None)
     elif op == "claim":

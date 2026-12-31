@@ -189,7 +189,7 @@ priv fn django_success(mut s: Store, job_id: i64, output: str, fence: Fence) -> 
     job.output = output.clone()
     job.runs = .Some(runs)
     if ran is .Some(a) { job.started_at = .Some(a.claimed_at); job.worker_id = a.worker_id; job.worker_pid = a.worker_pid; job.child_pid = a.child_pid }
-    release_worker(mut s, job.worker_id, job_id)
+    release_worker(mut s, job.worker_id, job_id)?
     release_dependents_quietly(mut s, job_id, job.parent_job_id)
     .Done(job)
 }
@@ -255,17 +255,19 @@ priv fn django_failure(mut s: Store, move job: Job, error: str, traceback: str, 
     job.traceback = traceback.clone()
     job.termination_reason = reason.clone()
     if ran is .Some(a) { job.started_at = .Some(a.claimed_at); job.worker_id = a.worker_id; job.worker_pid = a.worker_pid; job.child_pid = a.child_pid }
-    release_worker(mut s, job.worker_id, job.id)
+    release_worker(mut s, job.worker_id, job.id)?
     fail_dependents(mut s, job.id)?
     if webhook && how.deliver { after(mut s, .Deliver(job.id)) }
     .Done(job)
 }
 
 /// `_release_worker`: idle, unless it is on another job by now. Leaves the heartbeat alone (#35, #37).
-priv fn release_worker(mut s: Store, worker: Option<std.Uuid>, job_id: i64) needs { db.Native } {
+/// An error is only logged, but Django has condemned the transaction around it, if there is one.
+priv fn release_worker(mut s: Store, worker: Option<std.Uuid>, job_id: i64) needs { db.Native } fails { db.Error } {
     let .Some(id) = worker else { return }
     if (try q(mut s, "worker.release", [("worker_id", .Uuid(id)), ("job_id", .Int(job_id))])) is .Err(e) {
         note(mut s, .Error, JOBS, "Could not release worker ${id.text()} from job $job_id\n${e.message}")
+        if s.depth > 0 { fail wrong("An error occurred in the current transaction. You can't execute queries until the end of the 'atomic' block.") }
     }
 }
 

@@ -1,5 +1,9 @@
 /// Partitions of the job tables on PostgreSQL (`core/partitioning.py`, `core/history.py`): made ahead of
 /// time, dropped when drained or past retention.
+///
+/// Python means to pass over a partition that is locked, conflicts or cannot be dropped. It catches
+/// psycopg's exceptions for that, but Django's cursor raises its own, so in Django mode any of them ends the
+/// whole pass, at every tick. Kept so.
 namespace store
 
 priv const PARTITIONING: str = "sqlery.core.partitioning"
@@ -114,7 +118,7 @@ priv fn future(mut s: Store, table: str) -> i64 needs { db.Native, std.sys.Clock
         match (try create(mut s, table, name, low, high)) {
             .Ok(_) => { made += 1; there.push(Range { low, high }) }
             .Err(e) => {
-                if !attach_conflict(e) { fail e.clone() }
+                if django(s) || !attach_conflict(e) { fail e.clone() }
                 conflict_note(mut s, name, e)
             }
         }
@@ -201,7 +205,7 @@ priv fn cover(mut s: Store, width: i64) -> i64 needs { db.Native, std.sys.Clock,
             .Ok(_) => { commit(mut s)?; made += 1 }
             .Err(e) => {
                 undo(mut s)
-                if !attach_conflict(e) { fail e.clone() }
+                if django(s) || !attach_conflict(e) { fail e.clone() }
                 conflict_note(mut s, name, e)
             }
         }
@@ -245,6 +249,7 @@ priv fn old(mut s: Store, table: str, archive: bool, mut out: Partitions) needs 
 
 priv fn drop_detached(mut s: Store, name: str) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     if (try q(mut s, "partition.drop", [("partition", .Text(name.clone()))])) is .Err(e) {
+        if django(s) { fail e.clone() }
         note(mut s, .Error, PARTITIONING, "DROP TABLE failed for detached partition $name: ${e.message} — manual cleanup required")
         return false
     }
@@ -284,7 +289,7 @@ priv fn drained(mut s: Store, grace: i64) -> i64 needs { db.Native, std.sys.Cloc
             .Ok(.Locked) => note(mut s, .Info, PARTITIONING, "live partition ${p.name} is drained but locked; retrying next tick")
             .Ok(.Kept) => {}
             .Err(e) => {
-                if e.is_connection_lost() { fail e.clone() }
+                if django(s) || e.is_connection_lost() { fail e.clone() }
                 while s.depth > depth { undo(mut s) }
                 note(mut s, .Warning, PARTITIONING, "live partition ${p.name}: reclaim failed, will retry\n${e.message}")
             }
@@ -302,7 +307,7 @@ priv fn reclaim_one(mut s: Store, name: str) -> Fate needs { db.Native, std.sys.
         .Err(e) => {
             undo(mut s)
             // Too bloated to scan in time: take it that there are rows.
-            if e.code == "57014" { return .Kept }
+            if !django(s) && e.code == "57014" { return .Kept }
             fail e.clone()
         }
     }
@@ -312,7 +317,7 @@ priv fn reclaim_one(mut s: Store, name: str) -> Fate needs { db.Native, std.sys.
         .Ok(fate) => { commit(mut s)?; fate }
         .Err(e) => {
             undo(mut s)
-            if e.code != "55P03" && e.code != "40P01" && e.code != "57014" { fail e.clone() }
+            if django(s) || e.code != "55P03" && e.code != "40P01" && e.code != "57014" { fail e.clone() }
             .Locked
         }
     }

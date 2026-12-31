@@ -74,7 +74,8 @@ class Side:
 
     def send(self, request):
         self.post(request)
-        return self.answer()
+        self.last = request, self.answer()
+        return self.last[1]
 
     def post(self, request):
         self.process.stdin.write(json.dumps(request) + "\n")
@@ -206,6 +207,8 @@ class Pair:
             s.made = {}
             for t in s.tables():
                 s.db.execute(f"TRUNCATE {t} RESTART IDENTITY CASCADE" if self.pg else f"DELETE FROM {t}")
+            if self.pg:
+                s.db.execute("SELECT setval(c.oid, 1, false) FROM pg_class c WHERE c.relkind = 'S' AND c.relname LIKE 'sqlery%id_seq'")
             if not self.pg and s.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
                 s.db.execute("DELETE FROM sqlite_sequence")
         return self

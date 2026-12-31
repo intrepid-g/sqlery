@@ -88,6 +88,7 @@ Every database operation of the native worker, as functions of namespace `store`
 | `release_queue_leases(mut s, queues: [str], holder: str)` | |
 | `run_due_tasks(mut s, queues: [str]) -> Vec<Made>` | SCHED; sleeps for the configured jitter, as Python does. Follow with `maintain_ready_queue` when its interval is up, then `rotation_tick` |
 | `next_scheduled_run_at(mut s, queues: [str]) -> Option<db.Timestamp>` | |
+| `next_cron(expression: str, base: db.Timestamp) -> Result<db.Timestamp, str>` | pure; solar schedules too |
 | `calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp) -> db.Timestamp fails { BadCron }` | pure |
 
 ## Repair: ready.blood, sweeps.blood, rotation.blood, partitions.blood
@@ -98,5 +99,60 @@ Every database operation of the native worker, as functions of namespace `store`
 | `find_zombies(mut s, queues: [str]) -> Vec<Zombie>` | MAINT-1. For each ask the host for the policy, then |
 | `recover_zombie(mut s, zombie: Zombie, policy: CrashPolicy) -> bool` | requeues or fails it |
 | `rotation_tick(mut s, mut r: Rotator)` | READY-4; `Rotator.new()` once per process; never fails, `needs` as above |
-| `partition_tick(mut s, archive: bool) -> Option<Partitions>` | MAINT-3; `.None` when nothing is partitioned. Never inside `enter`. With `archive` true, history partitions are only detached: call the hook for each name in `archive`, then |
+| `friendly(id: std.Uuid) -> str` | pure; the name people know a worker by |
+| `partition_tick(mut s, archive: bool) -> Option<Partitions>` | MAINT-3; `.None` when nothing is partitioned. In standalone mode it fails whenever a partition is missing (B17). Never inside `enter`. With `archive` true, history partitions are only detached: call the hook for each name in `archive`, then |
 | `drop_partition(mut s, name: str)` | |
+
+## INVENTORY.md, id by id
+
+"Store" means the function above exists and does it. "Caller" is the supervisor or the host.
+
+| Ids | Who |
+|---|---|
+| START-4, START-5; the row of START-3 | store |
+| START-1, 2, 6 (when), 7, 8, 9; CONF-1, 2, 3 | caller; the values go into `Config` |
+| CONF-4, CONF-5 | database layer, from the `Options` the caller fills |
+| LOOP-2 | store (`enter`, `leave`, `abort`); the order of the pass (LOOP-1, 3, 5, 6) is the caller's |
+| LOOP-4 | store answers `has_claimable_ready`; the retries are the caller's |
+| CLAIM-1 to 10, QLOCK-1 to 3, TAG-1 to 4, TTL-1, DEP-1 to 4, DEP-6 | store |
+| QLOCK-4 | store (`can_execute_job`, `release_job`); waiting is the caller's |
+| DEP-5, BODY-*, HOOK-1 to 4, LIMIT-1, 3, 4, 5, POOL-1 to 4, 6, 7, 8 | host or supervisor |
+| POOL-5 | store (`update_job_child_pid`); the order is the caller's |
+| LIMIT-2 | store (`mark_job_failed`); clock and signals are the caller's |
+| DONE-1 to 7 | store |
+| DONE-8 | caller, with `mark_job_*` after `reconnect` |
+| HOOK-5 | host sends; store says for which jobs (`take_webhooks`) and settles (`settle_webhook`) |
+| RETRY-1 to 4, 7, 8, 9 | store; RETRY-5, RETRY-6 are the host's, their result comes in as `RetryShape` |
+| CRASH-1 to 3, 6, 7, 8 | store (`mark_job_failed`, `release_job`, `find_zombies`); CRASH-4, 5, 9 supervisor |
+| REVOKE-1 | not the worker's: Python API |
+| REVOKE-2 | store reads the flag; REVOKE-3 supervisor |
+| PAUSE-1 | store reads; the caller waits |
+| STOP-3 | store (`update_worker_heartbeat` with `dead`, `release_queue_leases`); STOP-1, 2, 4 supervisor |
+| BEAT-1, 2 | store writes; when is the caller's, as are BEAT-3, 4 and WAKE-1 |
+| WAKE-2, `listen_channel` for WAKE-3 | store; the LISTEN connection and WAKE-4 are the caller's |
+| LEASE-1, 2, 3 | store; when is the caller's |
+| SCHED-1 to 7 | store; the recheck interval is the caller's |
+| MAINT-1, 2, 3 | store; the interval is the caller's |
+| READY-1 to 5 | store; the interval of READY-3 is the caller's |
+| DBCON-1, 3, 4 | store has `probe`, `reconnect`, `reconnect_delay`; the loop is the caller's. DBCON-2 caller |
+| DBCON-5 | store |
+| DAEMON-1 to 5 | **not implemented**: the Python daemon does these. That includes promoting staged jobs (DAEMON-3) and retention cleanup (DAEMON-4), which no Python worker does either |
+
+## Where it differs from Python
+
+- Standalone mode sends no pre-ping. If a session's BEGIN finds the connection lost, it reconnects once.
+- Standalone tag limits are read in the claim's own transaction; a lone SELECT may run without one; `pg_notify` goes out after the commit on the same connection.
+- Standalone: the `worker_id` of a deleted worker is cleared by one UPDATE instead of one per job.
+- Standalone: a ready entry just inserted for a new job is not updated to the same values again.
+- After an INSERT, rows are not read back where nothing uses them.
+- Webhooks: see above.
+- `force_stop` also idles a busy worker that points at the displaced job without owning its attempt; the store idles the owner only.
+- Dependency ids stored as text are not matched in Django mode.
+- libSQL: B16 (a write conflict kills the worker) is not copied.
+- The advisory lock of partition maintenance is released also after an error.
+
+Bugs of today's Python that are copied and are not in BUGS.md:
+
+- Django mode: a job blocked at the moment its dependency finishes can stay blocked until the leader's next `maintain_ready_queue`.
+- Standalone mode: `TAG_CONCURRENCY_LIMITS` is counted without a lock, so concurrent workers can exceed it. Both races are on SQLite only.
+- Django mode on PostgreSQL: one drained live partition that somebody has locked fails the whole partition pass instead of being skipped, because Django wraps the psycopg exceptions that `core/partitioning.py` catches.
