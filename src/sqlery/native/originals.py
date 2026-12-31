@@ -27,7 +27,7 @@ import subprocess
 import sys
 import types
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Iterator
 
 PACKAGE = str(Path(__file__).parents[1]) + os.sep
@@ -273,6 +273,8 @@ def encode(value: Any) -> str:
         return _named(value)
     if functions := _unbound(value):
         return f"{type(value).__name__}({', '.join(_named(f) for f in functions)})"
+    if isinstance(value, PurePath):  # Python 3.13 defines it in pathlib._local, 3.14 in pathlib
+        return f"<pathlib.{type(value).__name__}>"
     return f"<{type(value).__module__}.{type(value).__qualname__}>"
 
 
