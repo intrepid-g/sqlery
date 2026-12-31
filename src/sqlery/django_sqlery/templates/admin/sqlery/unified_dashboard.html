@@ -11,6 +11,10 @@ Task Queue Management{% endblock %} {% block extrahead %}
 <div id="toast-container" class="toast-container"></div>
 
 <div id="content-main">
+    <!-- Alarms of the native worker engine; empty without any (#97) -->
+    <section id="engine-alarms" data-url="{% url 'sqlery:api_engine' %}"
+             data-reset-url="{% url 'sqlery:api_engine_reset' %}" data-csrf="{{ csrf_token }}"></section>
+
     <!-- Stats Dashboard -->
     <div id="stats-container" class="sqlery-stats">
         <div class="stat-card expandable" onclick="toggleStatTable('queued')">
@@ -192,6 +196,7 @@ Task Queue Management{% endblock %} {% block extrahead %}
                     <th>Node</th>
                     <th>PID</th>
                     <th>Status</th>
+                    <th>Engine</th>
                     <th>Current Job</th>
                     <th>Elapsed</th>
                     <th>Jobs Done</th>
@@ -201,7 +206,7 @@ Task Queue Management{% endblock %} {% block extrahead %}
             </thead>
             <tbody id="workers-tbody">
                 <tr data-empty>
-                    <td colspan="9" style="text-align: center; padding: 2rem">
+                    <td colspan="10" style="text-align: center; padding: 2rem">
                         Loading workers...
                     </td>
                 </tr>
@@ -397,5 +402,6 @@ Task Queue Management{% endblock %} {% block extrahead %}
 <footer style="text-align:center; padding:12px 0; margin-top:16px; font-size:11px; color:#888;">
     Sqlery v{{ sqlery_version }}
 </footer>
+<script src="{% static 'sqlery/js/engine_alarms.js' %}"></script>
 <script src="{% static 'sqlery/js/dashboard.js' %}"></script>
 {% endblock %}

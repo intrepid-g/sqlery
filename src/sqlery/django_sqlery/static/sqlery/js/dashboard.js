@@ -845,7 +845,7 @@ function updateWorkers(data) {
         const tbody = document.getElementById("workers-tbody");
 
         if (workersList.length === 0) {
-            tbody.innerHTML = `<tr data-empty><td colspan="9" style="text-align: center; padding: 2rem; color: var(--body-quiet-color, #999);">No active workers at the moment</td></tr>`;
+            tbody.innerHTML = `<tr data-empty><td colspan="10" style="text-align: center; padding: 2rem; color: var(--body-quiet-color, #999);">No active workers at the moment</td></tr>`;
             return;
         }
 
@@ -918,6 +918,7 @@ function updateWorkers(data) {
                 escapeHtml(worker.node_id),
                 String(worker.pid),
                 `<span style="color: ${statusColor}; font-weight: bold;">${statusLabel}</span>`,
+                `<span data-engine-of="${escapeHtml(worker.id)}">${escapeHtml(window.sqleryEngineLabel ? window.sqleryEngineLabel(worker.id) : '-')}</span>`,
                 jobDisplay,
                 elapsedDisplay,
                 String(worker.jobs_processed || 0),
@@ -947,7 +948,7 @@ function updateWorkers(data) {
 
                 const detailRow = document.createElement('tr');
                 detailRow.dataset.workerDetailRow = worker.id;
-                detailRow.innerHTML = `<td colspan="9" style="padding:0 !important; border-bottom: ${isExpanded ? '2px solid var(--primary, #417690)' : 'none'};">
+                detailRow.innerHTML = `<td colspan="10" style="padding:0 !important; border-bottom: ${isExpanded ? '2px solid var(--primary, #417690)' : 'none'};">
                     <div class="worker-detail-container ${isExpanded ? 'open' : ''}" id="worker-detail-${worker.id}">
                         <div class="worker-detail-inner" id="worker-detail-inner-${worker.id}">
                             <div style="text-align:center; padding:1rem; color:var(--body-quiet-color,#999);">Loading...</div>

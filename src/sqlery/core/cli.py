@@ -16,6 +16,7 @@ from rich.table import Table
 
 from ..compat import is_django_mode, get_backend, get_config, initialize as compat_initialize
 from ..crontab import parse_cron_string
+from . import engine_watch
 from .cleanup import CleanupManager
 from .daemon import DaemonManager
 from .pool import export_pool_options
@@ -301,6 +302,7 @@ def workers_kill(
         worker_id_str = str(worker['id'])[:8]
 
         try:
+            engine_watch.note_told([worker_pid])  # so that it does not count as a crash
             # Send SIGKILL for immediate termination
             os.kill(worker_pid, signal.SIGKILL)
             console.print(f"[green]✓[/green] Sent SIGKILL to worker {worker_id_str} (PID: {worker_pid})")
@@ -377,6 +379,27 @@ def workers_cleanup(
 # ============================================================================
 # Cleanup Commands
 # ============================================================================
+
+engine_app = typer.Typer(help="Native worker engine: its alarms, and the switch back to Python")
+app.add_typer(engine_app, name="engine")
+
+
+@engine_app.command("status")
+def engine_status():
+    """Show which worker runs which engine, and the alarms."""
+    for line in engine_watch.status_lines():
+        typer.echo(line)
+
+
+@engine_app.command("reset")
+def engine_reset(
+    node: str | None = typer.Option(None, "--node", "-n", help="Only this node (default: all)"),
+):
+    """Allow the native engine again after repeated crashes switched it off."""
+    nodes = engine_watch.reset(node, by="sqlery engine reset")
+    typer.echo(f"The native engine is allowed again on: {', '.join(nodes)}" if nodes
+               else "The native engine is not switched off there; nothing to reset")
+
 
 cleanup_app = typer.Typer(help="Database cleanup commands")
 app.add_typer(cleanup_app, name="cleanup")
