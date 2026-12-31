@@ -1461,7 +1461,8 @@ class QueuedJob(models.Model):
 
         Args:
             task_path: Path to task function
-            **kwargs: Arguments to pass to the task
+            **kwargs: Arguments to pass to the task, and any option of ``enqueue()``. The
+                queue and priority default to those of this job.
 
         Returns:
             QueuedJob: The newly created dependent job
@@ -1471,18 +1472,22 @@ class QueuedJob(models.Model):
             job2 = job1.then('myapp.tasks.transform_data', input_file='data.csv')
             job3 = job2.then('myapp.tasks.load_data')
         """
-        from .api import enqueue
+        # Old: from .api import enqueue  (no such module, so this always failed, #95)
+        from sqlery.core.job_queue import create_immediate_job
 
-        # Create new job that depends on this one
-        dependent_job = enqueue(
+        options = {
+            name: kwargs.pop(name)
+            for name in ("max_retries", "retry_backoff", "allow_parallel", "timeout_seconds", "_tags")
+            if name in kwargs
+        }
+        return create_immediate_job(
             task_path,
-            depends_on=[self.id],
             queue=kwargs.pop("queue", self.queue_name),
             priority=kwargs.pop("priority", self.priority),
-            **kwargs,
+            dependencies=[self.id],
+            kwargs=kwargs,
+            **options,
         )
-
-        return dependent_job
 
     def fail_dependent_jobs(self):
         """Mark all jobs that depend on this job as failed.

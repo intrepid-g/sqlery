@@ -7,6 +7,7 @@ Covers:
 """
 
 import pytest
+from sqlery.compat import get_backend
 from sqlery.models import QueuedJob
 from sqlery.core.claiming import check_job_dependencies
 
@@ -146,17 +147,42 @@ class TestCheckJobDependenciesClaiming:
 class TestThenChainingAPI:
     """Test the fluent .then() API for building dependency chains.
 
-    NOTE: .then() has a broken relative import (from .api import enqueue
-    resolves to sqlery.django_sqlery.api which doesn't exist — the module
-    lives at sqlery.api). These tests verify the wiring by constructing
-    the dependency relationship directly until the import is fixed.
+    Old: a test here expected ModuleNotFoundError, as .then() imported a module that does not
+    exist (#95).
     """
 
-    def test_then_import_is_broken(self):
-        """Document the known broken import in .then()."""
+    def test_then_waits_for_its_parent(self):
+        parent = _create_job(queue_name="etl", priority=7)
+        child = parent.then("tests.tasks.dummy_task", input_file="data.csv")
+
+        child.refresh_from_db()
+        assert child.dependencies == [parent.id]
+        assert child.kwargs == {"input_file": "data.csv"}
+        assert (child.queue_name, child.priority) == ("etl", 7)
+        backend = get_backend()
+        assert backend.claim_job(["etl"], "worker_then_1").id == parent.id
+        assert backend.claim_job(["etl"], "worker_then_1") is None
+        backend.mark_job_success(parent.id, output="")
+        assert backend.claim_job(["etl"], "worker_then_1").id == child.id
+
+    def test_then_takes_the_options_of_enqueue(self):
         parent = _create_job()
-        with pytest.raises(ModuleNotFoundError):
-            parent.then("tests.tasks.dummy_task")
+        child = parent.then(
+            "tests.tasks.dummy_task", queue="other", priority=2, max_retries=3, retry_backoff=2.5,
+            allow_parallel=True, timeout_seconds=30, _tags=["gpu"], n=1,
+        )  # fmt: skip
+
+        child.refresh_from_db()
+        assert child.kwargs == {"n": 1}
+        assert (child.queue_name, child.priority, child.max_retries) == ("other", 2, 3)
+        assert (child.retry_backoff, child.allow_parallel) == (2.5, True)
+        assert (child.timeout_seconds, child.tags) == (30, ["gpu"])
+
+    def test_then_chains(self):
+        first = _create_job()
+        third = first.then("tests.tasks.dummy_task").then("tests.tasks.dummy_task")
+        second = QueuedJob.objects.get(id=third.dependencies[0])
+        assert second.dependencies == [first.id]
 
     def test_manual_dependency_wiring(self):
         """Verify dependency field works when set directly (bypassing .then)."""
