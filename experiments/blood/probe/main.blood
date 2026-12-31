@@ -158,7 +158,8 @@ priv fn wait(mut c: db.Conn, ms: i64) -> db.Json needs { db.Native, std.sys.Poll
     .Object([entry("woke", .Text("timeout"))])
 }
 
-/// Adds 1 to a counter `times` times, each in a transaction of its own, reading it back in between.
+/// Adds 1 to a counter `times` times, each in a transaction of its own that reads it first, with a
+/// short sleep in between so that the other processes get their turn.
 priv fn count(mut c: db.Conn, request: db.Json) -> db.Json needs { db.Native, std.sys.Clock } fails { db.Error } {
     let busy: i64 = 0
     let left = number(request, "times", 1)
@@ -171,6 +172,7 @@ priv fn count(mut c: db.Conn, request: db.Json) -> db.Json needs { db.Native, st
             let _ = c.run("INSERT INTO log (who, n, at) VALUES (?, ?, ?)", [.Text(who.clone()), .Int(n + 1), .Time(db.Timestamp.now())])?
             c.commit()?
             left -= 1
+            std.sys.Clock.sleep(std.time.nanos(200_000))
         } catch {
             db.Error { kind, .. } if kind is .Busy => {
                 busy += 1

@@ -121,7 +121,7 @@ priv fn sqlite_kind(engine: Engine, code: i32) -> Kind {
 
 /// Text in double quotes that libpq may repeat while it connects. Only a name after one of these
 /// words is kept: a badly escaped password can end up in any other quoted part, or in a host name.
-priv const NAMED: [str; 7] = ["server at ", "user ", "database ", "role ", "host name ", "for host ", "option "]
+priv const NAMED: [str; 8] = ["server at ", "on socket ", "user ", "database ", "role ", "host name ", "for host ", "option "]
 
 priv fn plain_name(name: [u8]) -> bool {
     for c in name {

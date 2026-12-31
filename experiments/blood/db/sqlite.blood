@@ -105,18 +105,19 @@ priv fn drain(e: Engine, db: u64, s: u64, params: [Value], writer: Writer) -> Ro
     for i in 0..params.len() {
         if bind(e, s, i.to_i32() + 1, params[i], writer) != 0 { fail sqlite_error(e, db) }
     }
+    let before = sq_total(e, db)
+    let code = sq_step(e, s)
+    // Only now: the first step compiles a kept statement again when the schema has changed.
     let width = sq_columns(e, s)
     let columns: Vec<str> = []
     for i in 0..width { columns.push(text_at(sq_name(e, s, i))) }
     let cells: Vec<Value> = []
     let count: u64 = 0
-    let before = sq_total(e, db)
-    while true {
-        let code = sq_step(e, s)
-        if code == DONE { break }
+    while code != DONE {
         if code != ROW { fail sqlite_error(e, db) }
         for i in 0..width { cells.push(cell(e, s, i, columns)?) }
         count += 1
+        code = sq_step(e, s)
     }
     // sqlite3_changes keeps the number of the last INSERT, UPDATE or DELETE: only one of these moves the total.
     let affected = if sq_total(e, db) == before { 0 } else { sq_changes(e, db).to_u64() }
