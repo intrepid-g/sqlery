@@ -19,8 +19,6 @@ pub struct Config {
     pub alive_timeout: f64 = 30.0
     /// Whether [WORKER_ALIVE_TIMEOUT] was an integer: the text of a sweep's verdict shows it.
     pub alive_timeout_is_int: bool = true
-    /// [WORKER_QUEUES], for the rows Django registers.
-    pub worker_queues: Vec<str> = ["default"]
     /// [TAG_CONCURRENCY_LIMITS], in the order of the dict.
     pub tag_concurrency: Vec<TagLimit> = []
     /// [TAG_RATE_LIMITS]
@@ -29,8 +27,9 @@ pub struct Config {
     pub registries: bool = true
     /// [SQLERY_PG_NOTIFY]
     pub pg_notify: bool = false
-    /// [DEFAULT_TIMEOUT_SECONDS], for a scheduled task that names none.
-    pub default_timeout: i64 = 600
+    /// [DEFAULT_TIMEOUT_SECONDS] as the queue-lock check reads it (`DEFAULT_TIMEOUT_SECONDS_LOCK` of
+    /// the host): how long a holder without a timeout counts. Never written to a job row.
+    pub default_timeout: f64 = 600.0
     /// [RETRY_BACKOFF_MAX]; `.None` or 0 is no cap.
     pub retry_backoff_max: Option<f64> = .None
     /// [RETRY_JITTER]
