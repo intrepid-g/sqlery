@@ -49,7 +49,7 @@ folder = tempfile.mkdtemp()
 code = {setup!r}.replace("django.setup()", "").replace("import django\\n", "")
 code = code.replace("from django.conf import settings", "configure = globals().update")
 with open(os.path.join(folder, "promise_settings.py"), "w") as f:
-    f.write(code.replace("settings.configure(", "configure("))
+    f.write(code.replace("settings.configure(", "configure(") + f"BASE_DIR = {{folder!r}}\\n")
 sys.path.insert(0, folder)
 os.environ["PYTHONPATH"] = folder + os.pathsep + os.environ["PYTHONPATH"]
 os.environ["DJANGO_SETTINGS_MODULE"] = "promise_settings"
