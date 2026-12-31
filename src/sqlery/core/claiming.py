@@ -492,10 +492,11 @@ def _release_job(worker, job, status, **kwargs):
 
     # Lazy import to keep core import-clean when Django is absent.
     from sqlery.core.attempts import OUTCOME_ABANDONED, OUTCOME_SUCCESS
+    from sqlery.django_sqlery.db_compat import write_atomic
     from sqlery.django_sqlery.models import JobAttempt, QueuedJob
     from sqlery.django_sqlery.settings import get_setting
 
-    with _django_transaction.atomic():
+    with write_atomic():
         # When it started is on its attempt (the claim writes nothing to the job row).
         open_attempt = JobAttempt.open_for(job.id)
         started_at = open_attempt.claimed_at if open_attempt is not None else job.started_at

@@ -22,6 +22,7 @@ from sqlery.core import rotation
 from sqlery.core.ready import SLOT_CURRENT, SLOTS
 
 from . import lean
+from .db_compat import write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def _fenced_write():
     """Yield the slot for ready-entry inserts; with rotation on, inside one transaction so
     the shared lock lives until the insert has committed (or the outer transaction ends)."""
     if _rotating():
-        with transaction.atomic():
+        with write_atomic():
             yield _write_slot()
     else:
         yield SLOT_CURRENT
@@ -261,7 +262,7 @@ def block(job) -> bool:
     ]
     if not rows:
         return False  # no usable dependency id to wait on: the job stays ready
-    with transaction.atomic():
+    with write_atomic():
         if not delete_entry(job.id):
             return False
         if len(rows) == 1:
@@ -279,7 +280,7 @@ def block(job) -> bool:
 def recheck_blocked(job_id: int, created_at) -> str:
     """Re-judge one blocked job: ``ready``, ``failed``, ``blocked`` or ``gone``."""
     m = _models()
-    with transaction.atomic():
+    with write_atomic():
         job = lean.first("job.by_key.first", m.QueuedJob, job_id=job_id, created_at=created_at)
         if job is None or job.status != "queued" or job.id in running_ids([job.id]):
             _unblock(job_id)
@@ -403,7 +404,7 @@ def maintain(queue_names=None, limit: int = 200, after_job_id: int = 0) -> dict:
         ~Exists(m.JobReady.objects.filter(slot__in=SLOTS, job_id=OuterRef("id")))
     ).filter(~Exists(m.JobBlocked.objects.filter(job_id=OuterRef("id"))))
     with _bounded_statements(_sweep_timeout()):
-        with transaction.atomic():
+        with write_atomic():
             # 1. queued jobs with no entry get one back
             lost = list(jobs[:limit])
             add(lost)

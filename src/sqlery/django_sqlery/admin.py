@@ -636,11 +636,10 @@ class QueuedJobAdmin(admin.ModelAdmin):
 
     def cancel_queued(self, request, queryset):
         """Cancel queued jobs by marking as failed."""
-        from django.db import transaction
-
         from . import ready
+        from .db_compat import write_atomic
 
-        with transaction.atomic():
+        with write_atomic():
             queued = queryset.waiting()  # a running job is not cancelled here
             ids = list(queued.values_list("id", flat=True))
             ready.remove(ids)  # cancelled jobs are no longer claimable (entries before rows)

@@ -34,6 +34,7 @@ from .db_compat import (
     is_sqlite,
     judge_claim,
     lock_unclaimed,
+    write_atomic,
 )
 # Old: from .models import DaemonLease, QueuedJob, ScheduledTask, JobRegistry, TagLock, Worker
 from . import history, lean, ready
@@ -241,7 +242,7 @@ class DjangoBackend(DatabaseBackend):
                 # a running job is a queued row with an open attempt
                 if conflicting.show_running(conflicting.open_attempt()).status == "running":
                     conflicting.force_stop()
-            with transaction.atomic():
+            with write_atomic():
                 self.QueuedJob.objects.filter(job_name=job_name).delete()
                 ready.remove([job_id for job_id, _ in replaced])
             # Jobs that waited on a replaced job learn that it is gone (they fail, as before).
@@ -370,7 +371,7 @@ class DjangoBackend(DatabaseBackend):
     def idle_transaction(self):
         self._idle.depth = getattr(self._idle, "depth", 0) + 1
         try:
-            with transaction.atomic():
+            with write_atomic():
                 yield
         finally:
             self._idle.depth -= 1
@@ -437,7 +438,7 @@ class DjangoBackend(DatabaseBackend):
         # #172: inside the worker's idle_transaction() the claim already runs in its own
         # savepoint, so it opens none; called from anywhere else it keeps its own, so a caller's
         # enclosing atomic block that catches the claim's error is not marked for rollback.
-        with transaction.atomic(savepoint=not getattr(self._idle, "depth", 0)):
+        with write_atomic(savepoint=not getattr(self._idle, "depth", 0)):
             worker_row = self._resolve_worker(worker_id)
             if not worker_row:
                 # I wish I had the time to: add a retry loop with exponential backoff
@@ -479,7 +480,7 @@ class DjangoBackend(DatabaseBackend):
         ``failed`` with the marker cleared). A job already in history is left alone."""
         row = self._failed_job(job_id)
         if row is not None:
-            with transaction.atomic():
+            with write_atomic():
                 history.move(
                     job_id,
                     row["created_at"],
@@ -510,7 +511,7 @@ class DjangoBackend(DatabaseBackend):
         Locks go ready entry first, then job row (the order every claim uses). An entry that
         another claimer holds means the job is being claimed: return None instead of waiting.
         """
-        with transaction.atomic():
+        with write_atomic():
             if not is_sqlite():
                 held = lean.rows("ready.lock_job", JobReady, locked=True, job_id=job_id)
                 if not held and lean.rows("ready.has_job", JobReady, job_id=job_id):
@@ -547,7 +548,7 @@ class DjangoBackend(DatabaseBackend):
         A terminal ``status`` moves the job to history; ``queued`` puts it back in the queue
         (the attempt is abandoned and the ready entry returns; the row is not written).
         """
-        with transaction.atomic():
+        with write_atomic():
             # When it started is on its attempt (the claim writes nothing to the job row).
             attempt = JobAttempt.open_for(job.id)
             started_at = attempt.claimed_at if attempt is not None else job.started_at
@@ -702,7 +703,7 @@ class DjangoBackend(DatabaseBackend):
         # instead, see ``request_job_revoke``).
         row = self.QueuedJob.objects.waiting().filter(id=job_id).values("created_at").first()
         if row:
-            with transaction.atomic():
+            with write_atomic():
                 # Entries first, then the job row: the lock order of a claim. A claimer that
                 # holds the entry finishes first; the cancel then finds the job running.
                 ready.remove([job_id])
@@ -744,7 +745,7 @@ class DjangoBackend(DatabaseBackend):
         if max_jobs:
             query = query[:max_jobs]
         failed = list(query)
-        with transaction.atomic():
+        with write_atomic():
             for old in failed:
                 task_id = old.scheduled_task_id
                 if task_id is not None and not self.ScheduledTask.objects.filter(pk=task_id).exists():
@@ -895,7 +896,8 @@ class DjangoBackend(DatabaseBackend):
         else:
             rows = self.Worker.objects.filter(node_id=node_id, pid=pid).update(**defaults)
         if rows == 0:
-            self.Worker.objects.update_or_create(node_id=node_id, pid=pid, defaults=defaults)
+            with write_atomic():
+                self.Worker.objects.update_or_create(node_id=node_id, pid=pid, defaults=defaults)
 
     def delete_worker_registration(self, worker_id: str) -> int:
         """Delete any Worker row for this worker_id (stale record from a crashed run).
@@ -1026,7 +1028,7 @@ class DjangoBackend(DatabaseBackend):
         """Delete the history rows of ``queryset`` (``ids``) and their finished attempts;
         returns the rows deleted. Retention is the only thing that removes history, and an
         attempt outlives neither its job nor the history row of it."""
-        with transaction.atomic():
+        with write_atomic():
             # _raw_delete: history rows have no relations to cascade over.
             deleted = queryset._raw_delete(using=queryset.db)
             JobAttempt.objects.filter(job_id__in=ids, finished_at__isnull=False)._raw_delete(
@@ -1328,7 +1330,7 @@ class DjangoBackend(DatabaseBackend):
         # Item 8: created_at in the filter lets PG prune to one partition (write-path pruning).
         row = self._failed_job(job_id)
         if row:
-            with transaction.atomic():
+            with write_atomic():
                 history.move(
                     job_id,
                     row["created_at"],
@@ -1363,7 +1365,7 @@ class DjangoBackend(DatabaseBackend):
                 id=current_id, created_at=job_row["created_at"]
             ).exclude(status__in=("success", "archived"))
             if history_core.is_terminal(status):
-                with transaction.atomic():
+                with write_atomic():
                     history.move(
                         current_id,
                         job_row["created_at"],
@@ -1418,7 +1420,7 @@ class DjangoBackend(DatabaseBackend):
         Returns:
             The created QueuedJob when this caller won the CAS, otherwise ``None``.
         """
-        with transaction.atomic():
+        with write_atomic():
             # # Old (WR-05): filtered only on id + next_run_at, so a task disabled
             # # mid-cycle could still win the CAS and fire. Re-check enabled=True.
             # advanced = self.ScheduledTask.objects.filter(
@@ -1542,7 +1544,7 @@ class DjangoBackend(DatabaseBackend):
         if attempt is None:
             return False  # not running
         job.show_running(attempt)
-        with transaction.atomic():
+        with write_atomic():
             # Closing the open attempt is the arbiter between recovery, a completion and a
             # requeue (each closes it exactly once): lose that race and there is nothing to do.
             # Old: close_open(...) < 1  (clause DB-3)
@@ -1818,7 +1820,7 @@ class DjangoBackend(DatabaseBackend):
         not written. All of it is one unit inside the caller's transaction: if the attempt
         cannot be recorded the claim is rolled back (savepoint) and the job stays ready.
         """
-        with transaction.atomic():
+        with write_atomic():
             if ready.delete_entry(job.id, getattr(job, "_ready_slot", None)) < 1:
                 return False  # claimed by someone else, or no longer ready
             verdict = judge_claim(job)
@@ -1881,7 +1883,7 @@ class DjangoBackend(DatabaseBackend):
         A job that is not running is left alone (nothing to release), so a repeated release
         queues the job once. Returns True iff an open attempt was released.
         """
-        with transaction.atomic():
+        with write_atomic():
             job = lean.first("job.queued_by_id", self.QueuedJob, job_id=job_id)
             if job is None:
                 return False
@@ -1982,7 +1984,8 @@ class DjangoBackend(DatabaseBackend):
                 claimed.append(queue_name)
         return claimed
 
-    @transaction.atomic
+    # Old: @transaction.atomic  (kept a plain BEGIN on SQLite, #89)
+    @write_atomic()
     def _claim_one_lease(
         self,
         queue_name: str,
@@ -2085,14 +2088,15 @@ class DjangoBackend(DatabaseBackend):
         """Upsert a ResultCache row."""
         from .models import ResultCache
 
-        entry, _ = ResultCache.objects.update_or_create(
-            cache_key=cache_key,
-            defaults={
-                "task_path": task_path,
-                "output": output,
-                "expires_at": expires_at,
-            },
-        )
+        with write_atomic():
+            entry, _ = ResultCache.objects.update_or_create(
+                cache_key=cache_key,
+                defaults={
+                    "task_path": task_path,
+                    "output": output,
+                    "expires_at": expires_at,
+                },
+            )
         return entry
 
     def delete_result_cache(self, cache_key: str) -> bool:
@@ -2106,10 +2110,11 @@ class DjangoBackend(DatabaseBackend):
         """Upsert a dynamic concurrency limit for ``tag`` in ``sqlery_tag_lock``."""
         from .models import TagLock
 
-        TagLock.objects.update_or_create(
-            tag=tag,
-            defaults={"concurrency_limit": limit},
-        )
+        with write_atomic():
+            TagLock.objects.update_or_create(
+                tag=tag,
+                defaults={"concurrency_limit": limit},
+            )
 
     def delete_tag_concurrency_limit(self, tag: str) -> bool:
         """Clear the dynamic concurrency limit override for ``tag``."""

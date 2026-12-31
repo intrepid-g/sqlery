@@ -17,12 +17,12 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from django.db import transaction
 from django.db.models import F
 from django.utils import timezone as django_tz
 
 from sqlery.core.attempts import OUTCOME_ABANDONED
 
+from .db_compat import write_atomic
 from .models import JobAttempt, QueuedJob, Worker
 
 logger = logging.getLogger(__name__)
@@ -261,7 +261,7 @@ def _reconcile_overdue_job(QueuedJob, Worker, job_id, pid, timeout, process_aliv
 
     # The attempt is abandoned in the same transaction as the failure, so a late completion
     # from the killed job's attempt is rejected (JobFencingError).
-    with transaction.atomic():
+    with write_atomic():
         # Closing the open attempt is the arbiter (a completion or a requeue closes it once):
         # a job that is not running any more is left alone.
         updated = 0

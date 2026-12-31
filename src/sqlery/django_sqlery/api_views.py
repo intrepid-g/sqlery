@@ -936,11 +936,10 @@ def api_archive_scheduled_jobs(request):
         if not job_ids:
             return JsonResponse({'error': 'job_ids is required and must be non-empty'}, status=400)
 
-        from django.db import transaction
-
         from . import ready
+        from .db_compat import write_atomic
 
-        with transaction.atomic():
+        with write_atomic():
             queued = QueuedJob.objects.waiting().filter(id__in=job_ids)
             archived_ids = list(queued.values_list('id', flat=True))
             ready.remove(archived_ids)  # archived jobs are no longer claimable (entries first)

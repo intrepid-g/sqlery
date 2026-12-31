@@ -16,7 +16,6 @@ import time
 import traceback as tb
 from datetime import timedelta
 
-from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -44,7 +43,7 @@ from sqlery.core.utils import describe_task_args
 # across the standalone + Django code paths uses ONE instance.
 from sqlery.core.worker import _current_job_var  # noqa: F401
 
-from .db_compat import atomic_claim_job_queryset
+from .db_compat import atomic_claim_job_queryset, write_atomic
 from .models import JobAll, JobAttempt, JobReady, QueuedJob, ScheduledTask, Worker
 from .settings import get_setting
 from .subprocess_executor import get_manage_py_path, run_jobs_extra_args
@@ -119,7 +118,7 @@ class TaskExecutor:
 
         # Process each task atomically to prevent duplicate enqueueing
         for task_id in due_task_ids:
-            with transaction.atomic():
+            with write_atomic():
                 # Atomically claim the task using SELECT FOR UPDATE SKIP LOCKED
                 try:
                     task = atomic_claim_job_queryset(
@@ -188,7 +187,7 @@ class TaskExecutor:
         )
 
         # Update next run time based on schedule type
-        with transaction.atomic():
+        with write_atomic():
             task.refresh_from_db()
             update_fields = ["next_run_at"]
 
@@ -588,7 +587,7 @@ class TaskExecutor:
                 logger.warning(f"TTL expiry failed, continuing to claim: {e}")
 
             # Atomically claim one job
-            with transaction.atomic():
+            with write_atomic():
                 # Get next job (atomically locked via select_for_update)
                 queued_jobs = self.get_queued_jobs(queue_name=queue_name, limit=1)
 
@@ -921,7 +920,7 @@ class TaskExecutor:
         self._cleanup_stale_jobs(queue_name)
 
         # Atomically claim one job
-        with transaction.atomic():
+        with write_atomic():
             # Get next job (atomically locked via select_for_update)
             queued_jobs = self.get_queued_jobs(queue_name=queue_name, limit=1)
 
