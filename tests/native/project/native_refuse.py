@@ -245,3 +245,13 @@ def engine_listener():
     from sqlalchemy.engine import Engine
 
     event.listen(Engine, "before_cursor_execute", _noop)
+
+
+def local_webhooks():
+    """Lets webhooks reach a server on this machine. The host and its children run this module's
+    code, so the patch counts there."""
+    import functools
+
+    from sqlery.security import ssrf
+
+    ssrf.resolve_webhook_url = functools.partial(ssrf.resolve_webhook_url, allow_loopback=True)

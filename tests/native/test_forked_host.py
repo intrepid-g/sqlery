@@ -1,11 +1,16 @@
 """The host as a fork of the launcher: what each process keeps, and an engine that never starts."""
 
+import hmac
+import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from ast import literal_eval
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -175,3 +180,67 @@ def test_a_fresh_host_imports_the_project_again(project):
     assert second["host"] not in (first["host"], worker.pid)
     assert f"imported {second['host']}" in project.events()
     assert second["host_group"] == worker.pid
+
+
+def test_the_log_file_is_the_workers(project):
+    """START-8: one file, named after the worker, with what every process of it logs."""
+    worker = project.start("--strict", env={"SQLERY_DEBUG": ""})
+    folder = project.folder / "tmp" if project.mode == "django" else Path("/tmp/sqlery")
+    path = folder / f"sqlery_worker_{worker.pid}.log"
+    try:
+        project.result("add", a=1, b=1)
+        text = path.read_text()
+        assert "sqlery.native: Worker engine: native" in text  # the launcher
+        assert "Claimed job" in text  # the parent
+        assert "executing with" in text  # the child
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("project", ["django"], indirect=True)
+def test_a_session_of_a_child_is_set_up_as_today(project):
+    """CONF-5, and the same under the Python worker."""
+    project.start("--strict")
+    native = literal_eval(project.result("pragmas"))
+    assert native == {"journal_mode": "wal", "busy_timeout": 5000, "foreign_keys": 1}
+
+
+@pytest.mark.parametrize("project", ["django"], indirect=True)
+@pytest.mark.parametrize("task", ["add", "boom"])
+def test_a_webhook_is_delivered(project, task):
+    """HOOK-5: the harness knows only refused addresses. Signed, once, before the job moves."""
+    received = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.headers["X-Sqlery-Signature"], body))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            """Silence."""
+
+    server = HTTPServer(("127.0.0.1", 0), Receiver)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        secret = {"NATIVE_SETTINGS": json.dumps({"WEBHOOK_SECRET": "s3cret"})}
+        project.start("--strict", hook="local_webhooks", env=secret)
+        fields = {
+            "task_path": f"native_tasks.{task}",
+            "kwargs": {"a": 1, "b": 1} if task == "add" else {},
+            "webhook_url": f"http://127.0.0.1:{server.server_port}/hook",
+            "webhook_events": ["success", "failure"],
+        }
+        ctl(project.env, "enqueue", job=fields)
+        with sqlite3.connect(project.env["NATIVE_DB"], timeout=10) as db:
+            query = "SELECT status, webhook_status, webhook_retries FROM sqlery_job_history"
+            row = eventually(lambda: db.execute(query).fetchone())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert row == ("success" if task == "add" else "failed", "sent", 0)
+    ((signature, body),) = received
+    signed = json.dumps(json.loads(body), sort_keys=True, separators=(",", ":")).encode()
+    assert signature == "sha256=" + hmac.new(b"s3cret", signed, "sha256").hexdigest()
+    assert json.loads(body)["event"] == ("success" if task == "add" else "failure")

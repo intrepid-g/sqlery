@@ -118,3 +118,15 @@ def noise():
     sys.stdout.flush()
     os.write(1, b"raw stdout\n")
     os.write(2, b"raw stderr\n")
+
+
+def pragmas():
+    """How this child's own session on SQLite is set up (Django)."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        out = {}
+        for name in ("journal_mode", "busy_timeout", "foreign_keys"):
+            cursor.execute(f"PRAGMA {name}")
+            out[name] = cursor.fetchone()[0]
+    return out
