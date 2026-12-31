@@ -1,0 +1,47 @@
+/// The connection, its transactions, the log, and running queries of the catalogue.
+namespace store
+
+/// One database connection with the settings the store needs. Close it with [[Store.close]].
+pub linear struct Store {
+    priv conn: db.Conn
+    pub config: Config
+    priv times: db.Times
+    priv target: Target
+    /// How many transactions and savepoints are open; standalone sessions count as one.
+    priv depth: u64
+    /// A standalone SQLite session begins with its first write, as pysqlite does.
+    priv lazy: bool
+    /// What to do once the outermost transaction has committed.
+    priv hooks: Vec<Hook>
+    priv next_savepoint: u64
+    priv log: Vec<Record>
+    priv partitioned: Option<bool>
+}
+
+/// The four texts the catalogue keeps of a query.
+@derive(Copy, Eq, Show)
+priv enum Target { DjangoPostgres, DjangoSqlite, StandalonePostgres, StandaloneSqlite }
+
+/// `depth` is that of the transaction or savepoint it was asked in: rolling that back forgets it.
+priv struct Hook { priv depth: u64, priv action: Action }
+
+priv enum Action {
+    Recheck { job_id: i64, created_at: db.Timestamp }
+    Notify(str)
+}
+
+pub fn open(move target: db.Target, move options: db.Options, move config: Config) -> Store needs { db.Native } fails { db.Error } {
+    let times = options.times.clone()
+    let conn = db.connect(move target, move options)?
+    let postgres = conn.engine() is .Postgres
+    let kind: Target = match config.integration {
+        .Django => if postgres { .DjangoPostgres } else { .DjangoSqlite }
+        .Standalone => if postgres { .StandalonePostgres } else { .StandaloneSqlite }
+    }
+    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, log: [], partitioned: .None }
+}
+
+pub fn Store.close(move s: Store) needs { db.Native } {
+    let Store { conn, .. } = move s
+    conn.close()
+}
