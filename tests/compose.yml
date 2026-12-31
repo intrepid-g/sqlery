@@ -9,8 +9,10 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: sqlery_test
+      PGDATA: /pgdata/data
     # A throwaway database in memory: nothing to keep, nothing to clean up on the disk.
-    tmpfs: ["/var/lib/postgresql"]
+    # An own path, because the default one differs between PostgreSQL 17 and 18.
+    tmpfs: ["/pgdata"]
     healthcheck:
       # -h: the server that runs during initialisation listens on the socket only.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
