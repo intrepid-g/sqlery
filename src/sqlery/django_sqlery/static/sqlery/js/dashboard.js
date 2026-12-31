@@ -1310,6 +1310,54 @@ function priorityButtons(jobId) {
          + btn('\u23EC', 'move_bottom', 'Move to bottom');
 }
 
+// Queue wait of the last 24 h (#73): the server caches it for a minute, so poll at that rate
+function formatWait(seconds) {
+    if (seconds < 60) return `${seconds.toFixed(1)}s`;
+    const total = Math.round(seconds);
+    return `${Math.floor(total / 60)}m ${total % 60}s`;
+}
+
+function renderQueueHealth(health) {
+    const tbody = document.getElementById("queue-health-tbody");
+    const advice = document.getElementById("queue-health-advice");
+    if (!tbody || !advice) return;
+
+    advice.innerHTML = health.slow_queues.length === 0 ? '' : `
+        <div style="border:2px solid #e67e22;border-radius:4px;background:#fff8f0;color:#8a4b08;padding:0.75rem 1rem;margin-bottom:1rem;">
+            Jobs wait more than ${health.threshold_seconds}s on average. Consider more workers for:
+            <strong>${health.slow_queues.map(escapeHtml).join(', ')}</strong>
+        </div>`;
+
+    if (health.tasks.length === 0) {
+        tbody.innerHTML = `<tr data-empty><td colspan="5" style="text-align: center; padding: 2rem;">No job with priority above 0 finished in the last ${health.window_hours} hours</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = health.tasks.map(t => `
+        <tr>
+            <td><code>${escapeHtml(t.task_path)}</code></td>
+            <td>${escapeHtml(t.queue_name)}</td>
+            <td>${t.jobs}</td>
+            <td>${t.slow ? `<strong style="color:#c0392b;">${formatWait(t.avg_wait_seconds)} (slow)</strong>` : formatWait(t.avg_wait_seconds)}</td>
+            <td>${formatWait(t.max_wait_seconds)}</td>
+        </tr>`).join('');
+}
+
+async function updateQueueHealth() {
+    const url = DASHBOARD_CONFIG.queueHealthUrl;
+    if (!url || !document.getElementById("queue-health-tbody")) return;
+    try {
+        const response = await fetch(url);
+        if (response.ok) renderQueueHealth(await response.json());
+    } catch (e) {
+        console.warn('updateQueueHealth failed:', e);
+    }
+}
+
+updateQueueHealth();
+setInterval(() => {
+    if (!autoRefreshPaused && !document.hidden) updateQueueHealth();
+}, 60000);
+
 // Update queues section
 function updateQueues(data) {
     try {

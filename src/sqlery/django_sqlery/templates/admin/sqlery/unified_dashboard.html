@@ -209,6 +209,30 @@ Task Queue Management{% endblock %} {% block extrahead %}
         </table>
     </div>
 
+    <!-- Queue wait, last 24 h (#73) -->
+    <div class="tasks-section module" id="queue-health-section">
+        <div class="section-header">
+            <h2>⏱️ Queue Wait, Last 24 Hours</h2>
+        </div>
+        <div id="queue-health-advice" role="status"></div>
+        <table class="tasks-table" id="queue-health-table">
+            <thead>
+                <tr>
+                    <th>Task (priority above 0)</th>
+                    <th>Queue</th>
+                    <th>Jobs</th>
+                    <th>Average Wait</th>
+                    <th>Longest Wait</th>
+                </tr>
+            </thead>
+            <tbody id="queue-health-tbody">
+                <tr data-empty>
+                    <td colspan="5" style="text-align: center; padding: 2rem">Loading waits...</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
     <!-- Active Queues -->
     <div class="tasks-section module" id="queues-section">
         <div class="section-header">
@@ -346,6 +370,7 @@ Task Queue Management{% endblock %} {% block extrahead %}
         queueJobsUrl: '{% url "sqlery:api_queue_jobs" queue_name="__QUEUE__" %}',
         vacuumUrl: '{% url "sqlery:api_vacuum" %}',
         activityFeedUrl: '{% url "sqlery:api_activity_feed" %}',
+        queueHealthUrl: '{% url "sqlery:api_queue_health" %}',
         workerDetailUrl: '{% url "sqlery:api_worker_detail" worker_id="__WID__" %}',
         workerActionUrl: '{% url "sqlery:api_worker_action" worker_id="__WID__" %}',
         removeQueuedJobUrl: '{% url "sqlery:api_remove_queued_job" job_id=0 %}',
