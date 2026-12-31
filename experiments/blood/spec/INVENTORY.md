@@ -42,7 +42,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | CLAIM-2 | An entry whose `scheduled_at` is in the future is not claimable. | `core/ready_sql.py:196-231` |
 | CLAIM-3 | The mutex is the ready entry: delete it, lock and judge the job row, insert the attempt, all in one transaction. A crash before the commit leaves the job queued with its entry. | `django_sqlery/backend.py:1783-1809`, `fastapi_sqlery/backend.py:577-657` |
 | CLAIM-4 | The attempt row: fresh uuid4 token, worker id and pid, `node_id`, `claimed_at`; `child_pid` empty until POOL-5. | `django_sqlery/models.py:1965-1988`, `fastapi_sqlery/backend.py:463-505` |
-| CLAIM-5 | PostgreSQL uses `FOR UPDATE SKIP LOCKED`; a locked row is passed over. SQLite and libSQL take the write lock first (`BEGIN IMMEDIATE` in effect) and rely on it. | `django_sqlery/backend.py:1783-1809`, `fastapi_sqlery/backend.py:577-657` |
+| CLAIM-5 | PostgreSQL uses `FOR UPDATE SKIP LOCKED`; a locked row is passed over. On SQLite and libSQL the transaction is an ordinary (deferred) one: it gets the write lock at its first write, and the row count of the entry's DELETE decides the race. | `django_sqlery/backend.py:1783-1809`, `fastapi_sqlery/backend.py:577-657` |
 | CLAIM-6 | An entry without a claimable job (finished, cancelled, running, missing) is deleted and the search goes on. | `core/attempts.py:74-95` |
 | CLAIM-7 | D only, in the claim's transaction: the worker row becomes `busy` with `current_job_id`, and with `ENABLE_REGISTRIES` a `started` registry row `{started_at, worker_id}` is written. S writes no registry row and marks itself busy with a heartbeat just after the claim. | `core/claiming.py:368-454`, `core/registry.py:201-211` |
 | CLAIM-8 | Only the worker's own queues are looked at. | `core/ready_sql.py:196-231` |
@@ -239,7 +239,7 @@ PostgreSQL sequences the engine draws from: job id, attempt id, ready generation
 
 | Topic | Django | Standalone |
 |---|---|---|
-| Claim | pages of 10 candidates, checks in Python, then the atomic claim | one entry at a time, everything in one transaction |
+| Claim | pages of 10 candidates, checks in Python, then the atomic claim | one entry at a time; expiring, failing or blocking a candidate commits by itself, the claim proper is one transaction |
 | Worker row at claim | in the claim's transaction | separate beat |
 | Registry, webhooks, pause, busy seconds, `interval`/`once` tasks | yes | no |
 | `runs` text limit | 2000 | 1000 |

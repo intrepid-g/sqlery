@@ -50,3 +50,31 @@ Scenarios with several workers run three times for a candidate: candidate only, 
 - With several workers, which one ran which job, and how many each, where that is chance.
 - Log files. Their wording is part of the contract ("same log and error meaning") and has to be reviewed by hand.
 - Statements sent to the database, and speed.
+
+## What it does not cover yet
+
+Inventory ids without a scenario:
+
+| Id | Why |
+|---|---|
+| START-8 | log files are not compared |
+| CONF-5 | the pragmas are only felt indirectly, in the SQLite lock scenarios |
+| LOOP-2, LOOP-5 | a failing step in the shared transaction, and an unexpected error in the loop, cannot be provoked one by one from outside; `file_lock_outlasts_busy_timeout` hits the first in passing |
+| LOOP-3 | `max_jobs` has no command-line form |
+| CLAIM-9 | the worker always registers itself first |
+| CLAIM-10 | internal order of the checks; only its results are compared |
+| POOL-6 | a job object that cannot be pickled does not come out of the database |
+| DAEMON-1..5 | another program; needs scenarios of its own once a native daemon is planned |
+
+Covered behavior with a hole in it:
+
+- **Connection options.** The contract asks for every DSN libpq accepts. The harness uses one: host, port and user. Sockets, `service`, `sslmode`, several hosts, IPv6, passwords and PgBouncer are untested.
+- **Standalone on libSQL** does not exist. `crowd` does not run on libSQL, where today's workers die of write conflicts (B16). Elsewhere a run in which *today's* worker panicked that way is repeated up to twice and announced as `RERUN`.
+- **Kill points.** Four stages after the claim (import, body, commit, callback), one inside it, and the gap between "failed" and "retry created". On SQLite and libSQL the kill during the commit is timed, not observed.
+- **Settings.** Those a scenario needs. `KEEP_PG_CONNECTION_ACROSS_FORK`, `WORKER_DB_REUSE_MAX`, `LOG_TASK_ARGUMENTS`, the retry settings of DBCON-5 and the SQLAlchemy pool sizes are never changed from their defaults.
+- **Webhooks**: only refused addresses; a delivered one needs a public address.
+- **Default partition and retention**: creating partitions is covered, dropping them is not.
+
+## Can it fail?
+
+`mutants` runs today's worker with one behavior broken (`project/parity_mutant.py`) and demands that the scenarios named in `mutants.py` notice. A mutant that passes is reported as `ESCAPED`.
