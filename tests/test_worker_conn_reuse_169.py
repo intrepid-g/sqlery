@@ -7,7 +7,8 @@ open about two new database sessions per job (the main loop and the prefork chil
 * A worker (prefork parent and prefork child) that runs N jobs opens O(1) connections, not
   O(N). On PostgreSQL that is ``pg_stat_database.sessions`` and the backend pids the jobs see;
   on SQLite it is the identity of the child's connection (a TEMP table lives exactly as long
-  as the connection that created it).
+  as the connection that created it). On PostgreSQL a TEMP table proves nothing: sqlery drops
+  it after every job (#67).
 * The child never shares the parent's PostgreSQL backend (fork safety).
 * A connection that breaks (here: ``pg_terminate_backend``) is still replaced, the worker
   goes on processing jobs and the worker parent itself reconnects (the #161 behaviour is
@@ -73,13 +74,18 @@ _MIGRATE = (
     + "from django.core.management import call_command\ncall_command('migrate', verbosity=0)\n"
 )
 
-_ENQUEUE = _SETUP + """
+_ENQUEUE = (
+    _SETUP
+    + """
 from sqlery import enqueue
 for _ in range(int(os.environ["C169_COUNT"])):
     enqueue("tests.test_worker_conn_reuse_169.probe", path=os.environ["C169_LOG"])
 """
+)
 
-_WORKER = _SETUP + """
+_WORKER = (
+    _SETUP
+    + """
 import signal
 from sqlery.core.worker import WorkerProcess
 print("ready", flush=True)
@@ -98,6 +104,7 @@ if os.environ.get("C169_START") == "fork":
         raise SystemExit(0)
 WorkerProcess(queues=["default"]).run()
 """
+)
 
 
 def probe(path):
@@ -105,16 +112,17 @@ def probe(path):
     from django.db import connection
 
     with connection.cursor() as cur:
+        # Old: PostgreSQL looked for the TEMP table too, which is gone after every job (#67).
         if connection.vendor == "postgresql":
-            cur.execute("SELECT to_regclass('pg_temp.c169') IS NOT NULL, pg_backend_pid()")
-            exists, backend_pid = cur.fetchone()
+            cur.execute("SELECT pg_backend_pid()")
+            new_conn, backend_pid = None, cur.fetchone()[0]
         else:
             cur.execute("SELECT count(*) FROM sqlite_temp_master WHERE name = 'c169'")
-            exists, backend_pid = cur.fetchone()[0] > 0, None
-        if not exists:
-            cur.execute("CREATE TEMP TABLE c169 (x integer)")
+            new_conn, backend_pid = cur.fetchone()[0] == 0, None
+            if new_conn:
+                cur.execute("CREATE TEMP TABLE c169 (x integer)")
     with open(path, "a") as f:
-        f.write(json.dumps({"pid": os.getpid(), "new_conn": not exists, "backend": backend_pid}))
+        f.write(json.dumps({"pid": os.getpid(), "new_conn": new_conn, "backend": backend_pid}))
         f.write("\n")
 
 
@@ -265,7 +273,9 @@ def test_worker_opens_a_constant_number_of_connections_at_conn_max_age_0(variant
         return
     child_pids = {r["pid"] for r in records}
     assert len(child_pids) == 1, f"jobs ran in {len(child_pids)} children"
-    new_conns = sum(r["new_conn"] for r in records)
+    new_conns = (
+        len({r["backend"] for r in records}) if database else sum(r["new_conn"] for r in records)
+    )
     assert new_conns <= 2, f"the child opened {new_conns} connections for {jobs} jobs"
     if database:
         job_backends = {r["backend"] for r in records}
