@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-31
+
 ### Fixed
 
 - **The standalone `AsyncWorker` honors `allow_parallel=False`, dependencies, tag limits and `ttl` (#72).** Its claim had a loop of its own that ignored all four; it now runs the same claim as the sync worker. **Check this if you use it:** `enqueue()` makes jobs non-parallel by default, so a queue of such jobs now runs one at a time whatever `concurrency` is. Set `DEFAULT_ALLOW_PARALLEL=True` or pass `allow_parallel=True` to keep them concurrent.
