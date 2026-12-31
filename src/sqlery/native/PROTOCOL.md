@@ -12,7 +12,9 @@ Examples that both sides test against are in `tests/native/frames/`: one JSON fi
 |---|---|
 | `SQLERY_WORKER_QUEUES` | JSON list of the queues to serve. The `queues` setting of the `config` frame is the resolved value; use that |
 | `SQLERY_ENGINE_HOST_ARGV` | JSON list: the command that starts the host, for example `["/venv/bin/python", "-m", "sqlery.native.host"]`. Without it: `["python3", "-m", "sqlery.native.host"]` |
-| `SQLERY_ENGINE_SYS_PATH`, `SQLERY_ENGINE_LOGGING` | For the host. Pass them on as they are |
+| `SQLERY_ENGINE_SYS_PATH`, `SQLERY_ENGINE_LOGGING`, `SQLERY_WORKER_BOOTSTRAP` | For the host. Pass them on as they are |
+
+The launcher is a Python process: SIGPIPE arrives **ignored** (Python does that and `exec` keeps it), other dispositions are the default and the signal mask is empty. Ignore SIGPIPE yourself anyway: `EPIPE` is part of this protocol. stderr is the user's; the stderr markers go there.
 
 **The host** is started by the parent with exactly that command, the parent's own environment and working directory, and
 
@@ -133,7 +135,7 @@ A task that cannot be imported gives the global values, as today. Never an error
 
 | `name` | Fields | When |
 |---|---|---|
-| `webhook` | `job_id` (int), `event` (`success` or `failure`) | Django: the parent itself gave a job with a `webhook_url` its final state (timeout, revoke, crash, ttl, a dependent that fails, cancelled). Not for an outcome a living child waits for: the child delivers that one. Send it also when `webhook_events` leaves the event out: the call then sends nothing but moves the job to history |
+| `webhook` | `job_id` (int), `event` (`success` or `failure`) | Django: the parent itself gave a job with a `webhook_url` its final state (timeout, revoke, crash, ttl, a dependent that fails, cancelled). Not for the job whose outcome a living child waits for: the child delivers that one. Dependents that fail with it are the parent's. Send it also when `webhook_events` leaves the event out: the call then sends nothing but moves the job to history |
 | `archive` | `partition` (string) | `SQLERY_PARTITION_ARCHIVE_HOOK` is set and the partition is detached and committed; `DROP` follows whatever the answer is |
 
 `returned`: `id`, `error` (string or null). For `archive` the parent logs the error as today: `archive_hook failed for partition <name>: <error> — proceeding with DROP`. A helper that dies answers `helper process exited with status <code>`.
@@ -206,6 +208,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 - `stored` for an `outcome` is sent after the commit **and** after everything today's `mark_job_success` / `mark_job_failed` does: worker row idle, dependents released or failed, ancestors marked (DONE). Not the webhook.
 - `fenced`: another attempt owns the job. The child runs no callback and goes to `done` (DONE-3, DONE-4).
 - `rejected`: the database refused the *data* and nothing was written. After a success the child sends a second `outcome` with `ok: false`. After a failure it gives up and goes to `done` with exit 1 (B15).
+- After `stored` the child may send another `outcome` with `ok: false`: the hard limit struck during the webhook or a callback, and today's code then tries to record the failure. Store it like any other; the attempt is closed, so the answer is `fenced`.
 - Connection lost: the parent does not answer until it has stored the outcome (DBCON-4), then answers with `callbacks: false`.
 
 `retry`: create the retry now. Sent after `on_failure`, only when `will_retry` and only after `stored`.

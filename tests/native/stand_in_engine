@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Where the native binary goes: starts stand_in.py with the interpreter of the project."""
+import json
+import os
+import sys
+
+python = json.loads(os.environ["SQLERY_ENGINE_HOST_ARGV"])[0]
+script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "stand_in.py")
+os.execv(python, [python, script])

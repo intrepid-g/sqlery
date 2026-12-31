@@ -1,0 +1,336 @@
+"""The Python host of the native engine: ``python -m sqlery.native.host``.
+
+Started by the native parent. It sets the project up once, tells the parent its configuration,
+then forks and reaps job children, answers questions about tasks and passes the parent's log
+records to Python logging. It holds no database connection and claims nothing.
+"""
+
+from __future__ import annotations
+
+import gc
+import importlib
+import json
+import logging
+import os
+import platform
+import select
+import signal
+import sys
+from typing import Callable
+
+from . import launch, wire
+
+logger = logging.getLogger("sqlery.native")
+
+FDS_ENV = "SQLERY_ENGINE_FDS"
+EXIT_REFUSED = 3
+_ERROR_BYTES = 60_000  # fits a pipe, so a helper never waits for the host to read
+
+
+def run_bootstrap() -> None:
+    """Call the project's ``SQLERY_WORKER_BOOTSTRAP`` function, if there is one."""
+    target = os.environ.get(launch.BOOTSTRAP_ENV)
+    if target:
+        if os.getcwd() not in sys.path:
+            sys.path.insert(0, os.getcwd())
+        module, _, function = target.partition(":")
+        getattr(importlib.import_module(module), function)()
+
+
+def _version() -> str:
+    from .. import __version__
+
+    return __version__
+
+
+class Host:
+    """The host's loop: one channel, its children and its helpers."""
+
+    def __init__(self, channel: wire.HostChannel):
+        self._channel = channel
+        self._children: set[int] = set()
+        self._helpers: dict[int, tuple[int, int]] = {}  # pid -> (call id, read end)
+        self._parent_pid = 0
+        self._wakeup_read, self._wakeup_write = -1, -1
+
+    # --- start ---
+
+    def open(self) -> bool:
+        """Exchange versions; False if the parent speaks another protocol."""
+        hello = {
+            "protocol": list(wire.PROTOCOL),
+            "sqlery": _version(),
+            "python": platform.python_version(),
+            "pid": os.getpid(),
+        }
+        self._channel.send(wire.HELLO, hello)
+        kind, welcome = self._channel.receive()
+        if kind != wire.WELCOME:
+            raise wire.ProtocolError(f"{wire.name_of(kind)} before welcome")
+        self._parent_pid = welcome["pid"]
+        return welcome["protocol"][:1] == [wire.PROTOCOL[0]]
+
+    def prepare(self, configure_logging: bool) -> bool:
+        """Set the project up and send ``config``, or ``refuse`` and return False."""
+        from ..core import worker_runner
+        from ..core.db_resilience import discard_connections
+
+        run_bootstrap()
+        worker_runner.setup_project(create_schema=False)
+        if configure_logging:
+            from ..core.log_config import configure_logging as configure
+
+            configure(f"sqlery_worker_{self._parent_pid}.log")
+        from . import child, refusals  # noqa: F401  (child: imported once, before the forks)
+        from .config import build
+
+        queues = worker_runner.resolve_queues()
+        reason = refusals.first(queues)
+        if reason is not None:
+            self._channel.send(wire.REFUSE, {"reason": reason})
+            return False
+        self._channel.send(wire.CONFIG, build(queues))
+        discard_connections()  # a module may have queried at import: share no connection
+        gc.freeze()  # keep the collector from writing to (and unsharing) preloaded objects
+        return True
+
+    # --- loop ---
+
+    def serve(self) -> None:
+        """Answer the parent until it closes the channel."""
+        self._wakeup_read, self._wakeup_write = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        signal.set_wakeup_fd(self._wakeup_write, warn_on_full_buffer=False)
+        signal.signal(signal.SIGCHLD, lambda signum, frame: None)
+        poll = select.poll()
+        poll.register(self._channel.fileno(), select.POLLIN)
+        poll.register(self._wakeup_read, select.POLLIN)
+        try:
+            while True:
+                while self._channel.pending():
+                    self._handle(*self._channel.receive())
+                ready = {fd for fd, _ in poll.poll()}
+                if self._wakeup_read in ready:
+                    self._drain_wakeups()
+                self._reap()
+                if self._channel.fileno() in ready:
+                    self._channel.fill()
+        except wire.ChannelClosed:
+            return
+
+    def _drain_wakeups(self) -> None:
+        try:
+            while os.read(self._wakeup_read, 512):
+                pass
+        except BlockingIOError:
+            pass
+
+    def _handle(self, kind: int, body: dict) -> None:
+        if kind == wire.SPAWN:
+            self._spawn(body["id"], body["kind"])
+        elif kind == wire.KILL:
+            if body["pid"] in self._children:  # not reaped, so the PID is still the child's
+                try:
+                    os.killpg(body["pid"], body["signal"])
+                except (OSError, ValueError, OverflowError):
+                    pass
+        elif kind == wire.POLICY:
+            self._channel.send(wire.POLICY_IS, {"id": body["id"], **policy(body["task_path"])})
+        elif kind == wire.CALL:
+            self._call(body)
+        elif kind == wire.LOG:
+            self._log(body)
+
+    def _reap(self) -> None:
+        for pid in [*self._children, *self._helpers]:
+            try:
+                reaped, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:  # somebody else in this process waited for it
+                reaped, status = pid, 0
+            if not reaped:
+                continue
+            code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+            if pid in self._children:
+                self._children.discard(pid)
+                self._channel.send(wire.EXITED, {"pid": pid, "status": status, "code": code})
+            else:
+                self._finish_call(*self._helpers.pop(pid), code)
+
+    # --- processes ---
+
+    def _fork(self, run: Callable[[], int]) -> int:
+        """Fork a process that runs ``run`` and exits with what it returns."""
+        from ..core.fork_safety import ForkSafeExecutor
+
+        pid = ForkSafeExecutor.auto_configure().fork()
+        if pid:
+            return pid
+        # === CHILD ===
+        code = 1
+        try:
+            signal.set_wakeup_fd(-1)
+            for signum in (signal.SIGCHLD, signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+                signal.signal(signum, signal.SIG_DFL)
+            os.close(self._wakeup_read)
+            os.close(self._wakeup_write)
+            self._channel.close()
+            for _, read_end in self._helpers.values():
+                os.close(read_end)
+            code = run()
+        except BaseException as e:  # a task's SystemExit too: leave, the parent sees a crash
+            logger.debug(f"Process of the worker engine ends: {e!r}", exc_info=True)
+        finally:
+            os._exit(code)
+
+    def _spawn(self, number: int, kind: str) -> None:
+        read_end, write_end = self._channel.take_descriptors()
+
+        def run() -> int:
+            from ..core.pool import load_pool_settings
+            from .child import run_child
+
+            channel = wire.Channel(read_end, write_end, wire.PARENT_TO_CHILD)
+            return run_child(channel, kind, load_pool_settings())
+
+        reply: dict = {"id": number}
+        try:
+            reply["pid"] = self._fork(run)
+        except OSError as e:
+            reply["error"] = str(e)
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+        if "pid" in reply:
+            self._children.add(reply["pid"])
+            try:
+                os.setpgid(reply["pid"], reply["pid"])
+            except OSError:  # it has done so itself, or is gone
+                pass
+        self._channel.send(wire.SPAWNED, reply)
+
+    def _call(self, body: dict) -> None:
+        run = {"webhook": _send_webhook, "archive": _archive}.get(body["name"])
+        if run is None:
+            error = f"unknown call {body['name']!r}"
+            self._channel.send(wire.RETURNED, {"id": body["id"], "error": error})
+            return
+        read_end, write_end = os.pipe()
+
+        def helper() -> int:
+            os.close(read_end)
+            try:
+                run(body)
+            except Exception as e:
+                text = str(e).encode("utf-8", "backslashreplace")[:_ERROR_BYTES]
+                os.write(write_end, b"!" + text)
+            return 0
+
+        try:
+            pid = self._fork(helper)
+        except OSError as e:
+            os.close(read_end)
+            self._channel.send(wire.RETURNED, {"id": body["id"], "error": str(e)})
+            return
+        finally:
+            os.close(write_end)
+        self._helpers[pid] = (body["id"], read_end)
+
+    def _finish_call(self, number: int, read_end: int, code: int) -> None:
+        os.set_blocking(read_end, False)  # a process the call left behind may hold the other end
+        try:
+            data = os.read(read_end, _ERROR_BYTES + 1)
+        except BlockingIOError:
+            data = b""
+        os.close(read_end)
+        error = data[1:].decode("utf-8", "replace") if data else None
+        if error is None and code:
+            error = f"helper process exited with status {code}"
+        self._channel.send(wire.RETURNED, {"id": number, "error": error})
+
+    # --- logs ---
+
+    def _log(self, body: dict) -> None:
+        target = logging.getLogger(body["logger"])
+        if not target.isEnabledFor(body["level"]):
+            return
+        record = target.makeRecord(
+            target.name, body["level"], "(sqlery engine)", 0, body["message"], (), None
+        )
+        record.created = body["time"]
+        record.msecs = int((body["time"] - int(body["time"])) * 1000) + 0.0
+        record.process = self._parent_pid
+        record.exc_text = body.get("exc")
+        try:
+            target.handle(record)
+        except Exception:  # a filter or a handler of the project
+            logging.lastResort.handle(record)
+
+
+def policy(task_path: str) -> dict:
+    """What the parent must know about a task that it cannot import itself."""
+    from ..core.liveness import resolve_crash_policy
+    from ..core.retry import _global_jitter, get_retry_policy
+    from ..core.utils import import_task
+
+    try:
+        acks_late, reject, cap = resolve_crash_policy(task_path)
+    except Exception:  # the task's own declaration is unusable
+        acks_late, reject, cap = resolve_crash_policy()
+    try:
+        declared = get_retry_policy(import_task(task_path))
+    except Exception:
+        declared = get_retry_policy(None)
+    return {
+        "acks_late": acks_late,
+        "reject_on_worker_lost": reject,
+        "max_crash_requeues": cap,
+        "may_retry": declared.autoretry_for is None,
+        "backoff_max": declared.backoff_max or None,
+        "jitter": bool(declared.jitter) and not _global_jitter(),
+    }
+
+
+def _send_webhook(body: dict) -> None:
+    from ..core.db_resilience import configure_connection_resilience
+    from ..django_sqlery.models import QueuedJob
+    from ..django_sqlery.webhooks import send_webhook_with_retry
+
+    configure_connection_resilience()
+    job = QueuedJob.objects.filter(id=body["job_id"]).first()
+    if job is not None:
+        send_webhook_with_retry(job, event=body["event"])
+
+
+def _archive(body: dict) -> None:
+    from ..compat import get_backend, get_config
+    from ..core.maintenance import _raw_cursor
+
+    hook = get_config("SQLERY_PARTITION_ARCHIVE_HOOK", None)
+    with _raw_cursor(get_backend()) as cursor:
+        hook(cursor, body["partition"])
+
+
+def main() -> int:
+    """Run the host; the exit code."""
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGUSR1):
+        signal.signal(signum, signal.SIG_IGN)  # only the parent decides what they mean
+    fd = int(os.environ.pop(FDS_ENV).split(",")[0])
+    path = os.environ.pop(launch.SYS_PATH_ENV, None)
+    configure_logging = os.environ.pop(launch.LOGGING_ENV, "0") == "1"
+    os.environ.pop(launch.HOST_ARGV_ENV, None)
+    if path:
+        sys.path[:] = json.loads(path)
+    host = Host(wire.HostChannel(fd))
+    try:
+        if not host.open() or not host.prepare(configure_logging):
+            return EXIT_REFUSED
+        host.serve()
+    except wire.ChannelClosed:
+        pass
+    except wire.ProtocolError as e:
+        logger.error(f"The worker engine broke the protocol: {e}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

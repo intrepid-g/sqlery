@@ -1324,6 +1324,7 @@ def initialize(
     max_overflow: int = 10,
     pool_timeout: int = 30,
     pool_recycle: int = 1800,
+    create_schema: bool = True,
     **kwargs,
 ):
     """Initialize sqlery in standalone mode.
@@ -1340,6 +1341,7 @@ def initialize(
         max_overflow: Max overflow connections beyond pool_size
         pool_timeout: Seconds to wait for a connection from the pool
         pool_recycle: Seconds before recycling connections (prevents stale connections)
+        create_schema: False configures only and opens no connection; the tables must exist
         **kwargs: Additional configuration options
 
     Example:
@@ -1391,6 +1393,7 @@ def initialize(
         max_overflow=max_overflow,
         pool_timeout=pool_timeout,
         pool_recycle=pool_recycle,
+        create_schema=create_schema,
     )
 
 

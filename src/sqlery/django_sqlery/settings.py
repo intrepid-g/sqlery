@@ -86,6 +86,9 @@ DEFAULTS = {
     # Force-close DB connections every N jobs; None = WORKER_MAX_TASKS_PER_CHILD (the
     # recycle rate). Neither set: close only unusable ones (CONN_MAX_AGE is ignored by workers).
     "WORKER_DB_REUSE_MAX": None,
+    # "python", or "native" for the engine in sqlery.native (falls back to python, with a log
+    # line, for what it cannot run). SQLERY_WORKER_ENGINE overrides it.
+    "WORKER_ENGINE": "python",
     # #163: "fork" (Celery) forks daemon workers from a launcher that preloaded the task
     # modules, so they share that memory; "spawn" starts each as a fresh interpreter.
     "WORKER_START_METHOD": "fork",
