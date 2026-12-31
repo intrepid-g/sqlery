@@ -459,6 +459,14 @@ def test_a_crashed_native_worker_is_not_shown_as_python(watched):
     assert (shown["pid"], shown["engine"], shown["version"]) == (11, "native", "v1")
 
 
+def test_a_crashed_native_worker_is_still_native_once_it_is_marked_dead(watched):
+    """The standalone sweep that marks a worker dead also moves its last_heartbeat."""
+    run = watched.worker(11)
+    watched.store.update_run(run, ended_at=watched.start - timedelta(seconds=17), ended="crashed")
+    watched.mode.backend.update_worker_heartbeat(f"worker_{NODE}_11", "dead")
+    assert [w["engine"] for w in ew.build_report()["ended_workers"]] == ["native"]
+
+
 # --- dashboards ---
 
 HOSTILE = "<img src=x onerror=alert(1)>"

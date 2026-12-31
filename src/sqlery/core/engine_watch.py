@@ -999,8 +999,8 @@ def build_report() -> dict:
         row = rows.get(address)
         if row is None or address in seen:
             continue
-        if run.ended_at and row.last_heartbeat and row.last_heartbeat > run.ended_at:
-            continue  # another process has the PID now
+        if run.ended_at and row.status != "dead" and row.last_heartbeat > run.ended_at:
+            continue  # it beats: another process has the PID now
         seen.add(address)
         # A crashed worker's row stays in the worker lists: they must not call it Python.
         out["ended_workers" if run.ended_at else "workers"].append(
