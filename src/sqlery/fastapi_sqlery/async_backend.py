@@ -377,11 +377,15 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
                     attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                    max_retries=job.max_retries or 0,
+                    retry_count=job.retry_count or 0,
                 )
             )
         return records
 
-    async def afail_zombie_job(self, job_id, reason: str, attempt=None) -> bool:
+    async def afail_zombie_job(
+        self, job_id, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Async twin of ``SQLAlchemyBackend.fail_zombie_job`` (still-running jobs only)."""
         factory = get_async_session_factory()
         async with factory() as session:
@@ -410,6 +414,11 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             # write is the move into history.
             session.expunge(job)
             attempt_sql.overlay_running(job, attempts[job_id])
+            if will_retry:
+                job.mark_failed(error=reason, termination_reason=pending_reason("zombie_job"))
+                await session.execute(attempt_sql.fail_in_place_stmt(job, attempts[job_id]))
+                await session.commit()
+                return True
             job.mark_failed(error=reason, termination_reason="zombie_job")
             parent = job.parent_job_id
             moved = await self._afinish_in(

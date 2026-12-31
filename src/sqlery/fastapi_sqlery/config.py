@@ -41,6 +41,9 @@ class StandaloneConfig(Config):
             'TASK_ACKS_LATE': False,
             'TASK_REJECT_ON_WORKER_LOST': False,
             'MAX_CRASH_REQUEUES': 3,
+            # Does max_retries also cover a job whose process died? Off: such a job fails,
+            # because nobody knows how far it got (#98).
+            'RETRY_ON_CRASH': False,
             # Reconnect backoff after a lost DB connection (seconds; exponential, full jitter).
             # Loaded from SQLERY_DB_RECONNECT_BACKOFF_BASE / SQLERY_DB_RECONNECT_BACKOFF_MAX.
             'DB_RECONNECT_BACKOFF_BASE': 0.5,
@@ -259,6 +262,7 @@ class StandaloneConfig(Config):
         for bool_env, cfg_key in (
             ("SQLERY_TASK_ACKS_LATE", "TASK_ACKS_LATE"),
             ("SQLERY_TASK_REJECT_ON_WORKER_LOST", "TASK_REJECT_ON_WORKER_LOST"),
+            ("SQLERY_RETRY_ON_CRASH", "RETRY_ON_CRASH"),
         ):
             raw_bool = os.getenv(bool_env)
             if raw_bool is not None:

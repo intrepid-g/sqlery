@@ -1233,6 +1233,12 @@ class QueuedJob(models.Model):
             **columns,
         }
         in_place = _is_retry_marker(termination_reason) or self._awaits_webhook("failure")
+        # Recovery may come after the worker's row was deleted, and the live row references it.
+        worker_id = columns.get("worker_id")
+        own = os.getpid() in (columns.get("worker_pid"), columns.get("child_pid"))
+        if in_place and worker_id and not own:
+            if lean.first("worker.by_id", Worker, worker_id=worker_id) is None:
+                values["worker_id"] = None
 
         with write_atomic():
             if was_queued:

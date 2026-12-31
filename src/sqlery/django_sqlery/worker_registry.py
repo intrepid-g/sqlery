@@ -10,7 +10,9 @@ from sqlery.django_sqlery import timezone
 
 from .models import QueuedJob, Worker
 from .settings import get_setting
+from sqlery.core.attempts import AttemptHandle
 from sqlery.core.claiming import get_node_id
+from sqlery.core.crash import recover_crashed
 
 
 def register_worker(queues=None):
@@ -105,15 +107,8 @@ def cleanup_dead_workers(node_id=None, timeout_seconds=None):
             # (only a job that is running: a queued row with an open attempt)
             job = QueuedJob.objects.running().filter(id=worker.current_job_id).first()
             if job:
-                job.show_running(job.open_attempt())  # started_at is on the attempt
-                job.status = "failed"
-                job.error = "Worker died/timeout - no heartbeat"
-                job.finished_at = timezone.now()
-                if job.started_at:
-                    job.duration_seconds = (
-                        job.finished_at - job.started_at
-                    ).total_seconds()
-                job.save()
+                # Old: status = "failed" and save(), whatever the crash policy said (#98)
+                _recover(job, "Worker died/timeout - no heartbeat")
 
     # Mark workers as dead (or delete them)
     # Old: query.update(status="dead", current_job=None)
@@ -133,18 +128,29 @@ def cleanup_dead_workers(node_id=None, timeout_seconds=None):
         .values_list("current_job_id", flat=True)
     )
     ghost_running = QueuedJob.objects.running().exclude(id__in=active_worker_job_ids)
-    ghost_count = ghost_running.count()
-    if ghost_count:
+    # Old: ghost_running.count(), then one fail_running() for all of them (#98)
+    ghosts = list(ghost_running)
+    if ghosts:
         # import logging as _logging  # moved to top-level
         logging.getLogger(__name__).warning(
-            f"Marking {ghost_count} ghost running job(s) as failed (no active worker)"
+            f"Recovering {len(ghosts)} ghost running job(s) (no active worker)"
         )
-        ghost_running.fail_running(
-            error="Ghost job: was stuck in running state with no active worker",
-            finished_at=timezone.now(),
-        )
+        for job in ghosts:
+            _recover(job, "Ghost job: was stuck in running state with no active worker")
 
     return len(dead_workers)
+
+
+def _recover(job, error):
+    """Requeue, retry or fail a running job whose worker is gone (``core.crash``, #98)."""
+    from .backend import DjangoBackend
+
+    attempt = job.open_attempt()
+    if attempt is None:  # it finished meanwhile
+        return
+    job.show_running(attempt)  # started_at is on the attempt
+    handle = AttemptHandle(attempt.id, attempt.token, job.id)
+    recover_crashed(DjangoBackend(), job, error=error, attempt=handle)
 
 
 def kill_worker(worker_id, force=False):

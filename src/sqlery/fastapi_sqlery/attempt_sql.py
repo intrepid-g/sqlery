@@ -21,7 +21,7 @@ from sqlery.core.attempts import (
     new_token,
 )
 from sqlery.core.claiming import get_node_id
-from sqlery.core.models import JobAttempt, QueuedJob
+from sqlery.core.models import JobAttempt, QueuedJob, Worker
 
 
 def open_attempt_exists(job_id_column=None):
@@ -83,6 +83,28 @@ def row_columns(attempt) -> dict:
         "worker_pid": attempt.worker_pid,
         "child_pid": attempt.child_pid,
     }
+
+
+def fail_in_place_stmt(job, attempt):
+    """Mark ``job`` (failed in memory, retry marker set) failed in the live table, where it
+    stays until its retry exists."""
+    names = ("status", "finished_at", "duration_seconds", "error", "traceback",
+             "termination_reason", "runs")
+    ran = row_columns(attempt)
+    if ran.get("worker_id"):  # NULL if the worker's row was deleted: this row references it
+        ran["worker_id"] = (
+            select(Worker.id).where(Worker.id == ran["worker_id"]).scalar_subquery()
+        )
+    return (
+        update(QueuedJob)
+        .where(QueuedJob.id == job.id)
+        .values(
+            version=QueuedJob.version + 1,
+            **{name: getattr(job, name) for name in names},
+            **ran,
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 def overlay_running(job, attempt):

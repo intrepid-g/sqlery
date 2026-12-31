@@ -404,6 +404,39 @@ def flaky_task():
 
 **Backoff calculation**: `delay = retry_backoff ^ retry_count`
 
+#### Crashes are not retried by default
+
+`max_retries` covers a job that raised an exception or ran into its timeout. It does not cover a
+job whose process died (out of memory, `kill -9`, `os._exit()`, a lost machine): nobody knows how
+far that job got, so running it again could, for example, send a payment twice. The job fails.
+Two settings change that:
+
+| Setting | A crashed job is | Limit |
+| --- | --- | --- |
+| `RETRY_ON_CRASH` (default `False`) | retried like a failed one: a new job after the backoff | `max_retries` |
+| `TASK_ACKS_LATE` (default `False`), or `@job(acks_late=True)` | put back in the queue at once, as the same job. If only the job's child process died, this also needs `TASK_REJECT_ON_WORKER_LOST` / `reject_on_worker_lost=True` | `MAX_CRASH_REQUEUES` (default `3`) |
+
+```python
+DJANGO_SQL_JOBS = {
+    "RETRY_ON_CRASH": True,   # standalone: SQLERY_RETRY_ON_CRASH=true (the variable wins in Django too)
+}
+```
+
+- The rule is the same wherever a crash is noticed: both worker pools, `AsyncWorker`, `run_jobs`,
+  the daemon and the clean-up of stale jobs. A job that Lambda or an HTTP trigger ran has no worker
+  that could notice; one of these finds it later.
+- With both settings on, `acks_late` decides alone about the crashes it covers: the job is requeued
+  up to `MAX_CRASH_REQUEUES` times and then fails for good. `RETRY_ON_CRASH` decides about the
+  others. One crash never costs both a requeue and a retry.
+- `autoretry_for` is about exceptions and does not apply to a crash.
+- If sqlery itself had to kill a job that ran too long and did not react to its timeout,
+  `RETRY_ON_CRASH` applies and `acks_late` does not. A job killed by a revoke is not run again.
+- A worker that dies while it is still claiming a job has not taken it: the job stays queued,
+  whatever these settings say. Once the claim is stored, a crash counts as one even if the job's
+  code had not started, because that cannot be told apart afterwards.
+
+Only make crashes retry for jobs that may run twice.
+
 ### Allow Parallel
 
 Control parallel execution within same queue:

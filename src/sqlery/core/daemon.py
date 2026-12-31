@@ -1,6 +1,7 @@
 """Django-agnostic daemon process management."""
 
 from sqlery.core.pool import worker_concurrency
+import inspect
 import os
 import re
 import subprocess
@@ -16,8 +17,8 @@ from pathlib import Path
 
 from ..compat import get_backend, get_config, is_django_mode
 from . import history as history_core
-from . import liveness
-from .attempts import attempt_kwargs
+from . import crash, liveness
+from .attempts import AttemptHandle, attach_attempt, attempt_kwargs
 from .claiming import get_node_id
 from sqlery.contract import dead_worker_reaper, zombie_sweep
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
@@ -53,6 +54,11 @@ except Exception:
     ScheduledJob = None
 
 logger = logging.getLogger(__name__)
+
+
+def _takes_will_retry(fn) -> bool:
+    """Whether this backend's ``fail_zombie_job`` knows ``will_retry`` (custom ones may not)."""
+    return "will_retry" in inspect.signature(fn).parameters
 
 
 @contextmanager
@@ -928,15 +934,8 @@ class DaemonManager:
                 watched_since=watched_since,
             )
             if reason:
-                acks_late, reject_on_worker_lost, max_requeues = liveness.resolve_crash_policy(
-                    rec.task_path
-                )
-                action = zombie_sweep.crash_recovery_action(
-                    acks_late=acks_late,
-                    reject_on_worker_lost=reject_on_worker_lost,
-                    is_child_crash=False,
-                    abandoned_attempts=rec.abandoned_attempts,
-                    max_crash_requeues=max_requeues,
+                action = crash.crash_action(
+                    rec, is_child_crash=False, abandoned_attempts=rec.abandoned_attempts
                 )
                 if action == "requeue" and hasattr(backend, "release_job"):
                     try:
@@ -947,7 +946,7 @@ class DaemonManager:
                             failed_count += 1
                             logger.info(
                                 f"Requeued zombie running job #{rec.job_id} "
-                                f"(crash {rec.abandoned_attempts + 1}/{max_requeues}): {reason}"
+                                f"(crash {rec.abandoned_attempts + 1}): {reason}"
                             )
                     except Exception as e:
                         logger.error(f"Failed to requeue zombie job #{rec.job_id}: {e}")
@@ -957,8 +956,16 @@ class DaemonManager:
                     # attempt is rejected (JobFencingError) and cannot clobber the recovery.
                     try:
                         fenced = attempt_kwargs(rec.attempt, backend.fail_zombie_job)
+                        retry = action == "retry" and _takes_will_retry(backend.fail_zombie_job)
+                        if retry:
+                            fenced["will_retry"] = True
                         if backend.fail_zombie_job(rec.job_id, reason, **fenced):
                             failed_count += 1
+                            if retry:  # RETRY_ON_CRASH (#98)
+                                getattr(
+                                    backend, "retry_crashed_job",
+                                    lambda job_id: crash.create_retry(backend, job_id),
+                                )(rec.job_id)
                             logger.info(f"Failed zombie running job #{rec.job_id}: {reason}")
                     except Exception as e:
                         logger.error(f"Failed to mark zombie job #{rec.job_id}: {e}")
@@ -989,8 +996,9 @@ class DaemonManager:
             ).order_by("id")
         }
         return [
-            job.show_running(attempts[job.id])
+            attach_attempt(job.show_running(a), AttemptHandle(a.id, a.token, job.id))
             for job in QueuedJob.objects.running().filter(id__in=list(attempts))
+            for a in (attempts[job.id],)
         ]
 
     def _fail_orphaned_jobs_for_worker(self, backend, inline_worker_id):
@@ -1017,9 +1025,11 @@ class DaemonManager:
             orphaned = DaemonManager._running_jobs_of_worker(worker_row.id)
             count = 0
             for job in orphaned:
-                job.mark_failed(
+                # Old: job.mark_failed(...), whatever the crash policy said (#98)
+                crash.recover_crashed(
+                    backend, job,
                     error="Worker restarted — job orphaned from previous process",
-                    termination_reason="worker_restarted",
+                    reason="worker_restarted",
                 )
                 count += 1
 
@@ -1091,12 +1101,14 @@ class DaemonManager:
                         # from ..django_sqlery.models import QueuedJob  # moved to top-level (try/except)
                         orphaned_jobs = DaemonManager._running_jobs_of_worker(worker_id)
                         for job in orphaned_jobs:
-                            job.mark_failed(
+                            # Old: job.mark_failed(...), whatever the crash policy said (#98)
+                            done = crash.recover_crashed(
+                                backend, job,
                                 error="Worker died — no heartbeat",
-                                termination_reason="worker_dead",
+                                reason="worker_dead",
                             )
                             logger.warning(
-                                f"Failed orphaned job {job.id} from dead worker {worker_id}"
+                                f"Orphaned job {job.id} from dead worker {worker_id}: {done}"
                             )
                     except Exception as e:
                         logger.error(f"Failed to clean orphaned jobs for worker {worker_id}: {e}")

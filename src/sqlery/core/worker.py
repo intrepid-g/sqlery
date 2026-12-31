@@ -709,12 +709,14 @@ class JobExecutor:
         if not isinstance(attempts, dict):  # custom backends that predate attempts
             attempts = {}
 
+        from .crash import recover_crashed
+
         for job in running_jobs:
             if not job.started_at:
-                self.backend.mark_job_failed(
-                    job.id,
+                recover_crashed(
+                    self.backend, job,
                     error="Worker crashed before job execution started",
-                    traceback="Job was stuck in 'running' state with no started_at timestamp"
+                    traceback="Job was stuck in 'running' state with no started_at timestamp",
                 )
                 logger.warning(f"Cleaned up stale job {job.id} (no started_at)")
                 continue
@@ -734,6 +736,7 @@ class JobExecutor:
                 worker_pid = (
                     open_attempt.worker_pid if open_attempt else getattr(job, 'worker_pid', None)
                 )
+                killed = False
                 if worker_pid:
                     killed = self._kill_worker_process(worker_pid)
                     if killed:
@@ -741,22 +744,17 @@ class JobExecutor:
                             f"Killed hung worker process {worker_pid} for job {job.id}"
                         )
 
-                self._mark_failed(
-                    job.id,
-                    f"Worker crashed or was killed (running for {int(running_duration)}s, threshold {threshold_seconds}s)",
-                    "Job was stuck in 'running' state - likely worker process crashed, killed by OOM, or terminated by signal",
-                    will_retry=self._should_retry(job),
+                # Old: retried here whenever max_retries allowed it; now the same rule as
+                # everywhere (RETRY_ON_CRASH, #98)
+                done = recover_crashed(
+                    self.backend, job,
+                    error=f"Worker crashed or was killed (running for {int(running_duration)}s, threshold {threshold_seconds}s)",
+                    traceback="Job was stuck in 'running' state - likely worker process crashed, killed by OOM, or terminated by signal",
+                    may_requeue=not killed,
                 )
                 logger.warning(
-                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold)"
+                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold): {done}"
                 )
-
-                job = self.backend.get_job_by_id(job.id)
-                if self._should_retry(job):
-                    retry_job = self._retry_job(job)
-                    logger.info(
-                        f"Stale job {job.id} will be retried as job {retry_job.id}"
-                    )
 
     @staticmethod
     def _reaped(pid: int) -> bool:
@@ -1432,11 +1430,14 @@ class WorkerProcess:
                 # # Pipe close removed
                 # os.close(read_fd)
                 try:
-                    self.backend.mark_job_failed(
-                        job_id,
+                    from .crash import recover_crashed
+
+                    # Old: mark_job_failed, whatever RETRY_ON_CRASH said (#98)
+                    recover_crashed(
+                        self.backend, job,
                         error=f"Job {job_id} exceeded timeout of {timeout} seconds (parent safety net at {int(elapsed)}s)",
                         traceback=f"Parent killed child PID {child_pid} after {int(elapsed)}s",
-                        **attempt_kwargs(job, self.backend.mark_job_failed),
+                        may_requeue=False,
                     )
                 # Old: except Exception: pass  (a job could stay "running" with no trace, #37)
                 except Exception:
@@ -1589,52 +1590,18 @@ class WorkerProcess:
             return {'success': True, 'output': ''}
         else:
             # Child crashed — requeue under acks_late + reject_on_worker_lost (capped), else fail.
-            from ..contract import zombie_sweep
-            from . import liveness
+            # RETRY_ON_CRASH lets max_retries cover it (#98).
+            from .crash import recover_crashed
 
-            acks_late, reject_on_worker_lost, max_requeues = liveness.resolve_crash_policy(
-                getattr(job, "task_path", None)
-            )
-            abandoned = (
-                self.backend.count_abandoned_attempts(job_id)
-                if hasattr(self.backend, "count_abandoned_attempts")
-                else 0
-            )
-            action = zombie_sweep.crash_recovery_action(
-                acks_late=acks_late,
-                reject_on_worker_lost=reject_on_worker_lost,
-                is_child_crash=True,
-                abandoned_attempts=abandoned,
-                max_crash_requeues=max_requeues,
-            )
-            if action == "requeue" and hasattr(self.backend, "release_job"):
-                try:
-                    # Only the attempt of the child that crashed: meanwhile a sweep may have
-                    # requeued the job and another worker may be running it (#85).
-                    released = self.backend.release_job(
-                        job_id, **attempt_kwargs(job, self.backend.release_job)
-                    )
-                    if released is False:
-                        logger.warning(
-                            f"Job {job_id} was recovered already after its child crashed"
-                        )
-                    else:
-                        logger.warning(
-                            f"Requeued job {job_id} after child crash "
-                            f"(exit {exit_status}, crash {abandoned + 1}/{max_requeues})"
-                        )
-                except Exception as e:
-                    logger.error(f"Failed to requeue crashed job {job_id}: {e}")
-                return {'success': False, 'error': f'Child exited with status {exit_status}'}
             try:
-                self.backend.mark_job_failed(
-                    job_id,
+                recover_crashed(
+                    self.backend, job,
                     error=f"Child process exited with status {exit_status}",
                     traceback=f"Child PID {child_pid} exited abnormally",
-                    **attempt_kwargs(job, self.backend.mark_job_failed),
+                    is_child_crash=True,
                 )
             except Exception as e:
-                logger.error(f"Failed to mark crashed job {job_id}: {e}")
+                logger.error(f"Failed to recover crashed job {job_id}: {e}")
             return {'success': False, 'error': f'Child exited with status {exit_status}'}
 
     def _wait_for_database(self, error: BaseException) -> bool:

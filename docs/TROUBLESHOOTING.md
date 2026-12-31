@@ -86,7 +86,8 @@ python manage.py workers list
 # Clean up dead workers
 python manage.py workers cleanup
 
-# Stuck jobs will be marked as failed
+# Stuck jobs will be marked as failed. They are not retried, whatever max_retries says,
+# unless RETRY_ON_CRASH is on (see "Crashes are not retried by default" in CONFIGURATION.md)
 ```
 
 #### 2. Job Timeout

@@ -21,6 +21,7 @@ from sqlery.contract import database as db_contract
 from sqlery.core.db_resilience import retry_on_db_error
 
 from sqlery.core import history as history_core
+from sqlery.core.retry import pending_reason
 from sqlery.core.attempts import (
     OUTCOME_ABANDONED,
     OUTCOME_SUCCESS,
@@ -1529,6 +1530,8 @@ class DjangoBackend(DatabaseBackend):
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
                     attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                    max_retries=job.max_retries or 0,
+                    retry_count=job.retry_count or 0,
                 )
             )
         return records
@@ -1546,13 +1549,16 @@ class DjangoBackend(DatabaseBackend):
             return False
         return True
 
-    def fail_zombie_job(self, job_id: int, reason: str, attempt=None) -> bool:
+    def fail_zombie_job(
+        self, job_id: int, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction as the failure (a late completion
         from the dead worker is rejected). A job that is not running (it finished, or was
         requeued, since the sweep looked) is left alone and False is returned. With ``attempt``
         only that attempt is recovered: if it has ended, the job belongs to another worker.
+        ``will_retry``: the caller creates its retry next, so the failure is not final yet.
         """
         job = self.QueuedJob.objects.filter(id=job_id).first()
         # Old: job.status != "queued"  (clause DB-2)
@@ -1568,7 +1574,8 @@ class DjangoBackend(DatabaseBackend):
             # Old: close_open(...) < 1  (clause DB-3)
             if not self._abandon(job_id, attempt):
                 return False
-            job.mark_failed(error=reason, termination_reason="zombie_job")
+            why = pending_reason("zombie_job") if will_retry else "zombie_job"
+            job.mark_failed(error=reason, termination_reason=why)
         return True
 
     def has_running_jobs_in_queue(self, queue_name: str, exclude_job_id: int | None = None) -> bool:

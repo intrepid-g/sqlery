@@ -26,6 +26,8 @@ from sqlery.core.execution import (
     run_failure_callback,
     run_success_callback,
 )
+from sqlery.core.attempts import AttemptHandle
+from sqlery.core.crash import recover_crashed
 from sqlery.core.result import serialize_result
 from sqlery.core.retry import (
     pending_reason,
@@ -714,31 +716,36 @@ class TaskExecutor:
             if pid == os.getpid():
                 continue  # our own row
             if _claimer_process_is_gone(pid):
-                self._fail_orphaned_job(job, pid)
+                self._fail_orphaned_job(job, pid, attempt)
 
-    def _fail_orphaned_job(self, job, pid=None):
+    def _fail_orphaned_job(self, job, pid=None, attempt=None):
         """Fail a running job whose claiming process no longer exists."""
         pid = pid if pid is not None else job.worker_pid
         try:
-            job.mark_failed(
+            # Old: retried whenever max_retries allowed it (RETRY_ON_CRASH now decides, #98)
+            done = self._recover_crashed(
+                job,
                 error=(
                     f"Claiming process (pid {pid}) no longer exists — "
                     "container restart, OOM, or crash"
                 ),
                 traceback="Job stuck in 'running' with a dead owner PID and no worker row",
-                termination_reason=(
-                    pending_reason("orphaned_claimer")
-                    if retry_budget_left(job)
-                    else "orphaned_claimer"
-                ),
+                reason="orphaned_claimer",
+                attempt=attempt,
             )
         except Exception as e:
             # One unreapable row must never block claiming for everything else.
             logger.warning(f"Could not reap orphaned job {job.id}: {e}")
             return
-        logger.warning(f"Reaped orphaned job {job.id} (dead pid {pid})")
-        if retry_budget_left(job):
-            self._retry_job(job)
+        logger.warning(f"Reaped orphaned job {job.id} (dead pid {pid}): {done}")
+
+    @staticmethod
+    def _recover_crashed(job, attempt=None, **kwargs):
+        """``core.crash.recover_crashed`` for ``job`` and its open ``attempt`` row, if known."""
+        from .backend import DjangoBackend
+
+        handle = AttemptHandle(attempt.id, attempt.token, job.id) if attempt is not None else None
+        return recover_crashed(DjangoBackend(), job, attempt=handle, **kwargs)
 
     def _reap_dead_worker_rows(self):
         """Mark workers that stopped beating as dead (daemon-free deployments).
@@ -803,10 +810,12 @@ class TaskExecutor:
             job.show_running(open_attempts.get(job.id))  # started_at lives on the attempt
             if not job.started_at:
                 # Job marked as running but never started - definitely stale
-                job.mark_failed(
+                self._recover_crashed(
+                    job,
                     error="Worker crashed before job execution started",
                     traceback="Job was stuck in 'running' state with no started_at timestamp",
-                    termination_reason="worker_crashed_before_start"
+                    reason="worker_crashed_before_start",
+                    attempt=open_attempts.get(job.id),
                 )
                 logger.warning(f"Cleaned up stale job {job.id} (no started_at)")
                 continue
@@ -849,25 +858,18 @@ class TaskExecutor:
                     termination_reason = "worker_crashed_or_oom"
                     error_msg = f"Worker process crashed or was killed by system (running for {int(running_duration)}s, threshold {threshold_seconds}s)"
 
-                job.mark_failed(
+                # Old: retried whenever max_retries allowed it (RETRY_ON_CRASH now decides, #98)
+                done = self._recover_crashed(
+                    job,
                     error=error_msg,
                     traceback="Job was stuck in 'running' state - likely worker process crashed, killed by OOM, or terminated by signal",
-                    termination_reason=(
-                        pending_reason(termination_reason)
-                        if retry_budget_left(job)
-                        else termination_reason
-                    ),
+                    reason=termination_reason,
+                    attempt=attempt,
+                    may_requeue=kill_method is None,
                 )
                 logger.warning(
-                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold)"
+                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold): {done}"
                 )
-
-                # Retry if configured
-                if retry_budget_left(job):
-                    retry_job = self._retry_job(job)
-                    logger.info(
-                        f"Stale job {job.id} will be retried as job {retry_job.id}"
-                    )
 
     def _kill_worker_process(self, pid):
         """Kill a worker process by PID.

@@ -31,6 +31,7 @@ from ..core.attempts import (
 )
 from ..core.claiming import get_node_id, ttl_passed
 from ..core import history as history_core
+from ..core.retry import pending_reason
 from ..core import lean
 from ..core import ready as ready_core
 from ..core import ready_sql
@@ -2179,6 +2180,14 @@ class SQLAlchemyBackend(DatabaseBackend):
 
         if status == "failed" and is_retry_pending(row_values.get("termination_reason")):
             if "worker_id" in values:
+                # Recovery may come after the worker's row was deleted, and the live row
+                # references it.
+                own = os.getpid() in (row_values["worker_pid"], row_values["child_pid"])
+                worker_id = row_values["worker_id"]
+                if worker_id and not own and lean.first(
+                    session, "worker.by_id", Worker, worker_id=worker_id
+                ) is None:
+                    row_values["worker_id"] = None
                 name = "job.fail_in_place" + (".versioned" if expected_version is not None else "")
                 res = lean.execute(
                     session, name, job_id=job_id, expected_version=expected_version, **row_values
@@ -2557,11 +2566,15 @@ class SQLAlchemyBackend(DatabaseBackend):
                         task_path=job.task_path,
                         abandoned_attempts=abandoned_counts.get(job.id, 0),
                         attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                        max_retries=job.max_retries or 0,
+                        retry_count=job.retry_count or 0,
                     )
                 )
             return records
 
-    def fail_zombie_job(self, job_id: int, reason: str, attempt=None) -> bool:
+    def fail_zombie_job(
+        self, job_id: int, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction, so a late completion from the
@@ -2569,6 +2582,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         that is not running (it finished, or was requeued, since the sweep looked) is left
         alone and False is returned: recovery acts on exactly one open attempt, once. With
         ``attempt`` only that one is recovered: if it has ended, the job is another worker's.
+        ``will_retry``: the caller creates its retry next, so the failure is not final yet.
         """
         with self._get_session() as session:
             job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
@@ -2586,6 +2600,11 @@ class SQLAlchemyBackend(DatabaseBackend):
             # (runs, duration); the write is the move into history below.
             session.expunge(job)
             attempt_sql.overlay_running(job, attempts[job_id])
+            if will_retry:
+                job.mark_failed(error=reason, termination_reason=pending_reason("zombie_job"))
+                session.exec(attempt_sql.fail_in_place_stmt(job, attempts[job_id]))
+                session.commit()
+                return True
             job.mark_failed(error=reason, termination_reason="zombie_job")
             parent = job.parent_job_id
             moved = self._finish_in(

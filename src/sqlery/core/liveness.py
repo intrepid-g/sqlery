@@ -53,6 +53,8 @@ class RunningJobLiveness:
     task_path: str | None = None
     abandoned_attempts: int = 0
     attempt: Any = None
+    max_retries: int = 0
+    retry_count: int = 0
 
 
 def _env_bool(name: str) -> bool | None:

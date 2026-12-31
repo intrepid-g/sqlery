@@ -231,3 +231,19 @@ def test_zero_crash_cap_disables_requeue_even_when_acks_late_is_on():
         )
         == "fail"
     )
+
+
+def test_retry_on_crash_covers_only_what_acks_late_does_not():
+    crash = dict(
+        is_child_crash=True, abandoned_attempts=0, max_crash_requeues=1, retry_on_crash=True
+    )
+    off = dict(acks_late=False, reject_on_worker_lost=False)
+    late = dict(acks_late=True, reject_on_worker_lost=False)
+    both = dict(acks_late=True, reject_on_worker_lost=True)
+    assert zs.crash_recovery_action(**crash, **off, has_retry_budget=True) == "retry"
+    assert zs.crash_recovery_action(**crash, **off, has_retry_budget=False) == "fail"
+    assert zs.crash_recovery_action(**crash, **late, has_retry_budget=True) == "retry"
+    assert zs.crash_recovery_action(**crash, **both, has_retry_budget=True) == "requeue"
+    # The poison-pill cap stays the limit: no retries after the requeues.
+    crash["abandoned_attempts"] = 1
+    assert zs.crash_recovery_action(**crash, **both, has_retry_budget=True) == "fail"
