@@ -248,7 +248,7 @@ def test_a_webhook_is_delivered(project, task):
 
 @pytest.mark.parametrize("project", ["django"], indirect=True)
 def test_a_django_project_starts_without_the_standalone_mode(project):
-    """The launcher imports nothing for its checks that the Python worker imports with its first job."""
+    """The launcher leaves the import that ForkSafeExecutor makes to the host, beside the engine's start."""
     code = (
         "from sqlery.core import worker_runner; worker_runner.setup_project()\n"
         "import sys; before = set(sys.modules)\n"

@@ -225,7 +225,8 @@ def _discard_connections() -> None:
     """Close every connection, idle or not: neither process may inherit a session.
 
     ``discard_connections`` and ``ForkSafeExecutor`` import the standalone mode (FastAPI,
-    SQLAlchemy) to look for its engine. In a Django project that would only delay the start.
+    SQLAlchemy) to look for its engine. In a Django project the host
+    does that before it sends ``config``, while the engine starts.
     """
     if "sqlery.fastapi_sqlery.database" in sys.modules:
         from ..core.db_resilience import discard_connections

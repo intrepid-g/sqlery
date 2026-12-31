@@ -111,7 +111,7 @@ The parent's descriptors are non-blocking; those of host and child are blocking.
 
 ## 3. Host channel
 
-**Opening.** The host sends `hello` first, waits for `welcome`, then sends `config` or `refuse`. A fresh host imports the project between `welcome` and `config` (section 7); the forked one has it and answers at once. The parent sends nothing but `welcome` and `log` before `config`. Importing a project may take long: the parent puts no limit on it, but answers signals meanwhile.
+**Opening.** The host sends `hello` first, waits for `welcome`, then sends `config` or `refuse`. A fresh host imports the project between `welcome` and `config` (section 7); the forked one has it. Both finish every import of sqlery's own before `config` (in Django mode that includes the standalone mode, as in today's worker), so a job claimed after `config` does not wait for one. The parent sends nothing but `welcome` and `log` before `config`. Importing a project may take long: the parent puts no limit on it, but answers signals meanwhile.
 
 `hello`
 
