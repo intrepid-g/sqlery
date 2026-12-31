@@ -340,6 +340,11 @@ def mode(request, tmp_path, monkeypatch):
     db_mod._engine = None
     pg = request.param == "standalone-pg"
     if pg:
+        # Before as well as after: other files leave their jobs in this shared database.
+        import psycopg
+
+        with psycopg.connect(PG_URL, autocommit=True) as conn:
+            conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         db_mod.init_database(sqlalchemy_pg_url(PG_URL))
     else:
         db_mod.init_database(f"sqlite:///{tmp_path / 'ready.db'}")
