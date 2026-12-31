@@ -656,7 +656,8 @@ class SQLAlchemyBackend(DatabaseBackend):
                     # (no usable dependency id to wait on: the job just stays ready)
                     session.commit()
                     continue
-                if self._tag_limited(session, job, now):
+                limits = self._tag_limits_for(job)
+                if self._tag_limited(session, job, now, limits):
                     session.commit()  # release the entry lock; the job stays ready
                     continue
                 if self._queue_locked(session, job, queue_locks):
@@ -671,6 +672,10 @@ class SQLAlchemyBackend(DatabaseBackend):
                 if dialect != "postgresql" and self._queue_locked(session, job, queue_locks):
                     # The delete took SQLite's write lock, so this answer cannot change before
                     # the commit: another worker took the queue since the check above (#72).
+                    session.rollback()  # the job stays ready
+                    continue
+                if dialect != "postgresql" and self._tag_limited(session, job, now, limits):
+                    # Likewise for the tag limits, counted again under the write lock (#90).
                     session.rollback()  # the job stays ready
                     continue
                 handle, outcome = self._start_attempt(session, job, attempt_worker, now)
@@ -870,34 +875,41 @@ class SQLAlchemyBackend(DatabaseBackend):
             job, lambda q: self._queue_lock_holders(session, q), cache
         )
 
-    def _tag_limited(self, session, job, now) -> bool:
-        """True if claiming ``job`` now would exceed a tag concurrency/rate limit."""
+    def _tag_limits_for(self, job) -> dict:
+        """``{tag: (concurrency limit, rate limit)}`` of the tags of ``job`` that have either.
+
+        Read before the claim writes: the limits set at run time are read in a session of their
+        own, whose end would undo an open transaction on SQLite's shared connection.
+        """
         tags = getattr(job, "tags", None)
         if not tags:
-            return False
+            return {}
         from sqlery.core.claiming import _config_limits
         from sqlery.core.tag_limits import get_tag_concurrency_limits
-        from sqlery.core.utils import parse_rate_limit
 
         conc = get_tag_concurrency_limits(backend=self)
         rate = _config_limits("TAG_RATE_LIMITS")
-        limited = sorted(t for t in tags if t in conc or t in rate)
-        if not limited:
+        return {t: (conc.get(t), rate.get(t)) for t in sorted(tags) if t in conc or t in rate}
+
+    def _tag_limited(self, session, job, now, limits: dict) -> bool:
+        """True if claiming ``job`` now would exceed one of ``limits`` (``_tag_limits_for``)."""
+        if not limits:
             return False
+        from sqlery.core.utils import parse_rate_limit
+
         if session.bind is not None and session.bind.dialect.name == "postgresql":
             # Serialize limit check + claim per tag until this transaction ends.
             # Never wait on another worker's transaction: if the tag lock is busy, treat the
             # candidate as tag-limited (the caller skips it and releases our locks).
-            for tag in limited:
+            for tag in limits:
                 if not lean.scalar(session, "lock.try_advisory", key=tag):
                     return True
-        for tag in limited:
-            limit = conc.get(tag)
+        for tag, (limit, rate) in limits.items():
             if limit is not None and self._count_tag_in_session(session, tag) >= limit:
                 return True
-            if rate.get(tag):
+            if rate:
                 try:
-                    count, window = parse_rate_limit(rate[tag])
+                    count, window = parse_rate_limit(rate)
                 except ValueError:
                     continue
                 started = self._count_tag_in_session(session, tag, since=now - window)
