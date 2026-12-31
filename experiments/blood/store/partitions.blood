@@ -1,0 +1,336 @@
+/// Partitions of the job tables on PostgreSQL (`core/partitioning.py`, `core/history.py`): made ahead of
+/// time, dropped when drained or past retention.
+namespace store
+
+priv const PARTITIONING: str = "sqlery.core.partitioning"
+priv const LIVE_TABLE: str = "sqlery_queued_job"
+priv const HISTORY_TABLE: str = "sqlery_job_history"
+priv const ATTEMPT_TABLE: str = "sqlery_job_attempt"
+/// `SQLEPART` and `SQLERCLA` as numbers.
+priv const ENSURE_KEY: i64 = 6003663638844494420
+priv const RECLAIM_KEY: i64 = 6003663638878178369
+
+priv struct Range { priv low: db.Timestamp, priv high: db.Timestamp }
+priv struct Part { priv name: str, priv high: db.Timestamp }
+
+/// `core/maintenance.py: partition_tick`. Standalone mode works in one transaction, which it commits
+/// before the live table is reclaimed; Django's statements stand alone.
+pub fn partition_tick(mut s: Store, archive: bool) -> Option<Partitions> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !s.config.partitions || !is_partitioned(mut s) { return .None }
+    let out = Partitions { created: 0, dropped: 0, archive: [] }
+    begin_alone(mut s)?
+    errdefer while s.depth > 0 { undo(mut s) }
+    for table in partitioned_tables(mut s)? { out.created += if table == LIVE_TABLE { ensure_live(mut s)? } else { ensure_future(mut s, table)? } }
+    for table in partitioned_tables(mut s)? {
+        if table == LIVE_TABLE { out.dropped += reclaim_live(mut s)? } else { reclaim_old(mut s, table, archive, mut out)? }
+    }
+    commit_alone(mut s)?
+    .Some(out)
+}
+
+/// The end of a history partition whose archive hook has run.
+pub fn drop_partition(mut s: Store, name: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin_alone(mut s)?
+    errdefer undo_alone(mut s)
+    let _ = drop_detached(mut s, name)?
+    commit_alone(mut s)?
+}
+
+priv fn partitioned_tables(mut s: Store) -> Vec<str> needs { db.Native } fails { db.Error } {
+    let out: Vec<str> = []
+    for table in [LIVE_TABLE, HISTORY_TABLE, ATTEMPT_TABLE] {
+        let rows = q(mut s, "partition.is_partitioned", [("table", .Text(table.clone()))])?
+        if rows.len() > 0 { if rows.bool(0, 0)? { out.push(table.clone()) } }
+    }
+    out
+}
+
+/// One maintainer at a time. False: another has it, this turn is skipped.
+priv fn hold(mut s: Store, key: i64) -> bool needs { db.Native } fails { db.Error } { q(mut s, "partition.try_lock", [("lock_key", .Int(key))])?.bool(0, 0)? }
+priv fn let_go(mut s: Store, key: i64) needs { db.Native } { let _ = try q(mut s, "partition.unlock", [("lock_key", .Int(key))]) }
+
+// ---- making them -------------------------------------------------------------------------------
+
+priv fn ranges_of(mut s: Store, table: str) -> Vec<Range> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "partition.ranges", [("table", .Text(table.clone()))])?
+    let out: Vec<Range> = []
+    for i in 0..rows.len() {
+        let text = rows.text(i, 0)?
+        let .Some(low) = bound(text, "FROM ('") else { continue }
+        let .Some(high) = bound(text, "TO ('") else { continue }
+        out.push(Range { low, high })
+    }
+    out
+}
+
+/// A time in `FOR VALUES FROM ('…') TO ('…')`; the default partition has none.
+priv fn bound(text: str, mark: str) -> Option<db.Timestamp> {
+    let found: Option<u64> = try text.find(mark)
+    let .Some(at) = found else { return .None }
+    let rest = text[at + mark.len()..]
+    let end: Option<u64> = try rest.find("'")
+    let .Some(to) = end else { return .None }
+    (try db.Timestamp.parse(rest[0..to])).ok()
+}
+
+priv fn create(mut s: Store, table: str, name: str, low: db.Timestamp, high: db.Timestamp) needs { db.Native } fails { db.Error } {
+    let _ = q(mut s, "partition.create", [("partition", .Text(name.clone())), ("parent", .Text(table.clone())), ("low", .Text(low.postgres_text())), ("high", .Text(high.postgres_text()))])?
+}
+
+/// Rows that belong into the new partition already lie in the default one.
+priv fn attach_conflict(e: db.Error) -> bool { e.code == "42P16" || e.code == "23514" || e.code == "23P01" }
+
+priv fn conflict_note(mut s: Store, name: str, e: db.Error) {
+    note(mut s, .Warning, PARTITIONING, "Partition attach conflict for $name: ${e.message} — rows in DEFAULT partition, manual cleanup required")
+}
+
+/// `ensure_future_partitions`, for the history and the attempts.
+priv fn ensure_future(mut s: Store, table: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !hold(mut s, ENSURE_KEY)? { return 0 }
+    let got = try future(mut s, table)
+    let_go(mut s, ENSURE_KEY)
+    match move got {
+        .Ok(n) => n
+        .Err(e) => fail e
+    }
+}
+
+priv fn future(mut s: Store, table: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let interval = s.config.partition_interval.clone()
+    let short = sub_daily(interval)
+    let there = ranges_of(mut s, table)?
+    let made: i64 = 0
+    for i in 0..s.config.partition_premake + 1 {
+        let first = q(mut s, if short { "partition.bucket" } else { "partition.day" }, [("interval", .Text(interval.clone())), ("step", .Int(i))])?
+        let low = first.time(0, 0, s.times)?
+        let high = q(mut s, "partition.end", [("from", .Time(low)), ("interval", .Text(interval.clone()))])?.time(0, 0, s.times)?
+        // The name shows the wall time of the session.
+        let name = "${table}_${stamp(first.local(0, 0, s.times)?.us, short)}"
+        let covered = false
+        for r in there { if r.low < high && low < r.high { covered = true } }
+        if covered { continue }
+        // B17: SQLAlchemy's cursor sends the bounds as parameters, which PostgreSQL refuses in DDL.
+        if !django(s) { fail wrong("there is no parameter $$1") }
+        match (try create(mut s, table, name, low, high)) {
+            .Ok(_) => { made += 1; there.push(Range { low, high }) }
+            .Err(e) => {
+                if !attach_conflict(e) { fail e.clone() }
+                conflict_note(mut s, name, e)
+            }
+        }
+    }
+    made
+}
+
+/// `%Y%m%d` or `%Y%m%d_%H%M`
+priv fn stamp(us: i64, with_time: bool) -> str {
+    let text = db.Timestamp { us }.isoformat()
+    let day = text[0..10].clone().replace("-", "")
+    if with_time { "${day}_${text[11..13]}${text[14..16]}" } else { day }
+}
+
+/// Whether the words of an interval name hours or minutes.
+priv fn sub_daily(text: str) -> bool {
+    let line = "${text.lower()} "
+    let raw = std.bytes.of_str(line)
+    let start: u64 = 0
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 { continue }
+        let word = line[start..i]
+        start = i + 1
+        if word == "hour" || word == "hours" || word == "minute" || word == "minutes" { return true }
+    }
+    false
+}
+
+/// `parse_interval`, in microseconds: a number and one unit of fixed length.
+priv fn interval_us(text: str) -> Option<i64> {
+    let t = text.trim().lower()
+    let raw = std.bytes.of_str(t)
+    let at: u64 = 0
+    while at < raw.len() && ((raw[at] >= '0' && raw[at] <= '9') || raw[at] == '.') { at += 1 }
+    let count = t[0..at]
+    let dot: Option<u64> = try count.find(".")
+    let good = if dot is .Some(d) { digits(count[0..d]) && digits(count[d + 1..]) } else { digits(count) }
+    if !good { return .None }
+    let word = t[at..].trim()
+    let unit = if word.ends_with("s") { word[0..word.len() - 1].clone() } else { word.clone() }
+    let seconds = match unit { "second" | "sec" => 1.0, "minute" | "min" => 60.0, "hour" => 3600.0, "day" => 86400.0, "week" => 604800.0, _ => return .None }
+    let n = std.num.parse_f64(count) ?? 0.0
+    if n <= 0.0 { return .None }
+    .Some(std.f64.round_ties_even(n * seconds * 1_000_000.0).to_i64())
+}
+
+/// `ensure_live_partitions`: covers now and at least a day ahead without gap or overlap.
+priv fn ensure_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let width = interval_us(if s.config.live_interval == "" { "1 hour" } else { s.config.live_interval }) ?? 0
+    if width < MINUTE {
+        note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_INTERVAL '${s.config.live_interval}': using 1 hour")
+        width = 60 * MINUTE
+    }
+    if !hold(mut s, ENSURE_KEY)? { return 0 }
+    let got = try cover(mut s, width)
+    let_go(mut s, ENSURE_KEY)
+    match move got {
+        .Ok(n) => n
+        .Err(e) => fail e
+    }
+}
+
+priv fn cover(mut s: Store, width: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let count = if s.config.partition_premake > 1 { s.config.partition_premake } else { 1 }
+    let ahead = if width * count > DAY { width * count } else { DAY }
+    let now = q(mut s, "partition.now", [])?.time(0, 0, s.times)?
+    let from = if width % DAY == 0 { q(mut s, "partition.today", [])? } else { q(mut s, "partition.live_bucket", [("seconds", .Float(width.to_f64() / 1_000_000.0))])? }
+    let at = from.time(0, 0, s.times)?
+    let there = ranges_of(mut s, LIVE_TABLE)?
+    let made: i64 = 0
+    for _ in 0..10_000 {
+        if at.us >= now.us + ahead { break }
+        let covering: Option<db.Timestamp> = .None
+        let high = db.Timestamp { us: at.us + width }
+        for r in there {
+            if r.low <= at && at < r.high { covering = .Some(r.high) }
+            if r.low > at && r.low < high { high = r.low }
+        }
+        if covering is .Some(end) { at = end; continue }
+        let name = "${LIVE_TABLE}_${stamp(at.us, width < DAY)}"
+        begin(mut s)?
+        match (try create(mut s, LIVE_TABLE, name, at, high)) {
+            .Ok(_) => { commit(mut s)?; made += 1 }
+            .Err(e) => {
+                undo(mut s)
+                if !attach_conflict(e) { fail e.clone() }
+                conflict_note(mut s, name, e)
+            }
+        }
+        there.push(Range { low: at, high })
+        at = high
+    }
+    made
+}
+
+// ---- dropping them -----------------------------------------------------------------------------
+
+/// The partitions with an upper bound.
+priv fn parts_of(mut s: Store, table: str) -> Vec<Part> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "partition.bounds", [("table", .Text(table.clone()))])?
+    let out: Vec<Part> = []
+    for i in 0..rows.len() {
+        let .Some(high) = bound(rows.text(i, 1)?, "TO ('") else { continue }
+        out.push(Part { name: rows.text(i, 0)?, high })
+    }
+    out
+}
+
+/// `reclaim_drained_partitions`: what lies past retention; attempts only without an open one.
+priv fn reclaim_old(mut s: Store, table: str, archive: bool, mut out: Partitions) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !hold(mut s, RECLAIM_KEY)? { return }
+    let got = try old(mut s, table, archive, mut out)
+    let_go(mut s, RECLAIM_KEY)
+    if got is .Err(e) { fail e.clone() }
+}
+
+priv fn old(mut s: Store, table: str, archive: bool, mut out: Partitions) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let cutoff = q(mut s, "partition.cutoff", [("interval", .Text(s.config.partition_retention.clone()))])?.time(0, 0, s.times)?
+    for p in parts_of(mut s, table)? {
+        if p.high > cutoff { continue }
+        if table == ATTEMPT_TABLE { if q(mut s, "partition.has_open_attempt", [("partition", .Text(p.name.clone()))])?.bool(0, 0)? { continue } }
+        let _ = q(mut s, "partition.detach", [("parent", .Text(table.clone())), ("partition", .Text(p.name.clone()))])?
+        if archive && table == HISTORY_TABLE { out.archive.push(p.name.clone()); continue }
+        if drop_detached(mut s, p.name)? { out.dropped += 1 }
+    }
+}
+
+priv fn drop_detached(mut s: Store, name: str) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if (try q(mut s, "partition.drop", [("partition", .Text(name.clone()))])) is .Err(e) {
+        note(mut s, .Error, PARTITIONING, "DROP TABLE failed for detached partition $name: ${e.message} — manual cleanup required")
+        return false
+    }
+    true
+}
+
+priv enum Fate { Dropped, Locked, Kept }
+
+/// `reclaim_drained_live_partitions`: empty ones whose time has passed, without anyone waiting for it.
+priv fn reclaim_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let parsed = interval_us(s.config.live_grace)
+    if parsed.is_none() { note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_GRACE '${s.config.live_grace}': using 1 hour") }
+    let grace = parsed ?? 60 * MINUTE
+    if grace < MINUTE { grace = MINUTE }
+    if !hold(mut s, RECLAIM_KEY)? { return 0 }
+    let got = try drained(mut s, grace)
+    let_go(mut s, RECLAIM_KEY)
+    match move got {
+        .Ok(n) => n
+        .Err(e) => fail e
+    }
+}
+
+priv fn drained(mut s: Store, grace: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    // The new partitions hold locks until they are committed.
+    commit_alone(mut s)?
+    begin_alone(mut s)?
+    let now = q(mut s, "partition.now", [])?.time(0, 0, s.times)?
+    let parts = parts_of(mut s, LIVE_TABLE)?
+    parts.sort_by { a, b => a.high.us.cmp(b.high.us) }
+    let dropped: i64 = 0
+    for p in parts {
+        if p.high.us >= now.us - grace { continue }
+        let depth = s.depth
+        match (try reclaim_one(mut s, p.name)) {
+            .Ok(.Dropped) => { dropped += 1; note(mut s, .Info, PARTITIONING, "dropped drained live partition ${p.name}") }
+            .Ok(.Locked) => note(mut s, .Info, PARTITIONING, "live partition ${p.name} is drained but locked; retrying next tick")
+            .Ok(.Kept) => {}
+            .Err(e) => {
+                if e.is_connection_lost() { fail e.clone() }
+                while s.depth > depth { undo(mut s) }
+                note(mut s, .Warning, PARTITIONING, "live partition ${p.name}: reclaim failed, will retry\n${e.message}")
+            }
+        }
+    }
+    dropped
+}
+
+priv fn reclaim_one(mut s: Store, name: str) -> Fate needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let part: Vec<(str, db.Value)> = [("partition", .Text(name.clone()))]
+    // A look without a lock first.
+    begin(mut s)?
+    match (try looked(mut s, name)) {
+        .Ok(rows) => { commit(mut s)?; if rows { return .Kept } }
+        .Err(e) => {
+            undo(mut s)
+            // Too bloated to scan in time: take it that there are rows.
+            if e.code == "57014" { return .Kept }
+            fail e.clone()
+        }
+    }
+    let nested = s.depth > 0
+    begin(mut s)?
+    match (try locked_drop(mut s, name, part, nested)) {
+        .Ok(fate) => { commit(mut s)?; fate }
+        .Err(e) => {
+            undo(mut s)
+            if e.code != "55P03" && e.code != "40P01" && e.code != "57014" { fail e.clone() }
+            .Locked
+        }
+    }
+}
+
+priv fn looked(mut s: Store, name: str) -> bool needs { db.Native } fails { db.Error } {
+    let _ = q(mut s, "partition.statement_timeout", [])?
+    q(mut s, "partition.has_rows", [("partition", .Text(name.clone()))])?.bool(0, 0)?
+}
+
+/// Empty under the exclusive lock is empty for good.
+priv fn locked_drop(mut s: Store, name: str, part: [(str, db.Value)], nested: bool) -> Fate needs { db.Native } fails { db.Error } {
+    let _ = q(mut s, "partition.lock_timeout", [])?
+    let _ = q(mut s, "partition.statement_timeout", [])?
+    if q(mut s, "partition.isolation", [])?.text(0, 0)? != "read committed" && nested { return .Locked }
+    let _ = q(mut s, "partition.lock_table", part)?
+    if q(mut s, "partition.has_rows", part)?.bool(0, 0)? { return .Kept }
+    let _ = q(mut s, "partition.detach", [("parent", .Text(LIVE_TABLE.clone())), ("partition", .Text(name.clone()))])?
+    let _ = q(mut s, "partition.drop", part)?
+    .Dropped
+}

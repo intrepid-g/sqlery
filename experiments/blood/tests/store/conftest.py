@@ -27,7 +27,8 @@ WHO = {"pid": 4242, "hostname": "host-a", "node_id": "node-a"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SLACK = 5.0  # seconds between the same step on the two sides
 MEASURED = ("duration_seconds", "/duration", "/ok")  # numbers that depend on when a step ran
-JSON_COLUMNS = {"kwargs", "tags", "retry_intervals", "meta", "dependencies", "runs", "webhook_events", "queues", "metadata", "task_kwargs"}
+JSON_COLUMNS = {"kwargs", "tags", "retry_intervals", "meta", "dependencies", "runs", "webhook_events", "queues", "metadata", "task_kwargs", "payload"}
+RANDOM = re.compile(r"\d{16,}")  # the id of a job the store made
 
 
 class Side:
@@ -35,6 +36,7 @@ class Side:
 
     def __init__(self, name, mode, engine, where, folder):
         self.name, self.mode, self.engine, self.where, self.process = name, mode, engine, where, None
+        self.made = {}  # random job id -> what the job is
         self.folder = folder  # standalone mode writes its dashboard key into the working directory
 
     def command(self, options):
@@ -97,6 +99,14 @@ class Side:
         sql = with_partitions if self.engine == "postgres" else "SELECT name FROM sqlite_master WHERE type = 'table'"
         return sorted(t for (t,) in self.db.execute(sql).fetchall() if t.startswith("sqlery"))
 
+    def named(self, value):
+        """The value with each random job id replaced by what the job is."""
+        if type(value) is int:
+            return self.made.get(str(value), value)
+        if isinstance(value, str) and "-" not in value[:24]:
+            return RANDOM.sub(lambda m: self.made.get(m[0], m[0]), value)
+        return value
+
     def dump(self):
         """Every row of every sqlery table, with what is random named after what it belongs to."""
         out = {}
@@ -104,12 +114,20 @@ class Side:
             cur = self.db.execute(f"SELECT * FROM {table}")
             names = [d[0] for d in cur.description]
             out[table] = [dict(zip(names, row)) for row in cur.fetchall()]
+        for table in ("sqlery_queued_job", "sqlery_job_history", "sqlery_scheduled_job"):
+            for row in sorted(out[table], key=lambda r: (str(r.get("created_at")), r["id"])):
+                if row["id"] >= 2**50 and str(row["id"]) not in self.made:
+                    self.made[str(row["id"])] = f"job {len(self.made)} of {row.get('parent_job_id')} {row.get('scheduled_task_id')} {row['task_path']}"
         workers = {uid(w["id"]): f"worker {w['node_id']} {w['pid']}" for w in out["sqlery_worker"]}
         for rows in out.values():
             for row in rows:
                 for key, value in row.items():
-                    row[key] = settle(key, value, workers)
-            rows.sort(key=lambda r: json.dumps({k: v for k, v in r.items() if not isinstance(v, datetime)}, default=str, sort_keys=True))
+                    row[key] = settle(key, self.named(value), workers)
+            rows.sort(key=lambda r: [str(r.get(k)) for k in ("job_id", "id", "dependency_id", "name")] + [json.dumps({k: v for k, v in r.items() if not isinstance(v, (datetime, float))}, default=str, sort_keys=True)])
+        if self.engine == "postgres":
+            bounds = "SELECT p.relname, c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE c.relkind = 'r' ORDER BY 1, 2"
+            out["partitions"] = [list(r) for r in self.db.execute(bounds).fetchall()]
+            out["generation"] = [r[0] for r in self.db.execute("SELECT last_value FROM sqlery_ready_gen_seq").fetchall()]
         return out
 
 
@@ -122,7 +140,7 @@ def settle(key, value, workers):
         return None
     if key == "token":
         return "token"
-    if key in ("worker_id", "id") and isinstance(value, (str, uuid.UUID)):
+    if key in ("worker_id", "id") and isinstance(value, (str, uuid.UUID)) and not str(value).startswith("job "):
         return workers.get(uid(value), uid(value))
     if key in JSON_COLUMNS:
         value = json.loads(value, object_pairs_hook=list) if isinstance(value, str) else value
@@ -157,6 +175,14 @@ def same(a, b, path=""):
     return [] if type(a) is type(b) and a == b else [f"{path}: {a!r} != {b!r}"]
 
 
+def named_all(value, side):
+    if isinstance(value, dict):
+        return {k: named_all(v, side) for k, v in value.items()}
+    if isinstance(value, list):
+        return [named_all(v, side) for v in value]
+    return RANDOM.sub(lambda m: side.made.get(m[0], m[0]), value) if isinstance(value, str) else side.named(value)
+
+
 def shape(text):
     return re.sub(r"\d", "0", re.sub(r"\.\d+", "", text))
 
@@ -174,6 +200,7 @@ class Pair:
                 s.start(options)
             self.options = options
         for s in self.sides:
+            s.made = {}
             for t in s.tables():
                 s.db.execute(f"TRUNCATE {t} RESTART IDENTITY CASCADE" if self.pg else f"DELETE FROM {t}")
             if not self.pg and s.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
@@ -207,6 +234,11 @@ class Pair:
             self.insert("job_ready", slot=0, job_id=id, queue_name=full["queue_name"], priority=full["priority"], created_at=full["created_at"], scheduled_at=full.get("scheduled_at"))
         return full
 
+    def task(self, id, **row):
+        """A scheduled task, by default due since half a minute."""
+        full = {"id": id, "name": f"task {id}", "task_path": "app.tick", "cron_expression": "* * * * *", "queue_name": "q", "priority": 0, "enabled": True, "next_run_at": ago(30), "created_at": ago(999), "updated_at": ago(999)}
+        self.insert("scheduled_task", **full | ({"schedule_type": "cron", "task_kwargs": {}} if self.django else {}) | row)
+
     def attempt(self, job_id, **row):
         """An open attempt: the job runs."""
         self.insert("job_attempt", **{"job_id": job_id, "token": f"t{job_id}", "worker_pid": 77, "claimed_at": ago(60), "node_id": "node-b"} | row)
@@ -233,8 +265,9 @@ class Pair:
             python["result"] = blood["result"] = {}
         for answer in (python, blood):  # of a logged error only the first line is the same text
             answer["log"] = [[n, level, m.split("\n")[0]] for n, level, m in answer["log"]]
-        wrong += same(python, blood, "answer")
-        return wrong + same(self.sides[0].dump(), self.sides[1].dump(), "rows")
+        rows = same(self.sides[0].dump(), self.sides[1].dump(), "rows")
+        python, blood = named_all(python, self.sides[0]), named_all(blood, self.sides[1])
+        return wrong + same(python, blood, "answer") + rows
 
 
 def ago(seconds):

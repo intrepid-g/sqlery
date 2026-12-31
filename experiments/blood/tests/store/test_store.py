@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+import pytest
 from conftest import ago
 
 ME = "worker_node-a_4242"
@@ -298,3 +299,220 @@ def test_claim_inside_the_idle_transaction(cell):
     ends = [s.send({"op": "leave"}) for s in sides]
     assert not p.compare(*answers), p.compare(*answers)
     assert not p.compare(*ends), p.compare(*ends)
+
+
+def finished_with_retry(p, id, **row):
+    full = {"status": "failed", "termination_reason": "retry_pending", "finished_at": ago(100), "started_at": ago(110), "max_retries": 3}
+    p.job(id, ready=False, **full | row)
+
+
+def test_retries(cell):
+    p = cell.begin()
+    finished_with_retry(p, 1, retry_count=1, retry_backoff=2.5, priority=4, kwargs={"b": 1, "a": [1.0, "\u00e9", None]}, tags=["x", "y"], meta={"k": 1}, timeout_seconds=7, allow_parallel=False, ttl=50, result_ttl=60, failure_ttl=70, on_success_path="a.b", on_failure_path="c.d", job_name="n:retry:1:p2", scheduled_task_id=5)
+    finished_with_retry(p, 2, retry_intervals=[5, 7.5], retry_count=4, max_retries=9)
+    finished_with_retry(p, 3, retry_intervals=[5, 7.5], termination_reason="retry_pending:timeout", dependencies=[1])
+    finished_with_retry(p, 4, retry_intervals=[], retry_backoff=0)
+    finished_with_retry(p, 5, finished_at=ago(3))
+    finished_with_retry(p, 6, retry_count=3)
+    p.do("pending_retry")
+    p.do("pending_retry", limit=2, older_than=0)
+    for id in range(1, 7):
+        p.do("retry", job_id=id)
+    p.do("retry", job_id=1)
+    p.do("due_delay", queues=["q"])
+    p.do("pending_retry", older_than=0)
+
+
+def test_retry_options(cell):
+    p = cell.begin(retry_backoff_max=6)
+    finished_with_retry(p, 1, retry_count=2, retry_backoff=3)
+    finished_with_retry(p, 2, retry_count=1, retry_backoff=3)
+    finished_with_retry(p, 3, retry_count=2, retry_intervals=[9])
+    p.do("retry", job_id=1)
+    p.do("retry", job_id=2, backoff_max=2)
+    p.do("retry", job_id=3, countdown=0.25, backoff_max=0.1)
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_a_retry_replaces_the_job_of_its_name(cell, running):
+    p = cell.begin()
+    finished_with_retry(p, 1, job_name="n", retry_count=0)
+    p.job(2, job_name="n:retry:1", ready=not running)
+    if running:
+        p.attempt(2, worker_id=p.worker(1, status="busy", current_job_id=2))
+    p.job(4, dependencies=[2], ready=False)
+    p.insert("job_blocked", job_id=4, dependency_id=2, created_at=ago(996), blocked_at=ago(50))
+    p.do("retry", job_id=1)
+
+
+def test_a_far_retry_is_staged(cell):
+    p = cell.begin(staging_days=1.0)
+    finished_with_retry(p, 1, retry_count=0, retry_intervals=[200000], kwargs={"a": 1}, tags=["t"], meta={"m": None}, job_name="far", timeout_seconds=3)
+    p.do("retry", job_id=1)
+    p.do("retry", job_id=1)
+
+
+def test_notify(cell):
+    p = cell.begin(pg_notify=True)
+    finished_with_retry(p, 1, queue_name="a-b.\u00e9")
+    if not p.pg:
+        p.do("retry", job_id=1)
+        return
+    for s in p.sides:
+        s.db.execute('LISTEN "sqlery_job_a_b__"')
+    p.do("retry", job_id=1)
+    heard = [[n.channel for n in s.db.notifies(timeout=0.3)] for s in p.sides]
+    for s in p.sides:
+        s.db.execute("UNLISTEN *")
+    assert heard == [["sqlery_job_a_b__"]] * 2
+
+
+def test_cron_tasks(cell):
+    p = cell.begin()
+    p.task(1, priority=3)
+    p.task(2, cron_expression="*/7 3-9 * 1,6 1-5", next_run_at=ago(86400 * 40))
+    p.task(3, cron_expression="@daily", next_run_at=ago(86400 * 3))
+    p.task(4, cron_expression="1 2 3", next_run_at=ago(20))
+    p.task(5, enabled=False)
+    p.task(6, queue_name="other")
+    p.task(7, next_run_at=ago(-50))
+    p.task(8, cron_expression="solar:sunset 52.5 13.4 -15m", next_run_at=ago(10))
+    p.do("next_run", queues=["q", "other"])
+    p.do("next_run", queues=["none"])
+    p.do("next_run", queues=[])
+    p.do("run_due", queues=["q"])
+    p.do("run_due", queues=["q"])
+    p.do("run_due", queues=[])
+    p.do("claim", queues=["q"], worker_id=ME)
+
+
+def test_interval_and_once_tasks(cell):
+    p = cell.begin()
+    if not p.django:
+        return
+    p.task(1, schedule_type="interval", interval=5, interval_unit="minutes", task_kwargs={"x": 1}, cron_expression="")
+    p.task(2, schedule_type="once", cron_expression="")
+    p.task(3, schedule_type="interval", interval=0, interval_unit="hours", cron_expression="")
+    p.task(4, schedule_type="interval", interval=2, interval_unit="fortnights", cron_expression="")
+    p.do("run_due", queues=["q"])
+    p.do("run_due", queues=["q"])
+
+
+def test_repair(cell):
+    p = cell.begin()
+    p.job(1, ready=False)
+    p.job(2, ready=False, queue_name="r")
+    p.job(3, ready=False)
+    p.attempt(3)
+    p.job(4)
+    p.attempt(4)
+    p.insert("job_ready", slot=1, job_id=77, queue_name="q", priority=0, created_at=ago(9), scheduled_at=None)
+    p.job(5, status="success", ready=False, finished_at=ago(100))
+    p.job(6, status="failed", ready=False, finished_at=ago(100), error="e")
+    p.job(7, status="failed", ready=False, finished_at=ago(100), termination_reason="retry_pending")
+    p.job(8, status="failed", ready=False, finished_at=ago(100), termination_reason="timeout")
+    p.job(9, parent_job_id=8)
+    p.job(10, status="archived", ready=False, finished_at=ago(10))
+    p.job(11, status="success", ready=False)
+    p.job(12, dependencies=[5], ready=False)
+    p.job(13, dependencies=[404], ready=False)
+    p.job(14, dependencies=[1], ready=False)
+    for job, dep in ((12, 5), (13, 404), (14, 1)):
+        p.insert("job_blocked", job_id=job, dependency_id=dep, created_at=ago(1000 - job), blocked_at=ago(50))
+    if p.django:
+        p.job(15, status="success", ready=False, finished_at=ago(100), webhook_url="http://x")
+        p.job(16, status="success", ready=False, finished_at=ago(100), webhook_url="http://x", webhook_retries=3)
+    p.do("repair", queues=["q"])
+    p.do("repair")
+    p.do("repair", after=13)
+
+
+def test_repair_by_pages(cell):
+    p = cell.begin()
+    p.job(1)
+    for i in range(1000, 1205):
+        p.job(i, ready=False, dependencies=[1], created_at=ago(50))
+        p.insert("job_blocked", job_id=i, dependency_id=1, created_at=ago(50), blocked_at=ago(50))
+    first = p.do("repair")
+    assert first["cursor"] == 1199
+    p.do("repair", after=first["cursor"])
+
+
+def zombie_scene(p):
+    gone = 2**22 + 1
+    here, dead = p.worker(1, node_id="node-a", pid=gone), p.worker(2, status="dead")
+    silent, fine = p.worker(3, last_heartbeat=ago(95.5)), p.worker(4, current_job_id=999, status="busy")
+    for n, (worker, pid, age) in enumerate([(here, gone, 5), (here, 1, 5), (dead, 7, 5), (silent, 7, 5), (fine, 7, 500), (None, 7, 500), (None, 7, 5), (UUID(int=99), 7, 500)], 1):
+        p.job(n, ready=False, max_retries=2, version=n, **({"webhook_url": "http://x"} if p.django and n == 3 else {}))
+        p.attempt(n, worker_id=worker, worker_pid=pid, claimed_at=ago(age))
+    p.job(9, dependencies=[3], ready=False)
+    p.insert("job_blocked", job_id=9, dependency_id=3, created_at=ago(991), blocked_at=ago(50))
+    p.job(10, queue_name="r", ready=False)
+    p.attempt(10, worker_id=dead)
+    for k in range(3):
+        p.attempt(3, token=f"old{k}", claimed_at=ago(900 + k), finished_at=ago(800), outcome="abandoned")
+
+
+def test_zombies_fail(cell):
+    p = cell.begin(alive_timeout=30)
+    zombie_scene(p)
+    p.do("zombies", queues=["q"])
+    p.do("zombies")
+    p.do("zombies")
+
+
+def test_zombies_are_requeued(cell):
+    p = cell.begin(alive_timeout=30)
+    zombie_scene(p)
+    p.do("zombies", acks_late=True, max_requeues=3)
+    p.do("claim", queues=["q"], worker_id=ME)
+
+
+def test_old_attempts_are_abandoned_with_the_job(cell):
+    p = cell.begin()
+    p.job(1)
+    p.attempt(1, id=70, token="a", claimed_at=ago(50))
+    p.attempt(1, id=71, token="b", claimed_at=ago(40))
+    p.do("success", job_id=1, output="", attempt_id=71, token="b")
+    p.job(2)
+    p.attempt(2, id=72, token="a", claimed_at=ago(50))
+    p.attempt(2, id=73, token="b", claimed_at=ago(40))
+    p.do("failed", job_id=2, error="x", attempt_id=73, token="b")
+
+
+def test_settling_a_webhook(cell):
+    p = cell.begin()
+    if not p.django:
+        return
+    p.job(1, status="success", ready=False, finished_at=ago(5), webhook_url="http://x", webhook_status="delivered")
+    p.job(2)
+    p.do("settle_webhook", job_id=1)
+    p.do("settle_webhook", job_id=2)
+
+
+def test_schema(cell):
+    p = cell.begin()
+    p.do("schema")
+    for table in ("job_history", "job_ready", "job_blocked", "job_attempt"):
+        for s in p.sides:
+            s.db.execute(f"ALTER TABLE sqlery_{table} RENAME TO hidden_{table}")
+        try:
+            answers = [s.send({"op": "schema"})["result"] for s in p.sides]
+        finally:
+            for s in p.sides:
+                s.db.execute(f"ALTER TABLE hidden_{table} RENAME TO sqlery_{table}")
+        assert answers[0]["error"] == answers[1]["error"] and answers[0]["type"] == answers[1]["code"]
+
+
+def test_rotation(cell):
+    p = cell.begin(rotation=True, rotation_interval=1.0, rotation_batch=3)
+    for i in range(1, 9):
+        p.job(i)
+    for _ in range(3):
+        p.do("rotate")
+        p.do("release", job_id=404)
+        for s in p.sides if p.pg else ():
+            s.db.execute("SELECT setval('sqlery_ready_switch_ts_seq', 5)")
+    finished_with_retry(p, 20)
+    p.do("retry", job_id=20)
+    claim_all(p)

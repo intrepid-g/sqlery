@@ -22,6 +22,12 @@ SETTINGS = {
     "TAG_RATE_LIMITS": opening.get("tag_rates", {}),
     "WORKER_ALIVE_TIMEOUT": opening.get("alive_timeout", 30),
     "READY_ROTATION_ENABLED": opening.get("rotation", False),
+    "READY_ROTATION_INTERVAL": opening.get("rotation_interval", 60),
+    "READY_ROTATION_DRAIN_BATCH": opening.get("rotation_batch", 1000),
+    "SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS": opening.get("staging_days", 1.0),
+    "SQLERY_PG_NOTIFY": opening.get("pg_notify", False),
+    "RETRY_BACKOFF_MAX": opening.get("retry_backoff_max"),
+    "SCHEDULER_JITTER_SECONDS" if DJANGO else "scheduler_jitter_seconds": opening.get("scheduler_jitter", 0),
     **opening.get("settings", {}),
 }
 
@@ -133,6 +139,54 @@ def reap(r):
     return pool.cleanup_dead_workers()
 
 
+def retry(r):
+    """Today's worker, with a task that declares the retry options of the request."""
+    from types import SimpleNamespace
+
+    from sqlery.core import retry as policy
+    from sqlery.core.worker import JobExecutor
+
+    task = SimpleNamespace(retry_backoff_max=r.get("backoff_max"), retry_jitter=r.get("jitter"))
+    policy._load_task = lambda job: task
+    before = backend.get_latest_retry(r["job_id"])
+    return made(JobExecutor(backend)._retry_job(backend.get_job_by_id(r["job_id"]), countdown=r.get("countdown")), before is not None)
+
+
+def made(job, existed=False):
+    return {"id": job.id, "created_at": iso(job.created_at), "staged": not hasattr(job, "status"), "existed": existed}
+
+
+def run_due(queues):
+    from sqlery.core.scheduler import Scheduler
+
+    scheduler = Scheduler(backend)
+    scheduler.maintain_ready_queue = lambda queues: {}
+    scheduler._rotator.tick = lambda: {}
+    return [made(job) for job in scheduler.run_due_tasks(queues)]
+
+
+def repair(r):
+    with backend.idle_transaction():
+        return backend.maintain_ready_queue(r.get("queues") or None, after_job_id=r.get("after", 0))
+
+
+def zombies(r):
+    from sqlery.core import daemon
+
+    daemon.liveness.resolve_crash_policy = lambda path: (r.get("acks_late", False), False, r.get("max_requeues", 3))
+    count = daemon.DaemonManager._fail_zombie_running_jobs(backend, queue_names=r.get("queues"), concurrent_workers=True)
+    Log.lines[:] = [x for x in Log.lines if not x[2].startswith("Cleaned up")]  # the caller's line
+    return count
+
+
+def schema():
+    from sqlery.core import attempts, history, ready
+
+    attempts.require_attempt_table(backend)
+    ready.require_ready_tables(backend)
+    history.require_history_table(backend)
+
+
 def can_execute(r):
     from sqlery.core.claiming import queue_locked
 
@@ -195,6 +249,31 @@ def call(r):
         ]  # fmt: skip
     elif op == "reap":
         return reap(r)
+    elif op == "retry":
+        return retry(r)
+    elif op == "pending_retry":
+        return [j.id for j in backend.get_jobs_pending_retry(r.get("older_than", 60), r.get("limit", 100))]
+    elif op == "run_due":
+        return run_due(queues)
+    elif op == "next_run":
+        return iso(backend.next_scheduled_run_at(queues))
+    elif op == "repair":
+        return repair(r)
+    elif op == "zombies":
+        return zombies(r)
+    elif op == "rotate":
+        from sqlery.core.rotation import Rotator
+
+        Rotator().tick()
+    elif op == "partitions":
+        from sqlery.core.maintenance import partition_tick
+
+        return partition_tick(backend)
+    elif op == "schema":
+        schema()
+    elif op == "settle_webhook":
+        job = backend.QueuedJob.objects.get(id=job_id)
+        return bool(job.settle_finished())
     elif op == "lease":
         return backend.claim_queue_leases(queues, r["holder"], opening["node_id"], opening["pid"], r.get("ttl", 10))
     elif op == "renew":
