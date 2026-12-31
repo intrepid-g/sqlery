@@ -726,6 +726,23 @@
     "django.postgresql": "UPDATE \"sqlery_job_attempt\" SET \"child_pid\" = :child_pid WHERE (\"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"job_id\" = :job_id)"
    }
   },
+  "attempt.unstarted": {
+   "doc": "Open attempts of a worker without a child, claimed at or after a time (#105).",
+   "params": {
+    "worker_id": {
+     "type": "uuid"
+    },
+    "since": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_job_attempt.id, sqlery_job_attempt.job_id, sqlery_job_attempt.token FROM sqlery_job_attempt WHERE sqlery_job_attempt.worker_id = :worker_id::UUID AND sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.child_pid IS NULL AND sqlery_job_attempt.claimed_at >= :since::TIMESTAMP WITH TIME ZONE",
+    "standalone.sqlite": "SELECT sqlery_job_attempt.id, sqlery_job_attempt.job_id, sqlery_job_attempt.token FROM sqlery_job_attempt WHERE sqlery_job_attempt.worker_id = :worker_id AND sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.child_pid IS NULL AND sqlery_job_attempt.claimed_at >= :since",
+    "django.sqlite": "SELECT \"sqlery_job_attempt\".\"id\" AS \"id\", \"sqlery_job_attempt\".\"job_id\" AS \"job_id\", \"sqlery_job_attempt\".\"token\" AS \"token\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"child_pid\" IS NULL AND \"sqlery_job_attempt\".\"claimed_at\" >= :since AND \"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"worker_id\" = :worker_id)",
+    "django.postgresql": "SELECT \"sqlery_job_attempt\".\"id\" AS \"id\", \"sqlery_job_attempt\".\"job_id\" AS \"job_id\", \"sqlery_job_attempt\".\"token\" AS \"token\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"child_pid\" IS NULL AND \"sqlery_job_attempt\".\"claimed_at\" >= :since AND \"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"worker_id\" = :worker_id)"
+   }
+  },
   "blocked.add": {
    "doc": "Move to the blocked set: one row per dependency.",
    "params": {

@@ -75,6 +75,13 @@ priv fn resolve_worker(mut s: Store, worker_id: str) -> Option<WorkerRow> needs 
     one_worker(mut s, "worker.by_address", address(where.0, where.1))?
 }
 
+/// `_attempt_worker_id`: the worker row that this worker's attempts name.
+priv fn attempt_owner(mut s: Store, worker_id: str) -> Option<std.Uuid> needs { db.Native } fails { db.Error } {
+    if ephemeral(worker_id) { return .None }
+    if !django(s) { return .Some(worker_key(worker_id)) }
+    if resolve_worker(mut s, worker_id)? is .Some(w) { .Some(w.id) } else { .None }
+}
+
 priv fn insert_worker(mut s: Store, id: std.Uuid, node: str, pid: i64, beat: Beat) needs { db.Native, std.sys.Clock } fails { db.Error } {
     let now = db.Timestamp.now()
     let _ = q(mut s, "worker.insert", [

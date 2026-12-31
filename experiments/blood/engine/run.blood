@@ -110,6 +110,7 @@ priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
     w.turn(0.0, false)
     w.check_beat()
     w.connected()?
+    w.release_lost_claim()?
     let pending = Pending {}
     let (job, trouble) = w.shared(mut pending)?
     w.collect()
@@ -121,6 +122,7 @@ priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
     if trouble is .Some(e) { fail e.clone() }
 
     let .Some(job) = move job else {
+        w.claim_since = .None
         if w.hot && w.quick_retries < CLAIM_RETRIES && w.ready_remains() {
             w.quick_retries += 1
             let pause = 0.01 * (1u64 << (w.quick_retries - 1).to_u64()).to_f64()
@@ -140,13 +142,27 @@ priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
     if !store.can_execute_job(mut w.db, job)? {
         w.log(INFO, "Worker ${w.worker_id}: Job ${job.id} blocked by running job (allow_parallel=${if job.allow_parallel { "True" } else { "False" }}) - releasing")
         let _ = store.release_job(mut w.db, job.id)?
+        w.claim_since = .None
         w.collect()
         w.beat("idle", .None)
         w.hot = w.rest()
         return
     }
     w.collect()
+    w.claim_since = .None // from here on the job may have started
     w.run_claimed(move job)?
+}
+
+/// Puts back a job whose claim ended in an error although it was stored (#105). Whatever this worker
+/// started before is older than that claim. Costs nothing after a normal one.
+priv fn Worker.release_lost_claim(mut w: Worker) needs { World } fails { db.Error } {
+    let .Some(since) = w.claim_since else { return }
+    let id = w.worker_id.clone()
+    for job in store.release_unstarted_claims(mut w.db, id, since)? {
+        w.log(WARNING, "Worker ${w.worker_id}: job $job was claimed but never started (the claim's confirmation was lost); released it")
+    }
+    w.collect()
+    w.claim_since = .None
 }
 
 priv fn Worker.run_claimed(mut w: Worker, move job: store.Job) needs { World } fails { db.Error } {
@@ -195,6 +211,7 @@ priv fn Worker.shared(mut w: Worker, mut pending: Pending) -> (Option<store.Job>
     if w.may_claim() {
         try {
             w.connected()?
+            w.claim_since = .Some(db.Timestamp.now())
             job = w.claim()?
         } catch { e => { trouble = .Some(e.clone()) } }
     }

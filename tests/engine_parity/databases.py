@@ -50,10 +50,15 @@ class Database:
     name: str  # database name, or file path
     pg_url: str | None = None
     _conn: object = field(default=None, repr=False)
+    proxy_port: int | None = None  # the workers go through a proxy on this port, not the harness
 
     def env(self) -> dict[str, str]:
         if self.mode == "standalone":
             url = self.dsn if self.kind == "pg" else f"sqlite:///{self.name}"
+            if self.proxy_port:
+                p = urlparse(url)
+                login = p.netloc.rpartition("@")[0]
+                url = p._replace(netloc=f"{login}@127.0.0.1:{self.proxy_port}").geturl()
             return {"SQLERY_DATABASE_URL": url}
         if self.kind == "pg":
             p = urlparse(self.pg_url)
@@ -62,8 +67,8 @@ class Database:
                 "NAME": self.name,
                 "USER": unquote(p.username or ""),
                 "PASSWORD": unquote(p.password or ""),
-                "HOST": p.hostname or "",
-                "PORT": str(p.port or ""),
+                "HOST": "127.0.0.1" if self.proxy_port else p.hostname or "",
+                "PORT": str(self.proxy_port or p.port or ""),
                 "CONN_MAX_AGE": 600,
             }
         else:

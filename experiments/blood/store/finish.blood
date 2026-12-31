@@ -475,6 +475,30 @@ pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys
     true
 }
 
+/// Puts back the jobs this worker claimed at or after `since` and never gave to a child: a claim was
+/// stored although its COMMIT got no answer (#105). The ids of the released jobs.
+pub fn release_unstarted_claims(mut s: Store, worker_id: str, since: db.Timestamp) -> Vec<i64> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let released: Vec<i64> = []
+    let .Some(owner) = attempt_owner(mut s, worker_id)? else { return released }
+    begin(mut s)?
+    errdefer undo(mut s)
+    let found = q(mut s, "attempt.unstarted", [("worker_id", .Uuid(owner)), ("since", .Time(since))])?
+    for i in 0..found.len() {
+        let id = found.int(i, 1)?
+        let job = one_job(mut s, if django(s) { "job.queued_by_id" } else { "job.by_id" }, [("job_id", .Int(id))])?
+        // Closing this one attempt is the arbiter, as in release_job.
+        let closed = q(mut s, "attempt.close", [("attempt_id", .Int(found.int(i, 0)?)), ("token", .Text(found.text(i, 2)?)), ("now", .Time(db.Timestamp.now())), ("outcome", .Text("abandoned"))])?.affected
+        if closed == 1 && job is .Some(j) {
+            if j.status == "queued" {
+                add_ready(mut s, [j.clone()], false)?
+                released.push(id)
+            }
+        }
+    }
+    commit(mut s)?
+    released
+}
+
 /// Clause ZS-6 of `contract/zombie_sweep.py`: true puts a crashed job back in the queue, false fails it.
 pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool {
     policy.acks_late && (!child_crash || policy.reject_on_worker_lost) && abandoned < policy.max_crash_requeues

@@ -98,6 +98,11 @@ priv fn query_text(name: str, target: Target) -> str {
             .StandalonePostgres => r#"UPDATE sqlery_job_attempt SET child_pid=`child_pid`::INTEGER WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.job_id = `job_id`::BIGINT"#
             .StandaloneSqlite => r#"UPDATE sqlery_job_attempt SET child_pid=`child_pid` WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.job_id = `job_id`"#
         }
+        "attempt.unstarted" => match target {
+            .DjangoPostgres | .DjangoSqlite => r#"SELECT "sqlery_job_attempt"."id" AS "id", "sqlery_job_attempt"."job_id" AS "job_id", "sqlery_job_attempt"."token" AS "token" FROM "sqlery_job_attempt" WHERE ("sqlery_job_attempt"."child_pid" IS NULL AND "sqlery_job_attempt"."claimed_at" >= `since` AND "sqlery_job_attempt"."finished_at" IS NULL AND "sqlery_job_attempt"."worker_id" = `worker_id`)"#
+            .StandalonePostgres => r#"SELECT sqlery_job_attempt.id, sqlery_job_attempt.job_id, sqlery_job_attempt.token FROM sqlery_job_attempt WHERE sqlery_job_attempt.worker_id = `worker_id`::UUID AND sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.child_pid IS NULL AND sqlery_job_attempt.claimed_at >= `since`::TIMESTAMP WITH TIME ZONE"#
+            .StandaloneSqlite => r#"SELECT sqlery_job_attempt.id, sqlery_job_attempt.job_id, sqlery_job_attempt.token FROM sqlery_job_attempt WHERE sqlery_job_attempt.worker_id = `worker_id` AND sqlery_job_attempt.finished_at IS NULL AND sqlery_job_attempt.child_pid IS NULL AND sqlery_job_attempt.claimed_at >= `since`"#
+        }
         "blocked.add" => match target {
             .DjangoPostgres => r#"INSERT INTO "sqlery_job_blocked" ("job_id", "dependency_id", "created_at", "blocked_at") VALUES `{rows}` ON CONFLICT DO NOTHING"#
             .DjangoSqlite => r#"INSERT OR IGNORE INTO "sqlery_job_blocked" ("job_id", "dependency_id", "created_at", "blocked_at") VALUES `{rows}`"#

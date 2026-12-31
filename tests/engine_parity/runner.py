@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .databases import Database, Factory, base_env
+from .proxy import LostAnswer
 from .snapshot import ZONE, Names, as_time, diff, take
 
 REFERENCE = [sys.executable, "-m", "parity_worker"]
@@ -612,6 +613,18 @@ class Run:
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
             " WHERE datname = current_database() AND pid <> pg_backend_pid()"
         )
+
+    @contextmanager
+    def lost_claim_answer(self) -> Iterator[LostAnswer]:
+        """Workers started inside lose their connection after the COMMIT of their first claim,
+        before its answer reaches them."""
+        proxy = LostAnswer(self.db.pg_url, b"sqlery_job_attempt")
+        self.db.proxy_port = proxy.port
+        try:
+            yield proxy
+        finally:
+            self.db.proxy_port = None
+            proxy.close()
 
     @contextmanager
     def outage(self, spare: int = 0) -> Iterator[None]:

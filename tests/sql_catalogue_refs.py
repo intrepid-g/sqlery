@@ -217,6 +217,13 @@ def standalone_statements(dialect_name: str) -> dict:
     q["attempt.open_of_jobs"] = attempt_sql.open_attempts_stmt([P("job_ids")])
     q["attempt.running_ids"] = ready_sql.open_attempt_job_ids_stmt([P("job_ids")])
     q["attempt.close"] = attempt_sql.close_exact_stmt(handle, P("outcome"), now)
+    q["attempt.unstarted"] = (
+        select(JobAttempt.id, JobAttempt.job_id, JobAttempt.token)
+        .where(JobAttempt.worker_id == P("worker_id"))
+        .where(JobAttempt.finished_at.is_(None))
+        .where(JobAttempt.child_pid.is_(None))
+        .where(JobAttempt.claimed_at >= P("since"))
+    )
     q["attempt.close_open"] = (
         update(JobAttempt)
         .where(JobAttempt.job_id == job_id)
@@ -926,6 +933,11 @@ def django_calls(vendor: str) -> dict:
         "attempt.close": lambda: attempts.filter(
             id=v["attempt_id"], token=v["token"], **is_open
         ).update(finished_at=now, outcome=v["outcome"]),
+        "attempt.unstarted": lambda: list(
+            attempts.filter(worker_id=v["worker_id"], child_pid__isnull=True,
+                            claimed_at__gte=v["since"], **is_open)
+            .values_list("id", "job_id", "token")
+        ),
         "attempt.close_open": lambda: attempts.filter(job_id=job_id, **is_open).update(
             finished_at=now, outcome=v["outcome"]
         ),

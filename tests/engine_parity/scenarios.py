@@ -1018,6 +1018,18 @@ def connections_cut_while_running(run: Run):
     run.note("executions", len(run.events("start", "hit")))
 
 
+@scenario("DBCON-1", kinds=PG)
+def claim_whose_answer_is_lost(run: Run):
+    """#105: the claim is stored, but the worker only sees its connection die."""
+    run.job("hit", "ok")
+    with run.lost_claim_answer() as proxy:
+        worker = run.worker()
+        run.wait("the answer to the claim to be lost", proxy.lost.is_set, 20)
+        run.wait_done(timeout=20)
+        worker.stop()
+    run.note("executions", len(run.events("start")))
+
+
 def _cut_and_call_back(run: Run, **fields):
     """Each job loses the connections during its body. ``late``: a beat notices before it ends."""
     run.worker()
