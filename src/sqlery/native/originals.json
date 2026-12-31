@@ -6710,7 +6710,7 @@
  },
  "sqlery.django_sqlery.models": {
   "=analysis": {
-   "source": "ad260d67b1ca69dd365c19c6a4deb76640c5730506a8331d954144dd1a03e912",
+   "source": "49eecdcc5920c97f05fe8d3f6d24be80cf68a651ff22448487a3ae8593b9c5b8",
    "stores": {
     "": [
      "ConcurrentModificationError",
