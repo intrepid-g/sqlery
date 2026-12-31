@@ -10,6 +10,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+from .approved import unapproved
 from .runner import SCENARIOS, Engine
 from .suite import Suite, cells
 
@@ -53,6 +54,10 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "fires_cron_twice": ("cron_fires_once",),
     "reads_policy_in_helper": ("crash_import_child", "crash_import_both"),
     "imports_before_fork": ("crash_import_child",),
+    "exit_zero_is_success": ("child_exits_zero",),
+    "counts_tags_once": ("tag_limit_race",),
+    "shortens_database_errors": ("outcome_refused_by_server",),
+    "keeps_failed_claim": ("expired_webhook_of_failed_claim",),
 }
 
 
@@ -62,6 +67,10 @@ def hunt(suite: Suite, reference: Engine, args) -> int:
     for name, wanted in EXPECT.items():
         for spec, mode, kind in cells(args.modes.split(","), args.dbs.split(",")):
             label = f"{name}/{spec.id}[{mode}-{kind}]"
+            if (name, mode) == ("shortens_database_errors", "django"):
+                continue  # Django quotes no statement
+            if (name, kind) == ("keeps_failed_claim", "pg"):
+                continue  # PostgreSQL itself commits nothing after an error
             if spec.id in wanted and re.search(args.k, label):
                 work.append((label, name, SCENARIOS[spec.id], mode, kind))
     escaped, caught, unknown = [], 0, []
@@ -83,6 +92,8 @@ def hunt(suite: Suite, reference: Engine, args) -> int:
             )
             return
         found = expected.compare(suite.once(spec, mode, kind, [broken]))
+        if suite.native and not unapproved(spec, found):
+            found = []  # what approved.py allows the native engine must not hide a mutant
         if found:
             caught += 1
             print(f"CAUGHT  {label}: {found[0].splitlines()[0][:220]}", flush=True)

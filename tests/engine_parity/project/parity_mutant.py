@@ -520,6 +520,70 @@ def imports_before_fork():
     _wrap(WorkerProcess, "_execute_claimed", early)
 
 
+@mutant
+def exit_zero_is_success():
+    """Takes a child that ends with status 0 for one that reported its job (before #78)."""
+    from sqlery.core.worker import WorkerProcess
+
+    WorkerProcess._reported = property(lambda self: True, lambda self, value: None)
+
+
+@mutant
+def counts_tags_once():
+    """Does not count a tag's jobs again under SQLite's write lock (before #90)."""
+
+    def make(real):
+        def once(self, session, job, now, limits):
+            seen = self.__dict__.setdefault("_parity_counted", [None])
+            if seen[0] == job.id:
+                seen[0] = None
+                return False
+            limited = real(self, session, job, now, limits)
+            seen[0] = None if limited else job.id
+            return limited
+
+        return once
+
+    _wrap(_backend(), "_tag_limited", make)
+
+
+@mutant
+def shortens_database_errors():
+    """Stores a refusal by the database without SQLAlchemy's statement and values."""
+    from sqlalchemy.exc import StatementError
+
+    StatementError._sql_message = lambda self: self._message()
+
+
+@mutant
+def keeps_failed_claim():
+    """Commits what a claim did before it failed."""
+    import contextlib
+
+    from django.db import transaction
+
+    from sqlery.django_sqlery import backend
+
+    real = backend.DjangoBackend.idle_transaction
+
+    @contextlib.contextmanager
+    def idle_transaction(self):
+        if not getattr(self._idle, "depth", 0):
+            with real(self):
+                yield
+        else:
+            self._idle.depth += 1
+            try:
+                yield
+            except Exception:
+                transaction.set_rollback(False)  # the claim asked for it
+                raise
+            finally:
+                self._idle.depth -= 1
+
+    backend.DjangoBackend.idle_transaction = idle_transaction
+
+
 def main() -> None:
     name = sys.argv[1]
     from sqlery.core import worker_runner

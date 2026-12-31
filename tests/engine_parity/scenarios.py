@@ -409,7 +409,7 @@ def child_crashes(run: Run):
 
 @scenario("CRASH-9")
 def child_exits_zero(run: Run):
-    """A child that ends with status 0 without a result: today the job stays running (bug B1)."""
+    """A child that ends with status 0 before it reported the job is a crash (#78, bug B1)."""
     run.job("exit0", "hard_exit", kwargs={"code": 0})
     run.job("after", "ok", priority=-1)
     run.worker()
