@@ -97,8 +97,9 @@ for part in "${parts[@]}"; do
                 $(grep -lE "SQLERY_TEST_PG_URL|postgres" $(shard "$i" no-chaos)) \
                 -m "not postgres" --timeout=180
         done
-        # These look at Django's own database, which has to be PostgreSQL for them.
-        run hidden-django pg "${django_pg[@]}" -- tests/test_claim_blocked_scan.py \
+        # These look at Django's own database, which has to be PostgreSQL for them. "own", because
+        # their SQLite cells rightly skip with "needs PostgreSQL".
+        run hidden-django own "${django_pg[@]}" -- tests/test_claim_blocked_scan.py \
             tests/test_locked_queue_scan_66.py tests/test_version_locking.py \
             tests/test_worker_conn_reuse_169.py tests/unit/test_django_backend.py --timeout=180 ;;
     libsql) run libsql - -- tests/test_libsql_backend.py --timeout=120 ;;
