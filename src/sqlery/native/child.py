@@ -105,7 +105,12 @@ class ParentBackend:
         if result != "stored":
             error = refused(reply.get("error_type") or "Exception", reply.get("error") or "")
             cause = reply.get("cause")
-            raise error from (refused(cause["type"], cause["text"]) if cause else None)
+            if cause is None:
+                raise error
+            try:
+                raise refused(cause["type"], cause["text"])
+            except Exception as driver_error:  # raised, so that it prints with a traceback too
+                raise error from driver_error
 
     # --- outcomes ---
 

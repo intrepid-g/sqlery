@@ -189,6 +189,7 @@ def test_rejected_output_becomes_a_failure(rig):
     assert kind == wire.OUTCOME and not body["ok"] and body["error"] == "no NUL"
     assert "django.db.utils.DataError: no NUL" in body["traceback"]
     assert "psycopg.DataError: no NUL" in body["traceback"]
+    assert body["traceback"].count("Traceback (most recent call last):") == 2
     child.send(wire.STORED, refusal)  # nor can the failure be stored
     assert child.receive() == (wire.DONE, {**DONE, "exit": 1})
 
