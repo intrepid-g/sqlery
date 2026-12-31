@@ -110,6 +110,11 @@ def gated(tag="gated", name="body", value="passed"):
     return value
 
 
+def gated_failure(tag="gated_failure", name="body"):
+    gated(tag, name)
+    raise ValueError("failed behind the gate")
+
+
 def sleeper(tag="sleeper", seconds=60):
     emit("start", tag=tag)
     time.sleep(seconds)

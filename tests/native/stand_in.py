@@ -334,7 +334,7 @@ def make_worker(host: Host):
     """The worker process, with jobs running in the host's children."""
     from sqlery.compat import JobFencingError
     from sqlery.core.attempts import attempt_of
-    from sqlery.core.db_resilience import is_connection_lost
+    from sqlery.core.db_resilience import discard_connections, is_connection_lost
     from sqlery.core.retry import is_retry_pending  # noqa: F401
     from sqlery.core.worker import WorkerProcess
     from sqlery.native import wire
@@ -455,14 +455,21 @@ def make_worker(host: Host):
             return code is not None, code
 
         def _store(self, job, body: dict, state: dict) -> dict:
-            lost = False
+            lost = body.get("connection_lost", False)
+            renewed = False
 
             def store():
-                nonlocal lost
+                nonlocal lost, renewed
                 try:
                     return self._store_once(job, body)
                 except Exception as e:
-                    lost = lost or is_connection_lost(e)
+                    if not is_connection_lost(e):
+                        raise
+                    if not renewed:  # this process' own connection: one new one is no loss
+                        renewed = True
+                        discard_connections()
+                        return store()
+                    lost = True
                     raise
 
             self.storing_for_child = job.id
