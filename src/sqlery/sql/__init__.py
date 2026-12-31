@@ -37,6 +37,16 @@ def _identity(value):
     return value
 
 
+def _written(kind: str, value: Any) -> str:
+    """A table name or string literal as SQL text: DDL takes no parameters."""
+    quote = '"' if kind == "identifier" else "'"
+    return quote + str(value).replace(quote, quote * 2) + quote
+
+
+# Parameter types that become part of the text instead of a placeholder.
+_WRITTEN = ("identifier", "literal")
+
+
 class Statement:
     """One query of the catalogue, ready for one driver.
 
@@ -84,6 +94,7 @@ class Statement:
             for m in _TOKEN.finditer(text)
             if m.group("list") or m.group("repeat")
         ]
+        self._named = [n for n, p in self._types.items() if p["type"] in _WRITTEN]
         self._cache: dict[tuple, tuple[str, list]] = {}
         if not self._varying:
             self._sql, self._slots = self._render({})
@@ -104,6 +115,8 @@ class Statement:
                         expand(row, name, i) for i in range(lengths[name])
                     )
                 name = match.group("name")
+                if name in self._named:
+                    return match.group(0)
                 mark = self._placeholder + (match.group("cast") or "")
                 encode = self._encoder(name)
                 if match.group("list"):
@@ -136,6 +149,9 @@ class Statement:
             sql, slots = cached
         else:
             sql, slots = self._sql, self._slots
+        for name in self._named:
+            text = _written(self._types[name]["type"], params[name])
+            sql = re.sub(rf"(?<!:):{name}\b", lambda _, text=text: text, sql)
         fixed = self._fixed
         args = []
         for name, index, field, encode in slots:
