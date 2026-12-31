@@ -35,7 +35,7 @@ class RQCompatJob:
 
     RQ callbacks see ``job.id`` as the string id given at enqueue time. In sqlery that string
     is ``job.job_name``; ``job.id`` is the integer primary key. This wrapper proxies every
-    attribute to the real job but returns ``job_name`` (falling back to ``str(pk)``) for ``.id``.
+    attribute to the real job but returns ``job_name`` (falling back to the primary key) for ``.id``.
     """
 
     def __init__(self, job):
@@ -47,8 +47,8 @@ class RQCompatJob:
         name = getattr(job, "job_name", None)
         if name:
             return name
-        pk = getattr(job, "pk", None)  # Django models; SQLModel rows only have ``id``
-        return str(pk if pk is not None else job.id)
+        # Old: str(job.pk), in Django the text of the composite key (created_at, id) (#85)
+        return str(job.id)
 
     def __getattr__(self, name):
         return getattr(object.__getattribute__(self, "_job"), name)

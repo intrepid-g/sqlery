@@ -96,10 +96,8 @@ class Dependency:
         for item in self.dependencies:
             if isinstance(item, Job):
                 ids.append(item.id)
-            elif hasattr(item, "pk") and item.pk is not None:
-                ids.append(str(item.pk))
-            elif hasattr(item, "id") and item.id is not None:
-                ids.append(str(item.id))
+            elif _pk_of(item) is not None:  # Old: item.pk, else item.id (#85)
+                ids.append(str(_pk_of(item)))
             else:
                 ids.append(str(item))
         return ids
@@ -132,9 +130,12 @@ def get_current_job():
 
 
 def _pk_of(qj: Any) -> int | None:
-    if hasattr(qj, "pk") and qj.pk is not None:
-        return qj.pk
-    return getattr(qj, "id", None)
+    """The job's integer id. A Django job's ``pk`` is the composite (created_at, id)."""
+    # Old: return qj.pk  (a tuple for Django jobs, #85)
+    pk = getattr(qj, "pk", None)
+    if isinstance(pk, tuple):
+        return pk[-1]
+    return pk if pk is not None else getattr(qj, "id", None)
 
 
 class Job:

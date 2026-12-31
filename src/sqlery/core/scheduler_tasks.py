@@ -19,7 +19,7 @@ class _RQCompatJob:
     enqueue time. In sqlery, that string lives in job.job_name while job.id
     is an auto-incrementing integer PK. This wrapper proxies all attribute
     access to the real job but overrides .id to return job_name (falling
-    back to str(pk) when no job_name was set).
+    back to str(id) when no job_name was set).
     """
 
     def __init__(self, job):
@@ -28,7 +28,7 @@ class _RQCompatJob:
     @property
     def id(self):
         job = object.__getattribute__(self, '_job')
-        return job.job_name if job.job_name else str(job.pk)
+        return job.job_name if job.job_name else str(job.id)  # Old: job.pk (#85)
 
     def __getattr__(self, name):
         return getattr(object.__getattribute__(self, '_job'), name)
