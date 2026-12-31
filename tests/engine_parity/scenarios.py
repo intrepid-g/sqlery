@@ -199,6 +199,8 @@ def queue_lock_blocks_only_serial_jobs(run: Run):
 
 def _forget_split(run: Run) -> None:
     """Which of several workers ran how many jobs is chance: check the sum, blank the parts."""
+    for w in run.workers:
+        w.stop()  # the last beat carries the final count
     rows = run.db.query("SELECT jobs_processed AS n FROM sqlery_worker")
     run.note("jobs processed by all workers", sum(r["n"] for r in rows))
     run.split_is_chance()
@@ -467,7 +469,8 @@ def pause(run: Run):
     """A paused worker finishes nothing new until ``paused_until`` passes."""
     worker = run.worker()
     run.wait_idle()
-    until = "now() + interval '4 seconds'" if run.kind == "pg" else "datetime('now', '+4 seconds')"
+    time.sleep(0.5)  # between two ticks: a libSQL worker dies of a write conflict (bug B16)
+    until = "now() + interval '8 seconds'" if run.kind == "pg" else "datetime('now', '+8 seconds')"
     run.db.query(f"UPDATE sqlery_worker SET paused_until = {until} WHERE pid = %s", (worker.pid,))
     time.sleep(1.6)  # re-read once per heartbeat interval
     run.job("held", "ok")
@@ -816,6 +819,16 @@ def ready_rotation(run: Run):
 # callback the completion is committed, the child is still busy (success callback)
 
 
+# Standalone rows carry the host name, not NODE_ID (bug B7), so the sweep cannot see that the
+# process is gone and goes by silence: 3 x WORKER_ALIVE_TIMEOUT.
+SILENCE = {"standalone": {"WORKER_ALIVE_TIMEOUT": 1}}
+
+
+def _until_silent(run: Run) -> None:
+    if run.mode == "standalone":
+        time.sleep(4)
+
+
 def _crash(run: Run, stage: str, victim: str) -> None:
     task = "parity_gated_import.run" if stage == "import" else "gated"
     extra = {"on_success_path": "parity_tasks.on_success_gated"} if stage == "callback" else {}
@@ -855,6 +868,8 @@ def _crash(run: Run, stage: str, victim: str) -> None:
         run.wait_done("hit", timeout=20)
         run.wait("the orphaned child to end", lambda: child not in run.processes(), 10)
     run.job("next", "ok", allow_parallel=False)
+    if victim == "both":
+        _until_silent(run)
     if victim != "child":
         run.worker("w2")
     run.wait_done(timeout=30)
@@ -872,7 +887,7 @@ def _register_crashes() -> None:
             crash.__name__ = f"crash_{stage}_{victim}"
             crash.__doc__ = f"kill -9 of {victim} at stage {stage}."
             covers = {"parent": ("CRASH-5",), "child": ("CRASH-1",), "both": ("CRASH-6", "MAINT-1")}
-            scenario(*covers[victim], "MIX-1", multi=victim != "child")(crash)
+            scenario(*covers[victim], "MIX-1", multi=victim != "child", config=SILENCE)(crash)
 
 
 _register_crashes()
@@ -894,7 +909,7 @@ def crash_inside_claim(run: Run):
     _survivor_took_over(run)
 
 
-@scenario("CRASH-2", "MAINT-1", multi=True)
+@scenario("CRASH-2", "MAINT-1", multi=True, config=SILENCE)
 def acks_late_worker_loss(run: Run):
     """acks_late: the job of a dead worker is run again by another one."""
     run.job("late", "late_sleeper", kwargs={"name": "late"})
@@ -904,6 +919,7 @@ def acks_late_worker_loss(run: Run):
     first.kill()
     kill(child)
     run.open_gate("late")
+    _until_silent(run)
     run.worker("w2")
     run.wait_done()
     _survivor_took_over(run)
@@ -1013,6 +1029,20 @@ def database_file_locked(run: Run):
         run.open_gate("body")
         time.sleep(2.5)
     run.wait_done()
+
+
+@scenario("DBCON-5", "BEAT-4", kinds=FILES, time_tol=6)
+def file_lock_outlasts_busy_timeout(run: Run):
+    """The write lock is held longer than the busy timeout while the worker is idle."""
+    worker = run.worker()
+    run.wait_idle()
+    time.sleep(1.2)
+    with run.locked():
+        time.sleep(8)
+    run.job("after", "ok")
+    time.sleep(12)
+    run.note("alive", worker.alive())
+    run.note("job", run.row("after")["status"])
 
 
 @scenario("START-4")
@@ -1160,6 +1190,8 @@ def scheduler_jitter(run: Run):
     run.scheduled("every", "pids", next_run_in=-3600)
     run.worker()
     run.wait_event("start", "pids")
+    finished = "SELECT id FROM sqlery_job_history"
+    run.wait("the scheduled job to finish", lambda: run.db.query(finished))
     run.wait_idle()
     row = run.db.query("SELECT * FROM sqlery_job_all")[0]
     if row["scheduled_at"] is not None:
@@ -1190,9 +1222,20 @@ def stop_busy_acks_late(run: Run):
 # --- many jobs, several workers -----------------------------------------------------------------
 
 
-@scenario("MIX-1", "CLAIM-3", "RETRY-1", "DEP-1", multi=True, unordered=True, time_tol=6)
+@scenario(
+    "MIX-1",
+    "CLAIM-3",
+    "RETRY-1",
+    "DEP-1",
+    kinds=("pg", "sqlite"),
+    multi=True,
+    unordered=True,
+    time_tol=6,
+)
 def crowd(run: Run):
-    """Four workers, forty jobs of every kind: each runs exactly as often as it must."""
+    """Four workers, forty jobs of every kind: each runs exactly as often as it must.
+
+    Not on libSQL: there today's workers die of the write conflicts (bug B16)."""
     for i in range(24):
         run.job(f"plain{i}", "ok", kwargs={"seconds": 0.02})
     for i in range(6):

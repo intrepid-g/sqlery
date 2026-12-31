@@ -197,9 +197,19 @@ class Run:
 
     def configure(self, **extra) -> None:
         """Write the settings file; call it again to change settings for later workers."""
-        config = {**BASE_CONFIG, "LOG_DIR": str(self.workdir / "tmp"), **self.spec.config, **extra}
+        config = {
+            **BASE_CONFIG,
+            "LOG_DIR": str(self.workdir / "tmp"),
+            **self._own_config(),
+            **extra,
+        }
         self.config_path = self.workdir / f"config-{len(self.workers)}.json"
         self.config_path.write_text(json.dumps(config))
+
+    def _own_config(self) -> dict[str, Any]:
+        """The scenario's settings; those under the key ``standalone`` or ``django`` for that mode."""
+        shared = {k: v for k, v in self.spec.config.items() if k not in ("django", "standalone")}
+        return {**shared, **self.spec.config.get(self.mode, {})}
 
     def env(self) -> dict[str, str]:
         return {**base_env(self.workdir, self.config_path), **self.db.env()}
@@ -314,16 +324,16 @@ class Run:
 
     def age_job(self, label: str, seconds: int) -> None:
         """Move a live job's times into the past, as if ``seconds`` had gone by."""
-        for column in ("created_at", "started_at", "finished_at"):
+        times = [("sqlery_queued_job", "id", c) for c in ("started_at", "finished_at")]
+        times += [("sqlery_job_attempt", "job_id", c) for c in ("claimed_at", "finished_at")]
+        for table, key, column in times:  # created_at is part of the primary key: left alone
             if self.kind == "pg":
                 value = f"{column} - interval '{seconds} seconds'"
             else:
                 value = f"strftime('%Y-%m-%d %H:%M:%f', {column}, '-{seconds} seconds')"
-            if column != "created_at":  # part of the primary key and of the partition bounds
-                self.db.query(
-                    f"UPDATE sqlery_queued_job SET {column} = {value} WHERE id = %s",
-                    (self.jobs[label],),
-                )
+            self.db.query(
+                f"UPDATE {table} SET {column} = {value} WHERE {key} = %s", (self.jobs[label],)
+            )
         self.started -= seconds
 
     # --- producing ---------------------------------------------------------------------------

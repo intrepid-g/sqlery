@@ -105,9 +105,23 @@ COMMANDS = {
 }
 
 
+def _disconnect(mode: str) -> None:
+    """Hold no connection between commands: scenarios cut connections and restart the server."""
+    if mode == "django":
+        from django.db import connections
+
+        connections.close_all()
+    else:
+        from sqlery.fastapi_sqlery.database import get_engine
+
+        if get_engine().dialect.name == "postgresql":
+            get_engine().dispose()
+
+
 def main() -> None:
     reply = os.fdopen(int(os.environ["PARITY_CTL_FD"]), "w", buffering=1)
     mode = _setup()
+    _disconnect(mode)
     reply.write(json.dumps({"ready": mode}) + "\n")
     for line in sys.stdin:
         request = json.loads(line)
@@ -115,6 +129,7 @@ def main() -> None:
             answer = {"ok": COMMANDS[request["cmd"]](**request["args"])}
         except Exception as e:
             answer = {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()}
+        _disconnect(mode)
         reply.write(json.dumps(answer) + "\n")
 
 

@@ -22,6 +22,7 @@ To reproduce, run the scenario with today's worker on both sides and look at the
 | B13 | D: `job.id` in a callback is the text of a tuple, `(datetime.datetime(...), 814692263582544285)`, when the job has no `job_name`. The primary key became composite. | `core/execution.py:45` | `callbacks` |
 | B14 | D: the claim writes a `started` registry row that this worker never closes: `exited_at` stays empty and no `finished` / `failed` row follows. The closing code (`core/claiming.py` `release_job`) has no caller here. | `core/claiming.py:546` | `results` |
 | B15 | PostgreSQL: if the error text contains a NUL character, storing the failure fails as well. The job ends as `Child process exited with status 1`; the real error is lost and retries are skipped (B5). | `core/worker.py:488` | `unstorable_results` |
+| B16 | **libSQL: a write conflict can kill the worker** (exit 1). `retry_on_db_error` answers `database is locked` by closing all connections, also when it sits inside a transaction, and calls the function again on the closed one. On SQLite that second call fails with an ordinary error which is logged. The libSQL driver panics instead (`pyo3_runtime.PanicException`, a `BaseException`), which nothing catches. Seen 3 times out of 3 when another process wrote to the worker's row during its tick. | `core/db_resilience.py:110`, `django_sqlery/libsql_backend/base.py:160` | script below |
 
 B8 and B12:
 
@@ -35,6 +36,40 @@ set_config("WORKER_QUEUES", ["mail"])
 initialize(database_url=os.environ["SQLERY_DATABASE_URL"], enable_daemon=False)
 print(get_config("WORKER_QUEUES"))  # ['default']
 print(hasattr(Worker, "delete"))    # False
+```
+
+B16:
+
+```python
+# PYTHONPATH=src NODE_ID=n python this.py sqlery.django_sqlery.libsql_backend
+#   -> PanicException; with django.db.backends.sqlite3 -> ProgrammingError
+import sys, tempfile
+from pathlib import Path
+from django.conf import settings
+
+path = Path(tempfile.mkdtemp()) / "q.db"
+settings.configure(
+    DATABASES={"default": {"ENGINE": sys.argv[1], "NAME": str(path)}},
+    INSTALLED_APPS=["sqlery.django_sqlery"], USE_TZ=True, BASE_DIR=path.parent, DJANGO_SQL_JOBS={},
+)
+import django
+django.setup()
+from django.core.management import call_command
+from django.db import connection
+from sqlery.compat import get_backend
+from sqlery.django_sqlery.models import Worker
+
+call_command("migrate", verbosity=0)
+backend = get_backend()
+backend.update_worker_heartbeat("worker_n_1", "idle")
+other = connection.copy("other")
+with backend.idle_transaction():
+    connection.cursor().execute("COMMIT")
+    connection.cursor().execute("BEGIN")
+    list(Worker.objects.all())                       # reads first, as a tick does
+    with other.cursor() as cur:
+        cur.execute("UPDATE sqlery_worker SET jobs_processed = 1")
+    backend.update_worker_heartbeat("worker_n_1", "idle")
 ```
 
 ## From reading only, not reproduced
