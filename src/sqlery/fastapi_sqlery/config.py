@@ -29,6 +29,9 @@ class StandaloneConfig(Config):
             # Loaded from SQLERY_WORKER_POOL, SQLERY_WORKER_MAX_TASKS_PER_CHILD,
             # SQLERY_WORKER_MAX_MEMORY_PER_CHILD (KiB) and SQLERY_WORKER_DB_REUSE_MAX.
             'WORKER_POOL': 'prefork',
+            # "python", or "native" for the engine in sqlery.native (falls back to python, with
+            # a log line, for what it cannot run). SQLERY_WORKER_ENGINE overrides it.
+            'WORKER_ENGINE': 'python',
             'WORKER_MAX_TASKS_PER_CHILD': None,
             'WORKER_MAX_MEMORY_PER_CHILD': None,
             'WORKER_DB_REUSE_MAX': None,

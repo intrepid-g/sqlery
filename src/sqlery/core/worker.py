@@ -624,6 +624,15 @@ class JobExecutor:
         # Task-declared policy (autoretry_for / Retry); crash-recovery callers pass no exc.
         return policy_allows_retry(job, exc)
 
+    def _retry_delay(self, failed_job, countdown: float | None) -> float:
+        """Seconds until the retry of ``failed_job``: backoff, caps, jitter, explicit countdown."""
+        delay_seconds = compute_retry_delay(
+            failed_job.retry_backoff if failed_job.retry_backoff else 1.0,
+            failed_job.retry_count if failed_job.retry_count is not None else 0,
+            getattr(failed_job, "retry_intervals", None),
+        )
+        return shape_retry_delay(delay_seconds, failed_job, countdown=countdown)
+
     def _retry_job(self, failed_job, exc: BaseException | None = None,
                    countdown: float | None = None):
         # Idempotent: if a retry already exists (e.g. recovery after a crash, or a stale-job
@@ -633,14 +642,8 @@ class JobExecutor:
             self._finish_retry_bookkeeping(failed_job)
             return existing
         retry_count = failed_job.retry_count if failed_job.retry_count is not None else 0
-        backoff = failed_job.retry_backoff if failed_job.retry_backoff else 1.0
-        delay_seconds = compute_retry_delay(
-            backoff, retry_count, getattr(failed_job, "retry_intervals", None)
-        )
-        delay_seconds = shape_retry_delay(
-            delay_seconds,
-            failed_job,
-            countdown=countdown if countdown is not None else retry_countdown(exc),
+        delay_seconds = self._retry_delay(
+            failed_job, countdown if countdown is not None else retry_countdown(exc)
         )
 
         scheduled_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
@@ -820,6 +823,38 @@ class JobExecutor:
         )
 
 
+def finish_pool_job(settings, jobs_done: int, failed: bool) -> tuple[bool, int | None]:
+    """Prefork child, after its ``jobs_done``-th job: recycle, or clean up for the next one.
+
+    Returns whether the child exits now (WORKER_MAX_TASKS_PER_CHILD /
+    WORKER_MAX_MEMORY_PER_CHILD reached), and its peak memory in KiB if there is a limit.
+    """
+    # Like Celery: the job always completes, then the limits decide.
+    used_kib = max_rss_kib() if settings.max_memory_per_child else None
+    if settings.max_memory_per_child and not used_kib:
+        logger.error("Prefork child unable to determine memory usage")
+    recycle = should_recycle(
+        jobs_done, settings.max_tasks_per_child, used_kib, settings.max_memory_per_child
+    )
+    limit_kib = settings.max_memory_per_child
+    if recycle and used_kib and limit_kib and used_kib > limit_kib:
+        logger.warning(
+            f"Prefork child PID {os.getpid()} exiting after exceeding memory limit "
+            f"({used_kib}KiB / {limit_kib}KiB)"
+        )
+    elif recycle:
+        logger.info(
+            f"Prefork child PID {os.getpid()} exiting after {jobs_done} jobs "
+            f"(WORKER_MAX_TASKS_PER_CHILD)"
+        )
+    if not recycle:
+        # Nothing of this job may reach the next one through a kept connection (#67);
+        # after a failure the connections are not trusted at all.
+        finish_job_sessions(discard=failed)
+        refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
+    return recycle, used_kib
+
+
 @dataclass
 class _PoolChild:
     """The prefork pool's long-lived child as the parent sees it (#161)."""
@@ -936,6 +971,9 @@ class WorkerProcess:
             max_jobs: Stop after processing this many jobs (None or 0 = unlimited).
         """
         # import sys  # moved to top-level
+        from ..native.launch import note_direct_start
+
+        note_direct_start()
 
         # SEC-04 (W3): production-shaped + unset = one WARNING per worker run.
         # Pinned to first line BEFORE the fork loop so it fires exactly once
@@ -1796,31 +1834,9 @@ class WorkerProcess:
                 ping_db_connections()
             exit_code = self.executor.run_job_in_child(job)
             jobs_done += 1
-            # Like Celery: the job always completes, then the limits decide.
-            used_kib = max_rss_kib() if settings.max_memory_per_child else None
-            if settings.max_memory_per_child and not used_kib:
-                logger.error("Prefork child unable to determine memory usage")
-            recycle = should_recycle(
-                jobs_done, settings.max_tasks_per_child, used_kib, settings.max_memory_per_child
-            )
-            limit_kib = settings.max_memory_per_child
-            if recycle and used_kib and limit_kib and used_kib > limit_kib:
-                logger.warning(
-                    f"Prefork child PID {os.getpid()} exiting after exceeding memory limit "
-                    f"({used_kib}KiB / {limit_kib}KiB)"
-                )
-            elif recycle:
-                logger.info(
-                    f"Prefork child PID {os.getpid()} exiting after {jobs_done} jobs "
-                    f"(WORKER_MAX_TASKS_PER_CHILD)"
-                )
-            if not recycle:
-                # Nothing of this job may reach the next one through a kept connection (#67);
-                # after a failure the connections are not trusted at all.
-                failed = exit_code != 0 or self.executor.unpersisted is not None
-                finish_job_sessions(discard=failed)
-                cleaned_at = time.monotonic()
-                refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
+            failed = exit_code != 0 or self.executor.unpersisted is not None
+            recycle, _ = finish_pool_job(settings, jobs_done, failed)
+            cleaned_at = time.monotonic()
             write_all(
                 result_fd,
                 encode_frame(

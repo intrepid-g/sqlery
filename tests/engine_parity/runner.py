@@ -238,18 +238,26 @@ class Run:
         """What user code saw, per job, and that it ran in the process the attempt names."""
         attempts = self.db.query("SELECT child_pid FROM sqlery_job_attempt")
         recorded = {a["child_pid"] for a in attempts}
+        events = self.events()
+        parents = {e["ppid"] for e in events if e["pid"] in recorded}
+
+        def role(e: dict) -> str:
+            """The process an event came from, by what it does: engines divide it differently."""
+            if e["pid"] in recorded:
+                return "child"
+            if e["pid"] in parents and (e["pid"] in names.workers or e["ppid"] in names.workers):
+                return "forks the children"  # the worker, or a process that the worker started
+            return "worker" if e["pid"] in names.workers else "unrecorded process"
+
         by_tag: dict[str, list] = {}
-        for e in self.events():
+        for e in events:
             extra = {
                 k: _label_ids(v, names.jobs) if k == "job" else v
                 for k, v in e.items()
                 if k not in ("event", "t", "pid", "ppid", "tag", "grandchild")
             }
-            where = "child" if e["pid"] in recorded else (
-                "worker" if e["pid"] in names.workers else "unrecorded process"
-            )  # fmt: skip
             key = e.get("tag") or extra.get("job") or e["event"]
-            by_tag.setdefault(key, []).append([e["event"], extra, where])
+            by_tag.setdefault(key, []).append([e["event"], extra, role(e)])
         self.note("events", by_tag)
 
     def _note_markers(self, names: Names) -> None:

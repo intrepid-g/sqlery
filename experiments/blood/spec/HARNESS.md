@@ -36,7 +36,7 @@ It must register a worker row with the PID of the started process, stop on SIGTE
 ## What is compared
 
 - **Every row of every `sqlery_` table.** `rules.py` has an explicit rule for each column; an unknown table or column is an error. Ids become labels (`A`, its retry `A>r1`), times are checked to be inside the run and in order, durations and delays have tolerances, tokens must be fresh.
-- What user code saw: its events, arguments, callbacks, signals, and that it ran in the process recorded as `child_pid`.
+- What user code saw: its events, arguments, callbacks, signals, and the role of the process it ran in: the one recorded as `child_pid`; the one that **forks the children**, which must be the worker itself or a process the worker started; the worker, if that is another one; or none of these. Today's worker forks its children itself, the native engine has a host for it, so the role is compared and not the PID.
 - Exit status, processes left behind, the stderr markers.
 - What a scenario notes (must be equal) or checks (must hold for each engine alone): order, overlap, waiting times.
 
@@ -92,4 +92,6 @@ Reference against reference, all 431 cells with `--slow`, `-j 8`, load average 9
 
 So the final scenarios have one full run behind them; a rare failure under load is still possible. Rerun a lone failure with `--repeat` before blaming a candidate.
 
-Broken workers: 36 mutants, 173 cells, all caught on the committed scenarios.
+Two mutants import a task module in the wrong process (`reads_policy_in_helper`, `imports_before_fork`).
+
+Broken workers, before these two were added: 36 mutants, 173 cells, all caught on the committed scenarios.
