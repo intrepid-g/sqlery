@@ -983,6 +983,26 @@ def connections_cut_while_running(run: Run):
     run.note("executions", len(run.events("start", "hit")))
 
 
+@scenario("DBCON-1", "DBCON-4", "DONE-8", kinds=PG, time_tol=8)
+def database_outage(run: Run):
+    """The database is away for seconds: while a job completes, and while the worker is idle."""
+    run.job("hit", "gated", on_success_path="parity_tasks.on_success")
+    worker = run.worker()
+    run.wait_event("start", "hit")
+    run.child_of("hit")
+    with run.outage():
+        run.open_gate("body")
+        run.wait_event("end", "hit")
+        time.sleep(3)
+    run.wait_done(timeout=60)
+    with run.outage():
+        time.sleep(5)
+        run.note("alive", worker.alive())
+    run.job("after", "ok")
+    run.wait_done(timeout=60)
+    run.note("executions", len(run.events("start")))
+
+
 @scenario("DBCON-3", "DBCON-4", "DONE-8", kinds=PG, exclusive=True, time_tol=6)
 def database_restart(run: Run):
     """The server restarts while a job runs and again while the worker is idle."""
@@ -1161,25 +1181,50 @@ def stranded_finished_job(run: Run):
     run.wait_done(timeout=30)
 
 
-@scenario("MAINT-3", kinds=PG)
-def partitions_premade(run: Run):
-    """The leader creates the missing future partitions."""
-    names = (
-        "SELECT c.relname, p.relname AS parent FROM pg_inherits i"
-        " JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent"
-        " WHERE p.relkind = 'p' ORDER BY 2, 1"
-    )
-    before = run.db.query(names)
-    history = [r["relname"] for r in before if r["parent"] == "sqlery_job_history"]
-    dated = [n for n in history if "default" not in n]
-    if dated:
-        run.db.query(f"DROP TABLE {dated[-1]}")
+PARTITIONS = (
+    "SELECT p.relname AS parent, c.relname FROM pg_inherits i"
+    " JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent"
+    " WHERE p.relkind = 'p' ORDER BY 1, 2"
+)
+
+
+def _drop_last_partition(run: Run) -> list[dict]:
+    """After the start (standalone makes partitions when it starts, too)."""
     run.worker()
     run.wait_idle()
-    time.sleep(3)
-    after = run.db.query(names)
-    run.note("partitions", sorted([r["parent"], r["relname"]] for r in after))
-    run.check("the dropped partition was not made again", len(after) >= len(before))
+    time.sleep(1)
+    before = run.db.query(PARTITIONS)
+    dated = [r["relname"] for r in before if not r["relname"].endswith("_default")]
+    run.db.query(f"DROP TABLE {[n for n in dated if n.startswith('sqlery_job_history')][-1]}")
+    return before
+
+
+@scenario(
+    "MAINT-3",
+    "MAINT-1",
+    kinds=PG,
+    modes=DJANGO,
+    config={"PARTITION_MAINTENANCE_INTERVAL_MINUTES": 0.05},
+)
+def partitions_premade(run: Run):
+    """The leader creates a missing future partition within the maintenance interval."""
+    before = _drop_last_partition(run)
+    run.wait("the partition to be made again", lambda: run.db.query(PARTITIONS) == before, 20)
+    run.note("partitions", [[r["parent"], r["relname"]] for r in before])
+
+
+@scenario(
+    "MAINT-3",
+    kinds=PG,
+    modes=("standalone",),
+    slow=True,
+    config={"PARTITION_MAINTENANCE_INTERVAL_MINUTES": 1},  # the least it accepts
+)
+def partitions_standalone(run: Run):
+    """Standalone: the same step fails on every pass and makes none (bug B17)."""
+    before = _drop_last_partition(run)
+    time.sleep(70)
+    run.note("made again", run.db.query(PARTITIONS) == before)
 
 
 @scenario("SCHED-7", time_tol=4, delay_tol=4,

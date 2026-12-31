@@ -565,6 +565,22 @@ class Run:
             " WHERE datname = current_database() AND pid <> pg_backend_pid()"
         )
 
+    @contextmanager
+    def outage(self) -> Iterator[None]:
+        """The database refuses every connection until the block ends (PostgreSQL)."""
+        import psycopg
+
+        with psycopg.connect(self.db.pg_url, autocommit=True) as admin:
+            admin.execute(f'ALTER DATABASE "{self.db.name}" ALLOW_CONNECTIONS false')
+            try:
+                admin.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s",
+                    (self.db.name,),
+                )
+                yield
+            finally:
+                admin.execute(f'ALTER DATABASE "{self.db.name}" ALLOW_CONNECTIONS true')
+
     def restart_database(self) -> None:
         subprocess.run(self.restart_command, shell=True, check=True, capture_output=True)
         self.wait("the database to accept connections", self._reachable, 60)

@@ -44,7 +44,13 @@ def leaves_attempt_open():
 
         QueuedJob._close_attempt = lambda self, attempt, outcome: None
     else:
+        from sqlalchemy import text
+
+        from sqlery.fastapi_sqlery import history_sql
+
         _backend()._close_attempt = staticmethod(lambda *a, **k: None)
+        # the move to history closes what is still open: a second net, removed as well
+        history_sql.close_stragglers_stmt = lambda *a, **k: text("SELECT 1")
 
 
 @mutant

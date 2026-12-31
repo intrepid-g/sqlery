@@ -170,7 +170,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | SCHED-7 | Jitter: `SCHEDULER_JITTER_SECONDS` (D), `scheduler_jitter_seconds` (S). | `core/scheduler.py:243-255` |
 | MAINT-1 | The leader, right after winning and then every `PARTITION_MAINTENANCE_INTERVAL_MINUTES` (5): fails or requeues jobs whose worker is gone (PID, row, status, beat older than 3 x the alive timeout). | `core/maintenance.py:54-73`, `core/daemon.py:883-964`, `contract/zombie_sweep.py` |
 | MAINT-2 | Marks silent worker rows `dead`. | `core/worker_pool.py:219-290` |
-| MAINT-3 | PostgreSQL: creates partitions ahead, drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
+| MAINT-3 | PostgreSQL: creates partitions ahead (in S this fails, **B17**), drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
 | READY-1 | One entry per claimable queued job; every enqueue, requeue, cancel and finish keeps it so. | `core/ready_sql.py:75-98`, `django_sqlery/ready.py:97-116` |
 | READY-2 | One blocked row per open dependency, instead of an entry. | `django_sqlery/ready.py:208-230` |
 | READY-3 | Repair by the leader every `READY_QUEUE_SWEEP_INTERVAL` (60 s): entries restored, ghosts dropped, blocked jobs judged again, 200 at a time. | `core/scheduler.py:61-87`, `django_sqlery/ready.py:346-394` |

@@ -45,7 +45,7 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "runs_job_twice": ("results",),
     "deaf_to_notify": ("notify_wakes",),
     "polls_slowly": ("poll_bound",),
-    "dies_without_database": ("connections_cut_while_running",),
+    "dies_without_database": ("database_outage",),
     "ignores_pause": ("pause",),
     "version_off_by_one": ("results",),
     "makes_no_partitions": ("partitions_premade",),
@@ -89,6 +89,9 @@ def hunt(suite: Suite, reference: Engine, args) -> int:
             print(f"ESCAPED {label}", flush=True)
 
     with ThreadPoolExecutor(args.j) as pool:
-        list(pool.map(one, work))
+        list(pool.map(one, [w for w in work if not w[2].exclusive]))
+    for item in work:
+        if item[2].exclusive:
+            one(item)
     print(f"{caught} caught, {len(escaped)} escaped, {len(unknown)} not judged")
     return 0 if caught and not escaped and not unknown else 1
