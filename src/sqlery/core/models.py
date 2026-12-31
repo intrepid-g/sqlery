@@ -30,7 +30,7 @@ from sqlalchemy import event as _sa_event
 from sqlalchemy.orm import registry as _sa_registry
 
 from sqlery.core import history as _history
-from sqlery.core.utils import reject_unawaited_coroutine
+from sqlery.core.utils import reject_unawaited_coroutine, storable_text
 from sqlery.core.sqltypes import UTCDateTime
 from sqlery.contract.database import is_beating
 from sqlery.compat import get_config
@@ -251,7 +251,9 @@ class QueuedJob(SQLModel, table=True):
             # started_at may be naive (TIMESTAMP WITHOUT TIME ZONE from Postgres); normalise to UTC
             started = self.started_at if self.started_at.tzinfo else self.started_at.replace(tzinfo=UTC)
             self.duration_seconds = (self.finished_at - started).total_seconds()
-        self.error = str(error)
+        # Old: str(error) and traceback as they came (a NUL made the write fail, #83)
+        error, traceback = storable_text(str(error)), storable_text(traceback)
+        self.error = error
         self.traceback = traceback
         self.termination_reason = termination_reason
 

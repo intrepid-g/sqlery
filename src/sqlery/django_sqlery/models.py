@@ -29,7 +29,7 @@ from sqlery.core.attempts import (
     decide_close,
     new_token,
 )
-from sqlery.core.utils import reject_unawaited_coroutine
+from sqlery.core.utils import reject_unawaited_coroutine, storable_text
 from sqlery.contract import database as db_contract
 from sqlery.contract import worker as worker_contract
 
@@ -1193,6 +1193,8 @@ class QueuedJob(models.Model):
 
         from . import history
 
+        # Old: str(error) and traceback as they came (a NUL made the write fail, #83)
+        error, traceback = storable_text(str(error)), storable_text(traceback)
         expected_version = self.version
         finished_at = timezone.now()
         columns = {} if idle_only else self._attempt_columns()

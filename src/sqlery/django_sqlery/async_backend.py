@@ -22,7 +22,7 @@ from django.utils import timezone
 from sqlery.compat import AsyncDatabaseBackend
 from sqlery.contract import worker as worker_contract
 from sqlery.core.attempts import OUTCOME_ABANDONED, OUTCOME_FAILED, OUTCOME_SUCCESS
-from sqlery.core.utils import reject_unawaited_coroutine
+from sqlery.core.utils import reject_unawaited_coroutine, storable_text
 
 from .backend import aware_or_none
 
@@ -314,8 +314,8 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
             {
                 "status": "failed",
                 "finished_at": timezone.now(),
-                "error": error or "",
-                "traceback": traceback or "",
+                "error": storable_text(error) or "",
+                "traceback": storable_text(traceback) or "",
             },
             will_retry,
         )
