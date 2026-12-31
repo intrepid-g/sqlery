@@ -21,6 +21,7 @@ from ..core.retry import is_retry_pending, retry_countdown
 from ..core.utils import reject_unawaited_coroutine
 from ..core.worker import JobExecutor, WorkerProcess, finish_pool_job
 from . import rows, wire
+from .driver_errors import raise_as_today
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ class ParentBackend:
         if result == "fenced":
             raise JobFencingError(reply.get("error") or "")
         if result != "stored":
+            raise_as_today(reply)
             error = refused(reply.get("error_type") or "Exception", reply.get("error") or "")
             cause = reply.get("cause")
             if cause is None:

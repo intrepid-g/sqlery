@@ -43,7 +43,6 @@ pub linear struct Conn {
     priv prepared: Map<str, u64>
     priv next_name: u64
     priv channels: Vec<str>
-    priv refused: str
 }
 
 /// The settings `core/db_resilience.py` gives a PostgreSQL session, in its order; 0 leaves one out.
@@ -78,7 +77,7 @@ pub fn connect(move target: Target, move options: Options) -> Conn needs { Nativ
         .Libsql(_) => .Libsql
     }
     let handle = open_ready(engine, target, options)?
-    Conn { engine, handle, target, options, prepared: Map.new(), next_name: 0, channels: [], refused: "" }
+    Conn { engine, handle, target, options, prepared: Map.new(), next_name: 0, channels: [] }
 }
 
 priv fn open_ready(engine: Engine, target: Target, options: Options) -> u64 needs { Native } fails { Error } {
@@ -132,22 +131,9 @@ priv fn check_open(c: Conn) fails { Error } {
     if c.handle == 0 { fail failure(c.engine, .ConnectionLost, "the connection is closed") }
 }
 
-/// The text of the statement that failed last, for a message that quotes it.
-pub fn Conn.refused(c: Conn) -> str { c.refused.clone() }
-
 /// Runs `sql` with `params`: `$1`, `$2` for PostgreSQL, `?` for SQLite. Without parameters it may
 /// hold several statements, and is never prepared.
 pub fn Conn.run(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
-    match move (try run_any(mut c, sql, params)) {
-        .Ok(rows) => rows
-        .Err(e) => {
-            c.refused = sql.clone()
-            fail e
-        }
-    }
-}
-
-priv fn run_any(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
     check_open(c)?
     if !c.options.prepared || params.len() == 0 { return run_raw(c.engine, c.handle, sql, params, c.options)? }
     if c.engine is .Postgres { run_named(mut c, sql, params)? } else { run_kept(mut c, sql, params)? }

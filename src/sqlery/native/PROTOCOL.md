@@ -245,6 +245,8 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 | `error` | string | when fenced or rejected: the exception's text |
 | `error_type` | string | when rejected: class name as a traceback prints it, such as `psycopg.DataError` |
 | `cause` | object or null | when rejected: `{"type", "text"}` of the exception it was raised from. Django wraps the driver's |
+| `code` | string | when rejected: the SQLSTATE, or SQLite's result code; empty when there is none |
+| `statement` | object or null | when rejected in standalone mode: the refused catalogue query, `{"query", "params": [[name, value], ...], "rows": [[[name, value], ...], ...]}`; an element of a list parameter is a pair of its own. Null when a COMMIT was refused. The child builds SQLAlchemy's text from it |
 
 - `stored` for an `outcome` is sent after the commit **and** after everything today's `mark_job_success` / `mark_job_failed` does: worker row idle, dependents released or failed, ancestors marked (DONE). Not the webhook.
 - `fenced`: another attempt owns the job. The child runs no callback and goes to `done` (DONE-3, DONE-4).

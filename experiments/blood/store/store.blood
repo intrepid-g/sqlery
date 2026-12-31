@@ -26,7 +26,12 @@ pub linear struct Store {
     priv sequence_retry: Option<std.time.Timer>
     /// What stopped the zombie sweep; see [[end_zombies]].
     priv sweep_error: Option<db.Error>
+    /// See [[Store.take_refused]].
+    priv refused: Option<Refused>
 }
+
+/// A query of the catalogue and its values, for an error message that quotes them.
+pub struct Refused { pub query: str, pub params: Vec<(str, db.Value)>, pub rows: Vec<Vec<(str, db.Value)>> }
 
 /// The four texts the catalogue keeps of a query.
 @derive(Copy, Eq, Show)
@@ -49,11 +54,11 @@ pub fn open(move target: db.Target, move options: db.Options, move config: Confi
         .Django => if postgres { .DjangoPostgres } else { .DjangoSqlite }
         .Standalone => if postgres { .StandalonePostgres } else { .StandaloneSqlite }
     }
-    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None, sweep_error: .None }
+    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None, sweep_error: .None, refused: .None }
 }
 
-/// The statement the database refused last.
-pub fn Store.refused(s: Store) -> str { s.conn.refused() }
+/// The query the database refused last, once; none when it was a COMMIT.
+pub fn Store.take_refused(mut s: Store) -> Option<Refused> { std.mem.replace(mut s.refused, .None) }
 
 pub fn Store.close(move s: Store) needs { db.Native } {
     let Store { conn, .. } = move s
@@ -195,6 +200,17 @@ priv fn q(mut s: Store, name: str, params: [(str, db.Value)]) -> db.Rows needs {
 
 /// Runs a query with a repeated group, which must not be empty.
 priv fn many(mut s: Store, name: str, params: [(str, db.Value)], rows: [Vec<(str, db.Value)>]) -> db.Rows needs { db.Native } fails { db.Error } {
+    s.refused = .None
+    match move (try run_query(mut s, name, params, rows)) {
+        .Ok(found) => found
+        .Err(e) => {
+            if !django(s) { s.refused = .Some(Refused { query: name.clone(), params: params.to_vec(), rows: rows.to_vec() }) }
+            fail e
+        }
+    }
+}
+
+priv fn run_query(mut s: Store, name: str, params: [(str, db.Value)], rows: [Vec<(str, db.Value)>]) -> db.Rows needs { db.Native } fails { db.Error } {
     let marked = query_text(name, s.target)
     if marked == "" { fail misuse("no query $name for ${s.target}") }
     let sql = ""

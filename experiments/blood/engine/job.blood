@@ -297,7 +297,7 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
         } catch {
             e => {
                 w.collect()
-                if !e.is_connection_lost() { return rejection(e, w.set.django, w.db.refused()) }
+                if !e.is_connection_lost() { return rejection(e, w.set.django, w.db.take_refused()) }
                 if !kept { w.log(WARNING, "Job $id: DB connection lost while recording its outcome (${e.message}); the worker keeps it") }
                 kept = true
                 w.again(mut attempt, e, "persisting job $id")?
@@ -374,7 +374,7 @@ priv fn Worker.make_retry(mut w: Worker, r: Running, delay: f64) -> db.Json need
     } catch {
         e => {
             w.noted(e)
-            rejection(e, w.set.django, w.db.refused())
+            rejection(e, w.set.django, w.db.take_refused())
         }
     }
     w.collect()
@@ -393,9 +393,8 @@ priv fn Worker.cascade(mut w: Worker, id: i64) needs { World } {
 }
 
 /// `rejected`: the exception Python would have raised, by its name in a traceback.
-/// Standalone, SQLAlchemy's text quotes the statement. Its line of parameters, each as Python's
-/// `repr`, is left out.
-priv fn rejection(e: db.Error, django: bool, sql: str) -> db.Json {
+/// Standalone, SQLAlchemy's text quotes the statement and its values: the child makes it of `statement`.
+priv fn rejection(e: db.Error, django: bool, refused: Option<store.Refused>) -> db.Json {
     let name = match e.kind {
         .Constraint(_) => "IntegrityError"
         .Value => "DataError"
@@ -405,20 +404,38 @@ priv fn rejection(e: db.Error, django: bool, sql: str) -> db.Json {
         .RolledBack => "InternalError"
         _ => "OperationalError"
     }
-    let help = match name {
-        "IntegrityError" => "gkpj"
-        "DataError" => "9h9h"
-        "ProgrammingError" => "f405"
-        "InternalError" => "2j85"
-        _ => "e3q8"
-    }
     let driver = if e.engine is .Postgres { "psycopg" } else { "sqlite3" }
     let cause = entry("cause", .Object([entry("type", text("$driver.$name")), entry("text", text(e.message))]))
-    let shown = if django { e.message.clone() } else { "($driver.$name) ${e.message}\n[SQL: $sql]\n(Background on this error at: https://sqlalche.me/e/20/$help)" }
+    let shown = if django { e.message.clone() } else { "($driver.$name) ${e.message}" }
     .Object([
         entry("result", text("rejected")), entry("error", text(shown)),
         entry("error_type", text("${if django { "django.db.utils" } else { "sqlalchemy.exc" }}.$name")), move cause,
+        entry("code", text(e.code)), entry("statement", match refused { .Some(r) => quoted(r), .None => .Null }),
     ])
+}
+
+priv fn quoted(r: store.Refused) -> db.Json {
+    let rows: Vec<db.Json> = []
+    for row in r.rows { rows.push(pairs(row)) }
+    .Object([entry("query", text(r.query)), entry("params", pairs(r.params)), entry("rows", .List(rows))])
+}
+
+priv fn pairs(values: Vec<(str, db.Value)>) -> db.Json {
+    let out: Vec<db.Json> = []
+    for (name, value) in values { out.push(.List([text(name), plain(value)])) }
+    .List(out)
+}
+
+priv fn plain(value: db.Value) -> db.Json {
+    match value {
+        .Int(n) => int(n)
+        .Float(x) => .Float(x)
+        .Text(t) | .Json(t) => text(t)
+        .Bool(b) => .Bool(b)
+        .Time(t) => time(t)
+        .Uuid(u) => text(u.text())
+        .Null | .Bytes(_) | .Local(_) => .Null
+    }
 }
 
 /// The parent itself fails the job; only the attempt fences it, as today. Never raises.
