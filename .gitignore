@@ -84,3 +84,6 @@ docs/archive/
 .planning/
 Scratchpad.md
 ADVERSARIAL-REVIEW-*.md
+
+# The built Blood engine (goes into the wheel, not into git)
+src/sqlery/native/bin/

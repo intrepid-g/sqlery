@@ -88,7 +88,10 @@ def test_migrate_succeeds_again_after_cancelled_concurrent_index_build(db_url):
         while time.time() < deadline:
             rows = watcher.execute(
                 "SELECT pid FROM pg_stat_activity WHERE query ILIKE 'CREATE INDEX CONCURRENTLY%' "
-                "AND state = 'active'"
+                "AND state = 'active' "
+                # Not before its first transaction has committed the still INVALID index:
+                # a build cancelled earlier leaves nothing behind.
+                "AND EXISTS (SELECT 1 FROM pg_index WHERE NOT indisvalid)"
             ).fetchall()
             if rows:
                 break

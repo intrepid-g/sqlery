@@ -8,7 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Worker: a lost database connection does less harm.** The next job no longer fails on the dead connection (#104). A job whose claim lost its confirmation goes back to the queue instead of staying `running` (#105); the async worker does not do this yet. In Django mode `on_success` also runs when the connection was lost during the job (#107), unless the second attempt to save the result fails too.
+- **Partition maintenance on PostgreSQL releases its advisory lock after an error inside a transaction (#109).** The caller now gets the original error.
+
+## [0.37.1-python] - 2026-12-31
+
+### Fixed
+
 - **Standalone: the daemon no longer marks healthy jobs as failed (#102).** Its sweep for abandoned jobs could look just after a worker had claimed a job, while the worker's row still named the job before. The new job was then failed with "moved on to job … this job was abandoned", although it ran to its end. Django mode was not seen to be affected. *Look for failed jobs with `termination_reason = 'zombie_job'` and that text: their work was probably done, so check before you run them again. Jobs that depend on them may have failed too.*
+
+### Development
+
+- `make test-docker` runs the CI steps on your machine in Docker, with the Python, Django and PostgreSQL version you choose, and also the PostgreSQL tests that CI skips (#106).
 
 ## [0.37.0-python] - 2026-12-31
 
