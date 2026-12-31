@@ -45,9 +45,11 @@ async def _slow_job() -> str:
 
 
 @pytest_asyncio.fixture
-async def engine():
+async def engine(tmp_path):
     _db_mod.reset_async_engine()
-    eng = _db_mod.get_async_engine("sqlite+aiosqlite:///:memory:")
+    # Old: ":memory:"  (one connection for everybody: a reader closing its session rolled back
+    # the worker's uncommitted write, which then never showed; #76)
+    eng = _db_mod.get_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'shutdown.db'}")
     async with eng.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
     yield eng

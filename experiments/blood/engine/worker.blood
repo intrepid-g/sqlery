@@ -1,0 +1,361 @@
+/// The worker process: its state, waiting, asking the host, logs and heartbeats.
+/// The other files of the package add the main loop (`run.blood`) and one job (`job.blood`).
+namespace engine
+
+pub const DEBUG: i64 = 10
+pub const INFO: i64 = 20
+pub const WARNING: i64 = 30
+pub const ERROR: i64 = 40
+
+priv const LOGGER: str = "sqlery.core.worker"
+
+/// The child that runs the jobs. `pid` 0: there is none.
+pub struct Child {
+    pub channel: Channel
+    pub pid: i32
+    pub pidfd: i32
+    /// The host that forked it: only that one can wait for it and signal it safely.
+    pub host: i32
+    /// The status it ended with, a signal counting as 1 (B5).
+    pub code: Option<i64>
+    /// It ends by itself after the job it just reported.
+    pub recycling: bool
+    /// A job runs in it: signals to the worker reach it too.
+    pub busy: bool
+}
+
+pub fn Child.none() -> Child { Child { channel: Channel.new(-1, -1), pid: 0, pidfd: -1, host: 0, code: .None, recycling: false, busy: false } }
+
+pub linear struct Worker {
+    pub db: store.Store
+    pub set: Settings
+    pub host: Host
+    pub child: Child
+    pub listen: Option<db.Conn>
+    pub listen_retry_at: f64
+    pub signals: i32
+    pub worker_id: str
+    /// SIGTERM or SIGINT came.
+    pub stopping: bool
+    /// SIGUSR1 came.
+    pub beat_asked: bool
+    /// The error that broke the connection: open another before the next statement.
+    pub lost: Option<db.Error>
+    /// The connection may be good, but replace it (BEAT-4, LOOP-5).
+    pub stale: bool
+    pub current: Option<i64>
+    pub processed: i64
+    pub busy_seconds: f64
+    pub owned: Vec<str>
+    pub lease: f64
+    pub rotator: store.Rotator
+    pub loop_at: f64
+    pub last_tick: Option<f64>
+    pub last_renew: f64
+    pub schedule_at: f64
+    pub last_ready_sweep: Option<f64>
+    pub ready_cursor: i64
+    pub last_recovery: Option<f64>
+    pub idle_delay: Option<f64>
+    pub idle_delay_at: f64
+    pub idle_dirty: bool
+    pub paused_until: Option<db.Timestamp>
+    pub pause_read_at: Option<f64>
+    /// The shared transaction of a loop pass is open.
+    pub inside: bool
+    /// The last pass did some work: an empty claim may only mean that siblings hold the entries.
+    pub hot: bool
+    pub quick_retries: i64
+    pub last_maintenance: Option<f64>
+    pub waited_beat: f64
+}
+
+pub fn Worker.new(move opened: store.Store, move set: Settings, move host: Host, worker_id: str) -> Worker {
+    let lease = set.poll.value * 3.0
+    let now = monotonic()
+    Worker {
+        db: move opened, set: move set, host: move host, child: Child.none(), listen: .None, listen_retry_at: 0.0, signals: -1,
+        worker_id: worker_id.clone(), stopping: false, beat_asked: false, lost: .None, stale: false, current: .None, processed: 0,
+        busy_seconds: 0.0, owned: [], lease, rotator: store.Rotator.new(), loop_at: now, last_tick: .None, last_renew: 0.0,
+        schedule_at: 0.0, last_ready_sweep: .None, ready_cursor: 0, last_recovery: .None, idle_delay: .None, idle_delay_at: 0.0,
+        idle_dirty: false, paused_until: .None, pause_read_at: .None, inside: false, hot: false, quick_retries: 0,
+        last_maintenance: .None, waited_beat: now,
+    }
+}
+
+/// Closes the connections.
+pub fn Worker.end(move w: Worker) needs { World } {
+    let Worker { db: opened, listen, signals, .. } = move w
+    opened.close()
+    if move listen is .Some(c) { c.close() }
+    close(signals)
+}
+
+// --- logs ---
+
+/// Hands a record to the host's `logging`; without a host, warnings and worse go to stderr.
+pub fn Host.log(mut h: Host, levels: Map<str, i64>, logger: str, level: i64, message: str, exc: Option<str>) needs { World } {
+    let least = levels.get_cloned(logger) ?? DEBUG
+    if level < least { return }
+    if h.alive {
+        h.channel.send(LOG, .Object([
+            entry("logger", text(logger)), entry("level", int(level)), entry("message", text(message)),
+            entry("time", .Float(db.Timestamp.now().us.to_f64() / 1000000.0)), entry("exc", text_or_null(exc)),
+        ]))
+        h.channel.flush()
+    } else if level >= WARNING {
+        std.sys.Stdio.eprintln("[${if level >= ERROR { "ERROR" } else { "WARNING" }}] $logger: $message")
+        if exc is .Some(t) { std.sys.Stdio.eprintln(t) }
+    }
+}
+
+pub fn Worker.log_as(mut w: Worker, logger: str, level: i64, message: str) needs { World } {
+    w.host.log(w.set.levels, logger, level, message, .None)
+}
+
+/// With what the database said below the message, where Python prints a traceback.
+pub fn Worker.log_error(mut w: Worker, message: str, e: db.Error) needs { World } {
+    w.host.log(w.set.levels, LOGGER, ERROR, message, .Some(e.message.clone()))
+}
+
+pub fn Worker.log(mut w: Worker, level: i64, message: str) needs { World } { w.log_as(LOGGER, level, message) }
+
+/// Passes on what the store left behind: its log, and the webhooks of jobs it failed itself.
+pub fn Worker.collect(mut w: Worker) needs { World } {
+    for r in w.db.take_log() {
+        let level = match r.level { .Debug => DEBUG, .Info => INFO, .Warning => WARNING, .Error => ERROR }
+        w.log_as(r.logger, level, r.message)
+    }
+    for hook in w.db.take_webhooks() { w.deliver(hook.job_id, hook.event) }
+}
+
+/// Lets Python call the webhook of a job no child will report. Waits for it, as today.
+pub fn Worker.deliver(mut w: Worker, job_id: i64, event: str) needs { World } {
+    if w.ask(CALL, [entry("name", text("webhook")), entry("job_id", int(job_id)), entry("event", text(event))]) is .Some(answer) {
+        if given(answer, "error") {
+            w.log_as("sqlery.django_sqlery.webhooks", ERROR, "Webhook of job $job_id failed: ${text_of(answer, "error") ?? ""}")
+        }
+    }
+}
+
+// --- waiting ---
+
+/// One wait on everything, at most `seconds`: takes signals, reads and writes every pipe.
+/// `listen` also ends it for a NOTIFY.
+pub fn Worker.turn(mut w: Worker, seconds: f64, listen: bool) needs { World } {
+    w.host.channel.flush()
+    w.child.channel.flush()
+    let notify = -1i32
+    if listen && w.listen is .Some(c) { notify = c.fd() ?? -1 }
+    let host = if w.host.alive { w.host.channel.from } else { -1 }
+    // While its host lives, the `exited` frame counts, which carries the status.
+    let end = if w.child_has_host() || w.child.code is .Some(_) { -1 } else { w.child.pidfd }
+    let watches: Vec<Watch> = [
+        Watch { fd: w.signals, want: READABLE },
+        Watch { fd: host, want: if w.host.channel.pending() { READABLE | WRITABLE } else { READABLE } },
+        Watch { fd: if w.child.channel.ended { -1 } else { w.child.channel.from }, want: READABLE },
+        Watch { fd: if w.child.channel.pending() { w.child.channel.to } else { -1 }, want: WRITABLE },
+        Watch { fd: end, want: READABLE },
+        Watch { fd: notify, want: READABLE },
+    ]
+    wait(mut watches, seconds)
+    for signal in take_signals(w.signals) { w.on_signal(signal) }
+    if watches[1].readable() { w.hear() }
+    if watches[2].readable() { w.child.channel.fill() }
+    if watches[4].readable() { w.child.code = .Some(1) }
+    // A kernel without pidfd: end-of-file has to do.
+    if w.child.pid > 0 && w.child.pidfd < 0 && w.child.channel.ended && w.child.code is .None && !w.child_has_host() { w.child.code = .Some(1) }
+    w.host.channel.flush()
+    w.child.channel.flush()
+}
+
+priv fn Worker.child_has_host(w: Worker) -> bool { w.host.alive && w.child.host == w.host.pid }
+
+/// Signals the group of the child; whichever process can still tell that the PID is the child's.
+pub fn Worker.signal_child(mut w: Worker, signal: i32) needs { World } {
+    if w.child_has_host() { w.host.signal(w.child.pid, signal) } else if w.child.code is .None { let _ = send_signal(-w.child.pid, signal) }
+}
+
+priv fn Worker.on_signal(mut w: Worker, signal: i32) needs { World } {
+    if signal == SIGUSR1 {
+        w.beat_asked = true
+        return
+    }
+    w.log(INFO, "Worker ${w.worker_id} received signal $signal, shutting down...")
+    w.stopping = true
+    if w.child.busy && w.child.pid > 0 { w.signal_child(SIGTERM) }
+}
+
+/// Reads the host's frames; notes the end of the child and of the host itself.
+priv fn Worker.hear(mut w: Worker) needs { World } {
+    let was = w.host.alive
+    w.host.listen()
+    if w.child.pid > 0 && w.child.code is .None && w.child.host == w.host.pid { w.child.code = w.host.exit_of(w.child.pid) }
+    if was && !w.host.alive { w.log(ERROR, "The Python host PID ${w.host.pid} is gone (${w.host.fault}); the next child gets a new one") }
+}
+
+/// Sleeps, but takes signals and moves pipes; `until_stop` ends it for a stop signal.
+pub fn Worker.sleep(mut w: Worker, seconds: f64, until_stop: bool) needs { World } {
+    let end = monotonic() + seconds
+    while true {
+        let left = end - monotonic()
+        if left <= 0.0 || (until_stop && w.stopping) { return }
+        w.turn(std.num.min(left, 1.0), false)
+    }
+}
+
+// --- the host ---
+
+/// A host that has imported the project, starting one if needed. False: the worker is to stop.
+pub fn Worker.need_host(mut w: Worker) -> bool needs { World } {
+    let attempt: i64 = 0
+    while !w.host.ready {
+        if !w.host.alive {
+            if attempt > 0 {
+                if w.stopping { return false }
+                w.sleep(store.reconnect_delay(attempt - 1, w.set.reconnect_base, w.set.reconnect_max), true)
+                if w.stopping { return false }
+            }
+            attempt += 1
+            let started: Option<Host> = try start_host(w.host.mask.clone())
+            match move started {
+                .Some(h) => { w.host = move h }
+                .None => {
+                    w.log(ERROR, "Could not start the Python host")
+                    continue
+                }
+            }
+        }
+        w.turn(1.0, false)
+        w.beat_while_waiting()
+    }
+    true
+}
+
+/// Asks the host and waits. A host that ends first is replaced and asked again. `.None`: stopping without a host.
+pub fn Worker.ask(mut w: Worker, kind: u8, fields: Vec<db.Entry>) -> Option<db.Json> needs { World } {
+    while w.need_host() {
+        let id = w.host.ask(kind, fields.clone())
+        while w.host.alive {
+            if w.host.answer(id) is .Some(body) { return .Some(body.clone()) }
+            w.turn(1.0, false)
+            w.beat_while_waiting()
+        }
+    }
+    .None
+}
+
+/// What the decorator of the task, the environment and the settings say about a lost job.
+pub fn Worker.policy(mut w: Worker, task_path: str) -> (store.CrashPolicy, store.RetryShape) needs { World } {
+    let none = (store.CrashPolicy { acks_late: false, reject_on_worker_lost: false, max_crash_requeues: 3 }, store.RetryShape {})
+    let .Some(a) = w.ask(POLICY, [entry("task_path", text(task_path))]) else { return none }
+    try {
+        let policy = store.CrashPolicy {
+            acks_late: flag_of(a, "acks_late")?, reject_on_worker_lost: flag_of(a, "reject_on_worker_lost")?,
+            max_crash_requeues: int_of(a, "max_crash_requeues")?,
+        }
+        let cap: Option<f64> = if given(a, "backoff_max") { .Some(number_of(a, "backoff_max")?.value) } else { .None }
+        (policy, store.RetryShape { backoff_max: cap, jitter: given(a, "jitter") && flag_of(a, "jitter")? })
+    } catch {
+        Broken { reason } => {
+            w.host.lose(reason)
+            none
+        }
+    }
+}
+
+// --- the database outside the main loop ---
+
+/// Before a statement: replaces a connection known to be broken. Not inside a transaction, which
+/// is lost with it: there the error comes again, until the pass is over.
+pub fn Worker.connected(mut w: Worker) needs { World } fails { db.Error } {
+    if w.inside {
+        if w.lost is .Some(e) { fail e.clone() }
+        return
+    }
+    if w.lost is .None && !w.stale { return }
+    w.db.reconnect()?
+    w.lost = .None
+    w.stale = false
+}
+
+/// Notes what an error that is logged and passed over says about the connection.
+pub fn Worker.noted(mut w: Worker, e: db.Error) { if e.is_connection_lost() { w.lost = .Some(e.clone()) } }
+
+/// The next try of something that must not be given up: waits and reconnects. Fails when the error
+/// is of another kind, or at the third try after a stop signal (DBCON-4).
+pub fn Worker.again(mut w: Worker, mut attempt: i64, e: db.Error, what: str) needs { World } fails { db.Error } {
+    if !e.is_connection_lost() { fail e.clone() }
+    if w.stopping && attempt >= 3 {
+        w.log(ERROR, "Worker ${w.worker_id}: gave up $what on shutdown: ${e.message}")
+        fail e.clone()
+    }
+    let delay = store.reconnect_delay(attempt, w.set.reconnect_base, w.set.reconnect_max)
+    attempt += 1
+    w.log(WARNING, "Worker ${w.worker_id}: DB connection lost while $what (${e.message}); reconnecting in ${fixed(delay)}s (attempt $attempt)")
+    w.lost = .Some(e.clone())
+    w.sleep(delay, false)
+}
+
+/// Two decimals, as `:.2f`.
+priv fn fixed(x: f64) -> str {
+    let n = (x * 100.0 + 0.5).to_u64()
+    "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}"
+}
+
+// --- heartbeats ---
+
+/// A beat; a failure is logged and forgotten.
+pub fn Worker.beat(mut w: Worker, status: str, job: Option<i64>) needs { World } {
+    let beat = store.Beat { status: status.clone(), current_job_id: job, jobs_processed: .Some(w.processed), total_busy_seconds: .Some(w.busy_seconds) }
+    try {
+        w.connected()?
+        let id = w.worker_id.clone()
+        store.update_worker_heartbeat(mut w.db, id, beat)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(WARNING, "Heartbeat failed: ${e.message}")
+        }
+    }
+    w.collect()
+}
+
+/// The beat SIGUSR1 asked for, and the check that the main loop still turns (BEAT-3, BEAT-4).
+pub fn Worker.check_beat(mut w: Worker) needs { World } {
+    if w.beat_asked {
+        w.beat_asked = false
+        w.beat(if w.current is .Some(_) { "busy" } else { "idle" }, w.current)
+    }
+    if w.child.busy || w.inside { return }
+    let age = monotonic() - w.loop_at
+    if age > w.set.poll.value * 3.0 {
+        w.log(WARNING, "Main loop stale (${age.to_i64()}s), resetting DB connections")
+        w.stale = true
+    }
+}
+
+/// While the host starts or answers: the beat and the leases stay fresh. Not inside a transaction.
+pub fn Worker.beat_while_waiting(mut w: Worker) needs { World } {
+    if w.inside { return }
+    let now = monotonic()
+    if now - w.waited_beat < std.num.max(w.set.beat.value, 1.0) { return }
+    w.waited_beat = now
+    w.beat(if w.current is .Some(_) { "busy" } else { "idle" }, w.current)
+    w.renew()
+}
+
+/// Keeps the leases while something takes long (LEASE-3).
+pub fn Worker.renew(mut w: Worker) needs { World } {
+    if w.owned.len() == 0 { return }
+    try {
+        w.connected()?
+        let (queues, id, ttl) = (w.owned.clone(), w.worker_id.clone(), w.lease)
+        store.renew_queue_leases(mut w.db, queues, id, ttl)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(WARNING, "Lease renew during job execution failed: ${e.message}")
+        }
+    }
+}

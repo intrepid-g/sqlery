@@ -25,7 +25,8 @@ from enum import Enum
 from typing import Any, Callable
 
 from django.db.models import Q
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.core.worker import _current_job_var as _core_job_var
 from sqlery.core.worker import _current_job_var as _django_job_var

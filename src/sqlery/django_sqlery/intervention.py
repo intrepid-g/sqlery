@@ -22,7 +22,8 @@ import signal
 from datetime import timedelta
 
 from django.db.models import F, Q
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.worker_pool import ensure_worker_pool
 

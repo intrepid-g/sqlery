@@ -6,8 +6,6 @@ as part of phase 01-core-unification. Public callers should import
 when Django is installed) — NOT from this private module directly.
 """
 
-import asyncio
-import inspect
 import logging
 import os
 import re
@@ -18,9 +16,9 @@ import time
 import traceback as tb
 from datetime import timedelta
 
-from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.core.execution import (
     RQCompatJob,
@@ -46,7 +44,7 @@ from sqlery.core.utils import describe_task_args
 # across the standalone + Django code paths uses ONE instance.
 from sqlery.core.worker import _current_job_var  # noqa: F401
 
-from .db_compat import atomic_claim_job_queryset
+from .db_compat import atomic_claim_job_queryset, write_atomic
 from .models import JobAll, JobAttempt, JobReady, QueuedJob, ScheduledTask, Worker
 from .settings import get_setting
 from .subprocess_executor import get_manage_py_path, run_jobs_extra_args
@@ -121,7 +119,7 @@ class TaskExecutor:
 
         # Process each task atomically to prevent duplicate enqueueing
         for task_id in due_task_ids:
-            with transaction.atomic():
+            with write_atomic():
                 # Atomically claim the task using SELECT FOR UPDATE SKIP LOCKED
                 try:
                     task = atomic_claim_job_queryset(
@@ -190,7 +188,7 @@ class TaskExecutor:
         )
 
         # Update next run time based on schedule type
-        with transaction.atomic():
+        with write_atomic():
             task.refresh_from_db()
             update_fields = ["next_run_at"]
 
@@ -361,11 +359,7 @@ class TaskExecutor:
                 _token = _current_job_var.set(job)
                 try:
                     result = invoke_task(task_func, job, (), kwargs)
-                    # REGRESSION 2026-05-25: @async_job silently "succeeded" without running
-                    # Root cause: coroutine returned by async task was never awaited
-                    # Fix: detect coroutine result and run it to completion via asyncio.run()
-                    if inspect.iscoroutine(result):
-                        result = asyncio.run(result)
+                    # Old: a returned coroutine was run here; invoke_task does it now (#80)
                 finally:
                     _current_job_var.reset(_token)
 
@@ -594,7 +588,7 @@ class TaskExecutor:
                 logger.warning(f"TTL expiry failed, continuing to claim: {e}")
 
             # Atomically claim one job
-            with transaction.atomic():
+            with write_atomic():
                 # Get next job (atomically locked via select_for_update)
                 queued_jobs = self.get_queued_jobs(queue_name=queue_name, limit=1)
 
@@ -927,7 +921,7 @@ class TaskExecutor:
         self._cleanup_stale_jobs(queue_name)
 
         # Atomically claim one job
-        with transaction.atomic():
+        with write_atomic():
             # Get next job (atomically locked via select_for_update)
             queued_jobs = self.get_queued_jobs(queue_name=queue_name, limit=1)
 

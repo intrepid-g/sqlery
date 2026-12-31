@@ -10,6 +10,7 @@ and heartbeat cadence are unchanged: timeout and revoke still kill a child the p
 blocked waiting on (see test_worker_pool_161.py and test_revoke tests for those paths).
 """
 
+import os
 import statistics
 import threading
 import time
@@ -32,6 +33,22 @@ def stamp_after_nap(seconds):
 def nap_long(seconds):
     time.sleep(seconds)
     return "slept"
+
+
+def _exit_lag():
+    """Seconds from a bare forked child's last act to its parent seeing it gone: what the
+    kernel and the machine's load cost here, whatever sqlery does."""
+    said_r, said_w = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.write(said_w, repr(time.time()).encode())
+        os._exit(0)
+    os.close(said_w)
+    os.waitpid(child, 0)
+    gone = time.time()
+    said = float(os.read(said_r, 64))
+    os.close(said_r)
+    return gone - said
 
 
 @pytest.mark.parametrize("pool", [POOL_PREFORK, POOL_FORK])
@@ -66,7 +83,7 @@ def test_a_finished_job_is_noticed_within_a_few_ms(
         monkeypatch.setattr(
             WorkerProcess, "_poll_forked_child", staticmethod(observing(worker._poll_forked_child))
         )
-    lags = []
+    lags, machine = [], []
     for i in range(25):
         stamp_after_nap.enqueue(seconds=0.05)
         claimed = backend.claim_job(["default"], worker.worker_id)
@@ -74,9 +91,14 @@ def test_a_finished_job_is_noticed_within_a_few_ms(
         assert result["success"], result
         if i:  # the first job also pays for starting the prefork child
             lags.append(noticed[-1] - float(mark.read_text()))
+            machine.append(_exit_lag())
     # Sleep-polling put the median lag at ~20 ms (a 50 ms job was reaped at the 75 ms tick);
-    # blocking on the result / outcome pipe makes it a wake-up. The bound leaves room for CI.
-    assert statistics.median(lags) < 0.015, sorted(lags)
+    # blocking on the result / outcome pipe makes it a wake-up. In the fork pool the child must
+    # exit first, and tearing down a big test process on a busy machine takes over 10 ms by
+    # itself: that much, measured alongside, is not the worker's.
+    # Old: assert statistics.median(lags) < 0.015  (failed on a loaded machine; #76)
+    allowed = 0.010 + statistics.median(machine)
+    assert statistics.median(lags) < allowed, (sorted(lags), sorted(machine))
 
 
 @pytest.mark.parametrize("pool", [POOL_PREFORK, POOL_FORK])

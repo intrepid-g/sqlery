@@ -160,7 +160,11 @@ def _with_upstream_results(job: Any, args: tuple | list) -> tuple:
 
 
 def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> Any:
-    """Run the task and emit lifecycle signals. Re-raises task exceptions unchanged."""
+    """Run the task and emit lifecycle signals. Re-raises task exceptions unchanged.
+
+    A coroutine that the task returns is run to completion here, so the signals and the result
+    cache see what its body did.
+    """
     args = _with_upstream_results(job, args)
     sender = getattr(job, "task_path", "") or ""
     task_prerun.send(sender, job=job, args=tuple(args), kwargs=dict(kwargs))
@@ -188,6 +192,11 @@ def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> A
             result = inner(TaskContext.from_job(job), *args, **kwargs)
         else:
             result = task_func(*args, **kwargs)
+        # REGRESSION 2026-05-25: @async_job silently "succeeded" without running
+        # Root cause: coroutine returned by async task was never awaited
+        # Old: the callers ran it, after the success signals and the cache write below (#80)
+        if inspect.iscoroutine(result):
+            result = asyncio.run(result)
     except BaseException as exc:
         task_failure.send(sender, job=job, exc=exc, traceback=tb.format_exc())
         task_postrun.send(

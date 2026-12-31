@@ -14,7 +14,8 @@ from django.core.paginator import Paginator
 from django.db.models import Avg, Count, IntegerField, Max, Min, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from ..compat import get_backend
 from sqlery.contract import dashboard as dash_contract
@@ -24,6 +25,7 @@ from sqlery.core.worker_admin import (
 )
 from .intervention import diagnose_system_health, do_manual_intervention_direct
 from .models import DaemonCommand, JobAll, JobAttempt, JobHistory, QueuedJob, ScheduledTask, Worker
+from .queue_health import get_queue_health
 from .utils import enqueue_task
 from .views import staff_required_json, _compute_health_warnings, _get_health_warnings, _job_display_name
 
@@ -755,6 +757,19 @@ def api_queue_jobs(request, queue_name):
 
 
 @staff_required_json
+def api_queue_health(request):
+    """GET /admin/api/sqlery/queue-health/
+
+    Average and maximum queue wait of the last 24 hours, per task with priority above 0 (#73).
+    """
+    try:
+        return JsonResponse(get_queue_health())
+    except Exception as e:
+        logger.error(f"Failed to compute queue health: {e}")
+        return JsonResponse({'error': str(e)}, status=500)
+
+
+@staff_required_json
 def api_activity_feed(request):
     """GET /admin/api/sqlery/feed/?since=<iso>&limit=100
 
@@ -922,11 +937,10 @@ def api_archive_scheduled_jobs(request):
         if not job_ids:
             return JsonResponse({'error': 'job_ids is required and must be non-empty'}, status=400)
 
-        from django.db import transaction
-
         from . import ready
+        from .db_compat import write_atomic
 
-        with transaction.atomic():
+        with write_atomic():
             queued = QueuedJob.objects.waiting().filter(id__in=job_ids)
             archived_ids = list(queued.values_list('id', flat=True))
             ready.remove(archived_ids)  # archived jobs are no longer claimable (entries first)

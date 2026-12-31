@@ -6,9 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.37.0-python] - 2026-12-31
+
+The last version before the first one with the Blood engine. The package itself reports `0.37.0+python`, because Python packaging does not accept the suffix with a hyphen.
+
 ### Changed
 
 - **Workers spend less CPU per job (#77).** The queries a worker runs for every job and while idle no longer go through the ORM; their SQL lives in one file, `sqlery/sql/catalogue.json`. Claiming a no-op job takes about 2 to 4 times less client CPU, depending on the mode and database. The statements, the stored rows, the settings and the public API are unchanged. **Check this if you hook into sqlery's own queries:** SQLAlchemy `do_orm_execute` and `before_execute` listeners no longer see these statements (cursor events still do), and custom managers patched onto sqlery's Django models no longer affect them. Django signals still fire.
+
+### Fixed
+
+- **A task process that exits with status 0 before it reports its result is a crash (#78).** The job stayed `running` before. *Check tasks and libraries that call `os._exit(0)`: such a job now fails, or runs again under `acks_late` with `reject_on_worker_lost`.*
+- **Django: jobs that depend on a failing job wait until its retries are used up (#79).** They failed at the first failed attempt before. If one dependency has failed for good while another is pending, the dependent now fails at once, as in standalone mode. *Look for jobs that failed with `dependency_failed` although the retry succeeded, and enqueue them again.*
+- **Signals and the result cache of async tasks see the real result (#80).** They ran before the body of the task did. *Delete rows of `sqlery_result_cache` whose output contains `<coroutine object`, and review `task_success` receivers.*
+- **Standalone on PostgreSQL creates its daily partitions again (#81).** Their rows went to the default partitions. *Rows already there stay: move or delete old ones in `sqlery_job_history_default` and the default partition of the attempt table by hand.*
+- **A database error inside an open transaction is no longer retried on a new connection (#82).** On libSQL a write conflict could end the worker. *Code that calls the backend inside `atomic()` should retry the whole transaction.*
+- **A failure whose message holds a NUL or invalid Unicode is recorded and retried (#83).** Those characters become U+FFFD or `?`. *Look for jobs stuck in `running`.*
+- **Django: LISTEN connects with the database `OPTIONS` (#84),** such as `sslmode`, `sslrootcert` and `service`. *With `sslmode=verify-full`, the worker must be able to read the CA file; otherwise it logs a warning and polls.*
+- **A process that runs the standalone `AsyncWorker` on SQLite exits when the worker is done (#92).** The standalone extra now needs SQLAlchemy 2.0.46 or later.
+
+- **Django mode works with `USE_TZ=False` (#88).** Retries, sweeps for dead workers and stuck jobs, and claims from serial queues failed every time; on SQLite also rate limits and cron tasks. *Datetimes read from sqlery's models are now timezone-aware in this setup, with the same local time, and JSON timestamps carry an offset. Compare them with `sqlery.django_sqlery.timezone.now()`; subtracting them from `datetime.now()` or Django's `timezone.now()` raises `TypeError`. Stored data does not change.*
+- **Django on SQLite and libSQL: a dependent job no longer stays blocked after its parent succeeds (#89).** sqlery's transactions now take the write lock before they read, so they no longer fail with "database is locked" when another process has just written. *They wait instead, up to the database timeout.*
+- **Standalone on SQLite: several workers together keep to tag concurrency and rate limits (#90).**
+- **Django on PostgreSQL: partition cleanup skips a partition that is locked and tries it again later (#91).** One locked partition stopped the whole cleanup. *Check for old partitions that were never removed.*
+- **Django on SQLite: two workers of the legacy pool no longer run jobs of one serial queue at the same time (#85).**
+
+## [0.36.0] - 2026-12-31
+
+### Added
+
+- **Queue wait of the last 24 hours on the Django dashboard (#73).** For each task with priority above 0: job count, average wait and longest wait. An average above 30 s suggests more workers. API: `GET admin/api/sqlery/queue-health/`.
 
 ## [0.35.0] - 2026-12-31
 

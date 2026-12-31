@@ -1,0 +1,520 @@
+/// The main loop of the worker (INVENTORY LOOP, SCHED, MAINT, WAKE, SHUT).
+namespace engine
+
+/// What a pass did, believed only once its transaction has committed (LOOP-2).
+priv struct Pending {
+    priv ticked: Option<f64> = .None
+    priv renewed: Option<f64> = .None
+    priv owned: Option<Vec<str>> = .None
+    priv schedule_at: Option<f64> = .None
+}
+
+priv const CLAIM_RETRIES: i64 = 4
+priv const LISTEN_RETRY: f64 = 30.0
+
+/// A list of strings as Python prints it.
+pub fn python_list(items: [str]) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        let quote = if items[i].contains("'") && !items[i].contains("\"") { "\"" } else { "'" }
+        out.push("$quote${items[i].replace("\\", "\\\\")}$quote")
+    }
+    "$out]"
+}
+
+/// From the first beat to the last (START-5 to SHUT). The connection is open, the tables are there.
+pub fn Worker.run(mut w: Worker) needs { World } {
+    try {
+        let id = w.worker_id.clone()
+        let _ = store.delete_worker_registration(mut w.db, id)?
+    } catch { e => w.noted(e) }
+    w.beat("idle", .None)
+    try {
+        w.connected()?
+        let (queues, id, ttl) = (w.set.queues.clone(), w.worker_id.clone(), w.lease)
+        w.owned = store.claim_queue_leases(mut w.db, queues, id, ttl)?
+        w.owned.sort()
+    } catch {
+        e => {
+            w.noted(e)
+            w.log_error("Initial scheduler-lease claim failed: ${e.message}", e)
+        }
+    }
+    w.collect()
+    w.last_renew = monotonic()
+    w.log(INFO, "Worker ${w.worker_id} scheduler responsibility: ${if w.owned.len() > 0 { python_list(w.owned) } else { "none yet" }}")
+    w.open_listen()
+    while !w.stopping {
+        try { w.pass()? } catch {
+            e => {
+                w.collect()
+                if e.is_connection_lost() { w.wait_for_database(e) } else {
+                    w.log_error("Worker ${w.worker_id}: Unhandled error in main loop", e)
+                    w.stale = true
+                    w.sleep(w.set.poll.value, true)
+                }
+            }
+        }
+    }
+    w.finish()
+}
+
+/// SHUT: the child, LISTEN, the last beat, the leases.
+priv fn Worker.finish(mut w: Worker) needs { World } {
+    w.stop_child()
+    w.close_listen()
+    try {
+        w.connected()?
+        let id = w.worker_id.clone()
+        store.update_worker_heartbeat(mut w.db, id, store.Beat { status: "dead", jobs_processed: .Some(w.processed) })?
+    } catch { e => w.noted(e) }
+    try {
+        w.connected()?
+        let (queues, id) = (w.owned.clone(), w.worker_id.clone())
+        store.release_queue_leases(mut w.db, queues, id)?
+    } catch { e => w.log(ERROR, "Error releasing scheduler leases: ${e.message}") }
+    w.collect()
+    w.log(INFO, "Worker ${w.worker_id} stopped (processed ${w.processed} jobs)")
+}
+
+/// The database is away: claim nothing until it answers (DBCON-1).
+priv fn Worker.wait_for_database(mut w: Worker, e: db.Error) needs { World } {
+    w.log(ERROR, "Worker ${w.worker_id}: database connection lost (${e.message}); not claiming new jobs until it is back")
+    w.lost = .Some(e.clone())
+    let attempt: i64 = 0
+    while !w.stopping {
+        w.sleep(store.reconnect_delay(attempt, w.set.reconnect_base, w.set.reconnect_max), true)
+        attempt += 1
+        if w.stopping { return }
+        try {
+            w.connected()?
+            w.db.probe()?
+            w.log(INFO, "Worker ${w.worker_id}: database reachable again, resuming claims")
+            return
+        } catch {
+            err => {
+                w.lost = .Some(err.clone())
+                w.log(WARNING, "Worker ${w.worker_id}: reconnect attempt $attempt failed: ${err.message}")
+            }
+        }
+    }
+}
+
+// --- one pass ---
+
+/// One turn of the main loop: look after what is due, claim, run or wait (LOOP-1).
+priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
+    w.connected()?
+    w.loop_at = monotonic()
+    w.turn(0.0, false)
+    w.check_beat()
+    w.connected()?
+    let pending = Pending {}
+    let (job, trouble) = w.shared(mut pending)?
+    w.collect()
+    if pending.ticked is .Some(t) { w.last_tick = .Some(t) }
+    if pending.renewed is .Some(t) { w.last_renew = t }
+    if pending.owned is .Some(o) { w.owned = o.clone() }
+    if pending.schedule_at is .Some(t) { w.schedule_at = t }
+    w.maintain()
+    if trouble is .Some(e) { fail e.clone() }
+
+    let .Some(job) = move job else {
+        if w.hot && w.quick_retries < CLAIM_RETRIES && w.ready_remains() {
+            w.quick_retries += 1
+            let pause = 0.01 * (1u64 << (w.quick_retries - 1).to_u64()).to_f64()
+            let some = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => std.bytes.of_str("m") }
+            w.sleep(pause * (1.0 + some[0].to_f64() / 256.0), true)
+            return
+        }
+        w.quick_retries = 0
+        w.hot = false
+        if w.idle_dirty && pending.ticked is .None { w.housekeeping() }
+        w.log(INFO, ".")
+        let _ = w.rest()
+        return
+    }
+    w.quick_retries = 0
+    w.hot = false
+    if !store.can_execute_job(mut w.db, job)? {
+        w.log(INFO, "Worker ${w.worker_id}: Job ${job.id} blocked by running job (allow_parallel=${if job.allow_parallel { "True" } else { "False" }}) - releasing")
+        let _ = store.release_job(mut w.db, job.id)?
+        w.collect()
+        w.beat("idle", .None)
+        w.hot = w.rest()
+        return
+    }
+    w.collect()
+    w.run_claimed(move job)?
+}
+
+priv fn Worker.run_claimed(mut w: Worker, move job: store.Job) needs { World } fails { db.Error } {
+    let id = job.id
+    let _ = try std.sys.Stdio.write_err_bytes("\n[CLAIMED] Job #$id (${job.task_path})\n")
+    w.log(INFO, "Worker ${w.worker_id}: Claimed job $id (${job.task_path})")
+    w.current = .Some(id)
+    defer {
+        w.current = .None
+        w.idle_dirty = true
+        w.hot = true
+    }
+    let start = monotonic()
+    let ok = w.execute(move job)?
+    w.busy_seconds += monotonic() - start
+    w.processed += 1
+    if !w.set.fork && w.set.reuse_max is .Some(n) { if n > 0 && w.processed % n == 0 { w.stale = true } }
+    // A long wait may have staled the connection.
+    if w.set.fork && monotonic() - start >= 1.0 { w.stale = true }
+    let _ = try std.sys.Stdio.write_err_bytes("[${if ok { "SUCCESS" } else { "FAILED" }}] Job #$id\n")
+    w.log(INFO, "Worker ${w.worker_id}: Completed job $id -> ${if ok { "success" } else { "failed" }}")
+}
+
+/// Tick, sweep, pause and claim in one transaction. An error of the claim is given back, so that
+/// what came before it is committed.
+priv fn Worker.shared(mut w: Worker, mut pending: Pending) -> (Option<store.Job>, Option<db.Error>) needs { World } fails { db.Error } {
+    w.db.enter()?
+    w.inside = true
+    defer { w.inside = false }
+    errdefer w.db.abort()
+    let slack = std.num.max(std.num.min(w.lease / 2.0, if w.set.beat.value > 0.0 { w.set.beat.value } else { w.lease / 2.0 }), 0.1) * 0.9
+    let due = if w.last_tick is .Some(t) { monotonic() - t >= slack } else { true }
+    if due {
+        pending.ticked = .Some(monotonic())
+        try { w.elect(mut pending)? } catch {
+            e => {
+                w.noted(e)
+                w.log_error("Scheduler-election error: ${e.message}", e)
+            }
+        }
+        w.look_idle()
+    }
+    w.recover_retries()
+    let job: Option<store.Job> = .None
+    let trouble: Option<db.Error> = .None
+    if w.may_claim() {
+        try {
+            w.connected()?
+            let (queues, id) = (w.set.queues.clone(), w.worker_id.clone())
+            job = store.claim_job(mut w.db, queues, id)?
+        } catch { e => { trouble = .Some(e.clone()) } }
+    }
+    w.connected()?
+    w.db.leave()?
+    (move job, move trouble)
+}
+
+/// Renews and takes leases, and starts what is due in the queues held (SCHED, LEASE).
+priv fn Worker.elect(mut w: Worker, mut pending: Pending) needs { World } fails { db.Error } {
+    let owned = w.owned.clone()
+    let next = w.schedule_at
+    let now = monotonic()
+    if now - w.last_renew >= w.lease / 2.0 * 0.9 {
+        let changed = w.hold(mut owned)?
+        pending.renewed = .Some(now)
+        pending.owned = .Some(owned.clone())
+        if changed {
+            next = 0.0
+            pending.schedule_at = .Some(0.0)
+        }
+    }
+    if owned.len() > 0 && now >= next { pending.schedule_at = .Some(now + w.schedule(owned)?) }
+}
+
+/// The leases in one savepoint; whether a queue was won.
+priv fn Worker.hold(mut w: Worker, mut owned: Vec<str>) -> bool needs { World } fails { db.Error } {
+    let (id, ttl) = (w.worker_id.clone(), w.lease)
+    w.db.enter()?
+    errdefer w.db.abort()
+    if owned.len() > 0 { store.renew_queue_leases(mut w.db, owned, id, ttl)? }
+    let missing: Vec<str> = []
+    for q in w.set.queues { if !owned.contains(q) && !missing.contains(q) { missing.push(q.clone()) } }
+    let won: Vec<str> = []
+    if missing.len() > 0 {
+        missing.sort()
+        won = store.claim_queue_leases(mut w.db, missing, id, ttl)?
+        won.sort()
+    }
+    w.db.leave()?
+    if won.len() == 0 { return false }
+    w.log(INFO, "Acquired scheduler leases for: ${python_list(won)}")
+    for q in won { owned.push(q.clone()) }
+    owned.sort()
+    true
+}
+
+/// Due tasks, the repair of the ready queue, rotation; seconds until the next look.
+priv fn Worker.schedule(mut w: Worker, owned: Vec<str>) -> f64 needs { World } fails { db.Error } {
+    w.db.enter()?
+    errdefer w.db.abort()
+    let made = store.run_due_tasks(mut w.db, owned)?.len()
+    let now = monotonic()
+    if w.set.ready_sweep > 0.0 && (if w.last_ready_sweep is .Some(t) { now - t >= w.set.ready_sweep } else { true }) {
+        w.last_ready_sweep = .Some(now)
+        try {
+            let after = w.ready_cursor
+            let repair = store.maintain_ready_queue(mut w.db, owned, after)?
+            w.ready_cursor = repair.cursor
+        } catch {
+            e => {
+                w.noted(e)
+                w.host.log(w.set.levels, "sqlery.core.scheduler", ERROR, "Ready-queue maintenance failed: ${e.message}", .Some(e.message.clone()))
+            }
+        }
+    }
+    store.rotation_tick(mut w.db, mut w.rotator)
+    if made > 0 { w.log(INFO, "Scheduler created $made jobs") }
+    let wait = w.set.recheck
+    if store.next_scheduled_run_at(mut w.db, owned)? is .Some(at) {
+        wait = std.num.min(wait, std.num.max((at.us - db.Timestamp.now().us).to_f64() / 1000000.0, 0.0))
+    }
+    w.db.leave()?
+    wait
+}
+
+/// RETRY-8: retries whose worker died before it could make them.
+priv fn Worker.recover_retries(mut w: Worker) needs { World } {
+    let now = monotonic()
+    if w.set.recovery <= 0.0 { return }
+    if w.last_recovery is .Some(t) { if now - t < w.set.recovery { return } }
+    w.last_recovery = .Some(now)
+    let lost: Vec<store.Job> = try {
+        w.connected()?
+        store.get_jobs_pending_retry(mut w.db, 60.0, 100)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(WARNING, "Could not look for lost retries: ${e.message}")
+            return
+        }
+    }
+    for job in lost {
+        let budget = store.retry_budget_left(job)
+        let (_, shape) = if budget { w.policy(job.task_path) } else { (store.CrashPolicy { acks_late: false, reject_on_worker_lost: false, max_crash_requeues: 0 }, store.RetryShape {}) }
+        try {
+            w.connected()?
+            if budget {
+                let _ = store.retry_job(mut w.db, job, shape)?
+                w.log(WARNING, "Recovered lost retry for failed job ${job.id}")
+            } else { store.settle_retry_pending(mut w.db, job.id)? }
+        } catch {
+            e => {
+                w.noted(e)
+                w.log(ERROR, "Failed to recover retry for job ${job.id}: ${e.message}")
+            }
+        }
+    }
+}
+
+/// PAUSE: re-reads `paused_until` once per heartbeat interval.
+priv fn Worker.may_claim(mut w: Worker) -> bool needs { World } {
+    let now = monotonic()
+    if if w.pause_read_at is .Some(t) { now - t >= std.num.max(w.set.beat.value, 1.0) } else { true } {
+        w.pause_read_at = .Some(now)
+        try {
+            w.connected()?
+            let id = w.worker_id.clone()
+            w.paused_until = store.get_worker_paused_until(mut w.db, id)?
+        } catch {
+            e => {
+                w.noted(e)
+                w.log(WARNING, "Pause read failed (keeping the last value): ${e.message}")
+            }
+        }
+    }
+    if w.paused_until is .Some(t) { t.us <= db.Timestamp.now().us } else { true }
+}
+
+// --- idle ---
+
+/// The idle beat and the look for the next delayed job.
+priv fn Worker.look_idle(mut w: Worker) needs { World } {
+    w.beat("idle", .None)
+    w.idle_dirty = false
+    try {
+        w.connected()?
+        let queues = w.set.queues.clone()
+        w.idle_delay = store.next_due_delay(mut w.db, queues)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(DEBUG, "Worker ${w.worker_id}: next_due_delay failed: ${e.message}")
+            w.idle_delay = .None
+        }
+    }
+    w.idle_delay_at = monotonic()
+}
+
+/// The same in a transaction of its own, after a job.
+priv fn Worker.housekeeping(mut w: Worker) needs { World } {
+    try {
+        w.connected()?
+        w.db.enter()?
+        w.inside = true
+        w.look_idle()
+        let broken = w.lost.clone()
+        w.inside = false
+        if broken is .Some(e) {
+            w.db.abort()
+            fail e.clone()
+        }
+        w.db.leave()?
+    } catch {
+        e => {
+            w.inside = false
+            w.noted(e)
+            w.log(WARNING, "Idle housekeeping failed: ${e.message}")
+        }
+    }
+    w.collect()
+}
+
+priv fn Worker.ready_remains(mut w: Worker) -> bool needs { World } {
+    try {
+        w.connected()?
+        let queues = w.set.queues.clone()
+        store.has_claimable_ready(mut w.db, queues)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(DEBUG, "Worker ${w.worker_id}: ready probe failed: ${e.message}")
+            false
+        }
+    }
+}
+
+/// Waits for work, at most a poll interval or until the next delayed job is due (WAKE); whether a NOTIFY came.
+priv fn Worker.rest(mut w: Worker) -> bool needs { World } {
+    if w.idle_delay_at == 0.0 { w.look_idle() }
+    let seconds = w.set.poll.value
+    if w.idle_delay is .Some(d) {
+        seconds = std.num.min(seconds, std.num.max(d - (monotonic() - w.idle_delay_at) + 0.05, 0.1))
+    }
+    if w.listen is .None && w.set.notify && monotonic() >= w.listen_retry_at {
+        w.open_listen()
+        // Look again at once: what was enqueued before LISTEN took effect sends no NOTIFY now.
+        if w.listen is .Some(_) { return false }
+        w.listen_retry_at = monotonic() + LISTEN_RETRY
+    }
+    let end = monotonic() + seconds
+    while !w.stopping {
+        if w.notified() { return true }
+        let left = end - monotonic()
+        if left <= 0.0 { return false }
+        w.turn(std.num.min(left, 1.0), true)
+        if !w.stopping { w.check_beat() }
+    }
+    false
+}
+
+// --- LISTEN ---
+
+/// The second connection, for NOTIFY (WAKE-3). Without it the worker polls.
+priv fn Worker.open_listen(mut w: Worker) needs { World } {
+    if !w.set.notify { return }
+    let .Some(address) = w.set.database.listen else { return }
+    w.close_listen()
+    let options = db.Options { writer: if w.set.django { .Django } else { .SqlAlchemy }, times: w.set.database.times.clone() }
+    let queues = w.set.queues.clone()
+    let opened = try subscribe(address, move options, queues)
+    match move opened {
+        .Ok(c) => {
+            if std.mem.replace(mut w.listen, .Some(move c)) is .Some(old) { old.close() }
+            let channels: Vec<str> = []
+            for q in queues { channels.push(store.listen_channel(q)) }
+            w.log(INFO, "Worker ${w.worker_id}: LISTEN connection open on channels ${python_list(channels)}")
+        }
+        .Err(e) => w.log(WARNING, "Worker ${w.worker_id}: failed to open LISTEN connection: ${e.message}; falling back to polling")
+    }
+}
+
+priv fn subscribe(address: str, move options: db.Options, queues: [str]) -> db.Conn needs { World } fails { db.Error } {
+    let c = db.connect(.Postgres(address.clone()), move options)?
+    errdefer c.close()
+    for q in queues { c.listen(store.listen_channel(q))? }
+    c
+}
+
+priv fn Worker.close_listen(mut w: Worker) needs { World } {
+    if std.mem.take(mut w.listen) is .Some(c) { c.close() }
+}
+
+/// Whether a NOTIFY has come. A broken connection is closed, and polling goes on.
+priv fn Worker.notified(mut w: Worker) -> bool needs { World } {
+    let trouble: Option<db.Error> = .None
+    let any = false
+    match move std.mem.take(mut w.listen) {
+        .Some(c) => {
+            match (try c.notifications()) {
+                .Ok(list) => { any = list.len() > 0 }
+                .Err(e) => { trouble = .Some(e.clone()) }
+            }
+            if std.mem.replace(mut w.listen, .Some(move c)) is .Some(old) { old.close() }
+        }
+        .None => ()
+    }
+    if trouble is .Some(e) {
+        w.log(WARNING, "Worker ${w.worker_id}: LISTEN connection error: ${e.message}; closing, falling back to polling")
+        w.close_listen()
+        w.listen_retry_at = monotonic() + LISTEN_RETRY
+    }
+    any
+}
+
+// --- maintenance ---
+
+/// What the holder of a lease owes when no daemon runs (MAINT): zombies, dead workers, partitions.
+priv fn Worker.maintain(mut w: Worker) needs { World } {
+    if w.owned.len() == 0 { return }
+    let now = monotonic()
+    if w.last_maintenance is .Some(t) { if now - t < w.set.maintenance { return } }
+    w.last_maintenance = .Some(now)
+    let zombies = try { "${w.sweep_zombies()?}" } catch { e => w.step_failed("zombies_failed", e) }
+    let dead = try {
+        w.connected()?
+        "${store.cleanup_dead_workers(mut w.db, [], .None)?}"
+    } catch { e => w.step_failed("dead_workers", e) }
+    let partitions = try { w.sweep_partitions()? } catch { e => w.step_failed("partitions", e) }
+    w.collect()
+    w.log_as("sqlery.core.maintenance", INFO, "Worker maintenance: zombies_failed=$zombies dead_workers=$dead partitions=$partitions")
+}
+
+priv fn Worker.step_failed(mut w: Worker, name: str, e: db.Error) -> str needs { World } {
+    w.noted(e)
+    w.host.log(w.set.levels, "sqlery.core.maintenance", ERROR, "Worker maintenance step $name failed: ${e.message}", .Some(e.message.clone()))
+    "error"
+}
+
+priv fn Worker.sweep_zombies(mut w: Worker) -> i64 needs { World } fails { db.Error } {
+    w.connected()?
+    let queues = w.owned.clone()
+    let found = store.find_zombies(mut w.db, queues)?
+    let count: i64 = 0
+    for z in found {
+        let (policy, _) = w.policy(z.task_path)
+        w.connected()?
+        if store.recover_zombie(mut w.db, z, policy)? { count += 1 }
+        w.collect()
+    }
+    store.end_zombies(mut w.db)?
+    if count > 0 { w.log_as("sqlery.core.daemon", INFO, "Cleaned up $count zombie running jobs") }
+    count
+}
+
+priv fn Worker.sweep_partitions(mut w: Worker) -> str needs { World } fails { db.Error } {
+    w.connected()?
+    let .Some(p) = store.partition_tick(mut w.db, w.set.archive_hook)? else { return "None" }
+    w.collect()
+    let dropped = p.dropped
+    for name in p.archive {
+        if w.ask(CALL, [entry("name", text("archive")), entry("partition", text(name))]) is .Some(answer) {
+            if given(answer, "error") {
+                w.log_as("sqlery.core.partitioning", ERROR, "archive_hook failed for partition $name: ${text_of(answer, "error") ?? ""} — proceeding with DROP")
+            }
+        }
+        w.connected()?
+        store.drop_partition(mut w.db, name)?
+        dropped += 1
+    }
+    "(${p.created}, $dropped)"
+}

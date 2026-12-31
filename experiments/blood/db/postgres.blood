@@ -155,7 +155,7 @@ priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>, op
             match parameter_text(p, options) catch { std.Overflow => fail failure(.Postgres, .Value, "the time is outside the years 1 to 9999") } {
                 .None => values.push(0)
                 .Some(t) => {
-                    let c = std.ffi.CStr.from_str(t) catch { std.Malformed { .. } => fail failure(.Postgres, .Value, "PostgreSQL text cannot hold a NUL byte") }
+                    let c = std.ffi.CStr.from_str(t) catch { std.Malformed { .. } => fail failure(.Postgres, .Value, "PostgreSQL text fields cannot contain NUL (0x00) bytes") }
                     values.push(c.as_ptr())
                 }
             }

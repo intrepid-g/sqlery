@@ -469,7 +469,7 @@ def _orm_column_defaults() -> dict:
     defaults: dict = {}
     try:
         if is_django_mode():
-            from django.utils import timezone
+            from sqlery.django_sqlery import timezone
 
             model = get_backend().QueuedJob
             for field in model._meta.concrete_fields:

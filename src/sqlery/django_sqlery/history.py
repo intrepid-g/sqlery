@@ -20,12 +20,14 @@ import logging
 from datetime import timedelta
 
 from django.db import connection, transaction
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.core import history as history_core
 from sqlery.core.history import TERMINAL_STATUSES
 
 from . import lean
+from .db_compat import write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +243,7 @@ def latest_retry(job_id: int):
 def settle(job, status: str | None = None) -> bool:
     """Move a finished job that still sits in the live table into history (webhook delivery
     resolved, retry created). True iff it moved."""
-    with transaction.atomic():
+    with write_atomic():
         return move(
             job.id,
             job.created_at,
@@ -284,7 +286,7 @@ def settle_finished(limit: int = 200) -> int:
             status = history_core.settle_status(job.status, job.termination_reason, has_retry)
             if status is None or is_retry_pending(job.termination_reason):
                 continue
-            with transaction.atomic():
+            with write_atomic():
                 ok = move(
                     job.id,
                     job.created_at,

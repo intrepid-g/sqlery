@@ -414,8 +414,8 @@ def _claim_from_candidates(
 
         # Non-parallel job: skip it (it stays ready) while its queue has a live holder.
         # The queue's tag lock serializes this check with the claim on PostgreSQL.
-        # ponytail: SQLite takes no lock here (as with tag limits). The standalone backend has
-        # its own claim, which checks again under SQLite's write lock (#72); this one does not.
+        # SQLite takes no lock here (as with tag limits): the caller must claim inside one
+        # transaction, where SQLite lets no other writer in between a read and our write (#85).
         if not getattr(job, "allow_parallel", True):
             if backend.acquire_tag_locks([QUEUE_LOCK_PREFIX + job.queue_name]) is False:
                 # Another worker is claiming from this queue: it stays locked for this scan.
@@ -492,10 +492,11 @@ def _release_job(worker, job, status, **kwargs):
 
     # Lazy import to keep core import-clean when Django is absent.
     from sqlery.core.attempts import OUTCOME_ABANDONED, OUTCOME_SUCCESS
+    from sqlery.django_sqlery.db_compat import write_atomic
     from sqlery.django_sqlery.models import JobAttempt, QueuedJob
     from sqlery.django_sqlery.settings import get_setting
 
-    with _django_transaction.atomic():
+    with write_atomic():
         # When it started is on its attempt (the claim writes nothing to the job row).
         open_attempt = JobAttempt.open_for(job.id)
         started_at = open_attempt.claimed_at if open_attempt is not None else job.started_at
@@ -505,7 +506,7 @@ def _release_job(worker, job, status, **kwargs):
             job.id, OUTCOME_SUCCESS if status == "success" else OUTCOME_ABANDONED
         )
         expected_version = job.version
-        finished_at = _django_timezone.now()
+        finished_at = datetime.now(timezone.utc)  # Old: Django's, naive with USE_TZ=False (#88)
         duration_seconds = None
         if started_at:
             duration_seconds = (finished_at - started_at).total_seconds()

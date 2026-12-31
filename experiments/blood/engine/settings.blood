@@ -1,0 +1,189 @@
+/// The `config` frame of the host, read into what the engine and the store use.
+namespace engine
+
+pub struct Settings {
+    pub django: bool
+    pub node_id: str
+    pub queues: Vec<str>
+    pub levels: Map<str, i64>
+    pub poll: Number
+    pub beat: Number
+    pub alive: Number
+    pub fork: bool
+    /// Jobs between two reconnects of the parent.
+    pub reuse_max: Option<i64>
+    pub timeout: Option<Number>
+    pub revoke_poll: f64
+    pub recovery: f64
+    /// `ALLOWED_TASK_MODULES` has at least one entry.
+    pub allowed: bool
+    pub notify: bool
+    pub recheck: f64
+    pub ready_sweep: f64
+    pub maintenance: f64
+    pub archive_hook: bool
+    pub reconnect_base: f64
+    pub reconnect_max: f64
+    pub database: Database
+}
+
+/// Where the database is. Holds a password: never show it.
+pub struct Database {
+    pub engine: db.Engine
+    pub address: str
+    pub listen: Option<str>
+    pub setup: Vec<str>
+    pub uri: bool
+    pub busy_ms: u32
+    pub mode: db.Mode
+    pub times: db.Times
+}
+
+pub fn Database.target(d: Database) -> db.Target {
+    match d.engine {
+        .Postgres => .Postgres(d.address.clone())
+        .Sqlite => .Sqlite(d.address.clone())
+        .Libsql => .Libsql(d.address.clone())
+    }
+}
+
+pub fn Database.options(d: Database, django: bool) -> db.Options {
+    db.Options {
+        setup: d.setup.clone(), writer: if django { .Django } else { .SqlAlchemy }, times: d.times.clone(), uri: d.uri, busy_ms: d.busy_ms,
+    }
+}
+
+priv fn object_of(body: db.Json, key: str) -> db.Json fails { Broken } {
+    if body.field(key) is .Some(v) { if v is .Object(_) { return v.to_owned() } }
+    fail Broken { reason: "field $key is not an object" }
+}
+
+priv fn pairs_of(body: db.Json, key: str) -> Vec<(str, db.Json)> fails { Broken } {
+    let out: Vec<(str, db.Json)> = []
+    if body.field(key) is .Some(v) {
+        if v is .List(items) {
+            for item in items {
+                let .List(pair) = item else { fail Broken { reason: "field $key is not a list of pairs" } }
+                if pair.len() != 2 { fail Broken { reason: "field $key is not a list of pairs" } }
+                let .Text(name) = pair[0] else { fail Broken { reason: "field $key is not a list of pairs" } }
+                out.push((name.clone(), pair[1].clone()))
+            }
+            return out
+        }
+    }
+    fail Broken { reason: "field $key is not a list" }
+}
+
+priv fn read_times(body: db.Json) -> db.Times needs { std.sys.Fs, db.Native } fails { Broken } {
+    let kind = text_of(body, "kind")?
+    if kind == "utc" { return db.Times.utc() }
+    let paths = list_of(body, "tzpath")?
+    if given(body, "tzdata") { paths.push(text_of(body, "tzdata")?) }
+    let name = text_of(body, "zone")?
+    let zone = if name == "UTC" { db.Zone.utc() } else {
+        db.Zone.load(name, paths) catch { db.NoZone { .. } => fail Broken { reason: "unknown time zone $name" } }
+    }
+    if kind == "aware" { return db.Times.aware(move zone) }
+    db.Times.naive(move zone, if given(body, "tz") { .Some(text_of(body, "tz")?) } else { .None })
+}
+
+priv fn read_database(body: db.Json, move times: db.Times) -> Database fails { Broken } {
+    let name = text_of(body, "engine")?
+    let engine: db.Engine = match name {
+        "postgresql" => .Postgres
+        "sqlite" => .Sqlite
+        "libsql" => .Libsql
+        _ => fail Broken { reason: "unknown database engine" }
+    }
+    let mode: db.Mode = if !given(body, "transaction_mode") { .Default } else {
+        match text_of(body, "transaction_mode")? {
+            "DEFERRED" => .Deferred
+            "IMMEDIATE" => .Immediate
+            "EXCLUSIVE" => .Exclusive
+            _ => fail Broken { reason: "unknown transaction mode" }
+        }
+    }
+    Database {
+        engine, mode, times: move times
+        address: text_of(body, if engine is .Postgres { "conninfo" } else { "path" })?
+        listen: if given(body, "listen_conninfo") { .Some(text_of(body, "listen_conninfo")?) } else { .None }
+        setup: list_of(body, "setup")?
+        uri: given(body, "uri") && flag_of(body, "uri")?
+        busy_ms: int_of(body, "busy_ms")?.to_u32()
+    }
+}
+
+/// The value of a number that may be null.
+priv fn maybe(body: db.Json, key: str) -> Option<Number> fails { Broken } {
+    if given(body, key) { .Some(number_of(body, key)?) } else { .None }
+}
+
+pub fn read_settings(body: db.Json, pid: i32) -> (Settings, store.Config) needs { std.sys.Fs, db.Native } fails { Broken } {
+    let s = object_of(body, "settings")?
+    let django = text_of(body, "mode")? == "django"
+    let levels: Map<str, i64> = Map.new()
+    if object_of(body, "log_levels")? is .Object(entries) {
+        for e in entries { if whole(e.value) is .Some(n) { levels.insert(e.key.clone(), n) } }
+    }
+    let node_id = text_of(body, "node_id")?
+    let queues = list_of(s, "QUEUES")?
+    let alive = number_of(s, "WORKER_ALIVE_TIMEOUT")?
+    let timeout = maybe(s, "DEFAULT_TIMEOUT_SECONDS")?
+    let concurrency: Vec<store.TagLimit> = []
+    for (tag, limit) in move pairs_of(s, "TAG_CONCURRENCY_LIMITS")? {
+        concurrency.push(store.TagLimit { tag, limit: whole(limit) ?? 0 })
+    }
+    let rates: Vec<store.TagRate> = []
+    for (tag, rate) in move pairs_of(s, "TAG_RATE_LIMITS")? {
+        if rate is .Text(t) { rates.push(store.TagRate { tag, rate: t.clone() }) }
+    }
+    let config = store.Config {
+        integration: if django { .Django } else { .Standalone }
+        node_id: node_id.clone()
+        hostname: text_of(body, "hostname")?
+        pid: pid.to_i64()
+        alive_timeout: alive.value
+        alive_timeout_is_int: !alive.text.contains(".")
+        tag_concurrency: move concurrency
+        tag_rates: move rates
+        registries: flag_of(s, "ENABLE_REGISTRIES")?
+        unicode: int_of(s, "UNICODE")?
+        pg_notify: flag_of(s, "SQLERY_PG_NOTIFY_ENQUEUE")?
+        default_timeout: if maybe(s, "DEFAULT_TIMEOUT_SECONDS_LOCK")? is .Some(t) { t.value } else { 0.0 }
+        retry_backoff_max: if maybe(s, "RETRY_BACKOFF_MAX")? is .Some(n) { .Some(n.value) } else { .None }
+        retry_jitter: flag_of(s, "RETRY_JITTER")?
+        scheduler_jitter: number_of(s, "SCHEDULER_JITTER_SECONDS")?.value
+        sweep_timeout: number_of(s, "READY_QUEUE_SWEEP_TIMEOUT")?.value
+        settle_grace: number_of(s, "HISTORY_SETTLE_GRACE_SECONDS")?.value
+        staging_days: number_of(s, "SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS")?.value
+        rotation: flag_of(s, "READY_ROTATION_ENABLED")?
+        rotation_interval: number_of(s, "READY_ROTATION_INTERVAL")?.value
+        rotation_batch: int_of(s, "READY_ROTATION_DRAIN_BATCH")?
+        partitions: flag_of(s, "PARTITION_MAINTENANCE_ENABLED")?
+        partition_interval: text_of(s, "SQLERY_PARTITION_INTERVAL")?
+        partition_premake: int_of(s, "SQLERY_PARTITION_PREMAKE")?
+        partition_retention: text_of(s, "SQLERY_PARTITION_RETENTION")?
+        live_interval: text_of(s, "SQLERY_LIVE_PARTITION_INTERVAL")?
+        live_grace: text_of(s, "SQLERY_LIVE_PARTITION_GRACE")?
+    }
+    let database = read_database(object_of(body, "database")?, read_times(object_of(body, "times")?)?)?
+    config.transaction_mode = database.mode
+    let settings = Settings {
+        django, node_id, queues, levels, alive, timeout, database
+        poll: number_of(s, "WORKER_POLL_INTERVAL")?
+        beat: number_of(s, "WORKER_HEARTBEAT_INTERVAL")?
+        fork: text_of(s, "WORKER_POOL")? == "fork"
+        reuse_max: if given(s, "WORKER_DB_REUSE_MAX") { .Some(int_of(s, "WORKER_DB_REUSE_MAX")?) } else { .None }
+        revoke_poll: number_of(s, "REVOKE_POLL_INTERVAL")?.value
+        recovery: number_of(s, "RETRY_RECOVERY_INTERVAL")?.value
+        allowed: given(s, "ALLOWED_TASK_MODULES") && list_of(s, "ALLOWED_TASK_MODULES")?.len() > 0
+        notify: flag_of(s, "SQLERY_PG_NOTIFY")?
+        recheck: number_of(s, "SCHEDULER_RECHECK_INTERVAL")?.value
+        ready_sweep: number_of(s, "READY_QUEUE_SWEEP_INTERVAL")?.value
+        maintenance: number_of(s, "PARTITION_MAINTENANCE_INTERVAL_MINUTES")?.value * 60.0
+        archive_hook: given(s, "SQLERY_PARTITION_ARCHIVE_HOOK")
+        reconnect_base: number_of(s, "DB_RECONNECT_BACKOFF_BASE")?.value
+        reconnect_max: number_of(s, "DB_RECONNECT_BACKOFF_MAX")?.value
+    }
+    (settings, config)
+}

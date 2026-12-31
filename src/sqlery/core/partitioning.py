@@ -175,6 +175,24 @@ def _parse_ts(ts_str: str) -> datetime | None:
         return None
 
 
+def _is_db_error(exc: BaseException, *kinds: type[BaseException]) -> bool:
+    """Whether ``exc`` is one of the psycopg error ``kinds``, raised by psycopg or by Django.
+
+    Django raises its own exception class with the psycopg error as ``__cause__``.
+    """
+    return isinstance(exc, kinds) or isinstance(exc.__cause__, kinds)
+
+
+def _is_attach_conflict(exc: BaseException) -> bool:
+    """Whether a new partition was refused because rows in DEFAULT fall in its range."""
+    return _is_db_error(
+        exc,
+        psycopg.errors.InvalidTableDefinition,
+        psycopg.errors.CheckViolation,
+        psycopg.errors.ExclusionViolation,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Public callables
 # ---------------------------------------------------------------------------
@@ -237,28 +255,30 @@ def ensure_future_partitions(cur, table: str, interval_str: str, premake: int) -
             if any(elo < hi and lo < ehi for elo, ehi in existing):
                 continue
             try:
-                cur.execute(
-                    pgsql.SQL(
-                        "CREATE TABLE IF NOT EXISTS {name}"
-                        " PARTITION OF {table}"
-                        " FOR VALUES FROM (%s) TO (%s)"
-                    ).format(
-                        name=pgsql.Identifier(name),
-                        table=pgsql.Identifier(table),
-                    ),
-                    [lo, hi],
-                )
+                # Savepoint: a conflict must not abort the caller's transaction (standalone).
+                with cur.connection.transaction():
+                    # Old: "... FROM (%s) TO (%s)", [lo, hi]
+                    # DDL takes no bind parameters: the bounds are inlined as literals (#81).
+                    cur.execute(
+                        pgsql.SQL(
+                            "CREATE TABLE IF NOT EXISTS {name}"
+                            " PARTITION OF {table}"
+                            " FOR VALUES FROM ({lo}) TO ({hi})"
+                        ).format(
+                            name=pgsql.Identifier(name),
+                            table=pgsql.Identifier(table),
+                            lo=pgsql.Literal(lo),
+                            hi=pgsql.Literal(hi),
+                        )
+                    )
                 created += 1
                 existing.append((lo, hi))
             # Old: except Exception as exc: if not isinstance(exc, psycopg.DatabaseError): raise
-            # Re-raise connection-level errors so callers see real failures (WR-03).
-            except (psycopg.OperationalError, psycopg.InterfaceError):
-                raise
-            except (
-                psycopg.errors.InvalidTableDefinition,
-                psycopg.errors.CheckViolation,
-                psycopg.errors.ExclusionViolation,
-            ) as exc:
+            # Old: except (InvalidTableDefinition, CheckViolation, ExclusionViolation) as exc:
+            # (never matched in Django mode, whose cursor wraps the psycopg error)
+            except Exception as exc:
+                if not _is_attach_conflict(exc):
+                    raise  # connection-level errors too, so callers see real failures (WR-03)
                 # Attach-conflict: rows in DEFAULT partition overlap the new range.
                 logger.warning(
                     "Partition attach conflict for %s: %s "
@@ -373,7 +393,10 @@ def reclaim_drained_partitions(
                     pgsql.SQL("DROP TABLE {name}").format(name=pgsql.Identifier(name))
                 )
                 dropped += 1
-            except psycopg.DatabaseError as drop_exc:
+            # Old: except psycopg.DatabaseError as drop_exc:  (never Django's own error, #91)
+            except Exception as drop_exc:
+                if not _is_db_error(drop_exc, psycopg.DatabaseError):
+                    raise
                 logger.error(
                     "DROP TABLE failed for detached partition %s: %s — manual cleanup required",
                     name,
@@ -526,7 +549,10 @@ def _try_reclaim_one(cur, conn, table: str, name: str, upper: datetime, now: dat
         with conn.transaction():
             cur.execute(f"SET LOCAL statement_timeout = {int(RECLAIM_STATEMENT_TIMEOUT_MS)}")
             has_rows = _partition_has_rows(cur, name)
-    except psycopg.errors.QueryCanceled:
+    # Old: except psycopg.errors.QueryCanceled:  (never Django's own error, #91)
+    except Exception as exc:
+        if not _is_db_error(exc, psycopg.errors.QueryCanceled):
+            raise
         return SKIP_HAS_ROWS  # too bloated to scan in time: assume rows, look again next tick
     step = decide_partition_reclaim(upper, now, grace, has_rows, False, None)
     if step != TAKE_LOCK:
@@ -556,8 +582,11 @@ def _try_reclaim_one(cur, conn, table: str, name: str, upper: datetime, now: dat
                 table=pgsql.Identifier(table), name=part))
             cur.execute(pgsql.SQL("DROP TABLE {name}").format(name=part))
             return DROP
-    except (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected,
-            psycopg.errors.QueryCanceled):
+    # Old: except (LockNotAvailable, DeadlockDetected, QueryCanceled):  (#91)
+    except Exception as exc:
+        if not _is_db_error(exc, psycopg.errors.LockNotAvailable,
+                            psycopg.errors.DeadlockDetected, psycopg.errors.QueryCanceled):
+            raise
         return SKIP_LOCKED
 
 
@@ -606,13 +635,14 @@ def reclaim_drained_live_partitions(cur, table: str, grace_str: str | None = Non
                 continue  # the list is ordered: nothing newer qualifies either
             try:
                 outcome = _try_reclaim_one(cur, conn, table, name, upper, now, grace)
-            except (psycopg.OperationalError, psycopg.InterfaceError):
-                if conn.closed or conn.broken:
+            # Old: except (psycopg.OperationalError, psycopg.InterfaceError): ...
+            # Old: except psycopg.Error: ...  (never Django's own error, #91)
+            except Exception as exc:
+                if not _is_db_error(exc, psycopg.Error):
                     raise
-                logger.warning("live partition %s: reclaim failed, will retry", name,
-                               exc_info=True)
-                continue
-            except psycopg.Error:
+                lost = _is_db_error(exc, psycopg.OperationalError, psycopg.InterfaceError)
+                if lost and (conn.closed or conn.broken):
+                    raise
                 logger.warning("live partition %s: reclaim failed, will retry", name,
                                exc_info=True)
                 continue
@@ -698,8 +728,10 @@ def ensure_live_partitions(
                         )
                     )
                 created += 1
-            except (psycopg.errors.InvalidTableDefinition, psycopg.errors.CheckViolation,
-                    psycopg.errors.ExclusionViolation) as exc:
+            # Old: except (InvalidTableDefinition, CheckViolation, ExclusionViolation) as exc:
+            except Exception as exc:
+                if not _is_attach_conflict(exc):
+                    raise
                 # Rows already in the DEFAULT partition fall in this range.
                 logger.warning(
                     "Partition attach conflict for %s: %s "

@@ -129,10 +129,12 @@ def metrics_from_row(row) -> dict:
 def _query_django() -> tuple | None:
     from django.db import connection, transaction
 
+    from sqlery.django_sqlery.timezone import aware_cursor
+
     if connection.vendor != "postgresql":
         return None
     with transaction.atomic():
-        with connection.cursor() as cur:
+        with aware_cursor(connection.cursor()) as cur:
             cur.execute("SET LOCAL statement_timeout = '3000'")
             cur.execute(HORIZON_SQL)
             return cur.fetchone()
@@ -276,12 +278,14 @@ def check_live_partitions(
 def _txn_runner_django():
     from django.db import connection, transaction
 
+    from sqlery.django_sqlery.timezone import aware_cursor
+
     if connection.vendor != "postgresql":
         return None
 
     def run_in_txn(fn):
         with transaction.atomic():
-            with connection.cursor() as cur:
+            with aware_cursor(connection.cursor()) as cur:
                 cur.execute("SET LOCAL statement_timeout = '3000'")
 
                 def run(sql):

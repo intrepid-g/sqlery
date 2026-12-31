@@ -1,0 +1,221 @@
+/// What goes in and out of the store.
+namespace store
+
+/// Which backend of today's Python the store stands in for.
+@derive(Copy, Eq, Show)
+pub enum Integration { Django, Standalone }
+
+/// Every setting the store reads, already evaluated by the host: each field has the default that
+/// *today's reader* of the setting uses. Names in brackets are the keys of INVENTORY section 13.
+pub struct Config {
+    pub integration: Integration
+    /// `NODE_ID` or the host name.
+    pub node_id: str
+    /// The host name, whatever `NODE_ID` says; the standalone worker row and the dead-worker sweep use it (B7).
+    pub hostname: str
+    /// The process id attempts and worker rows carry.
+    pub pid: i64
+    /// The major version of `unicodedata.unidata_version` of the host's Python, 15 for CPython 3.13: which
+    /// characters `int` and `\d` know as digits.
+    pub unicode: i64 = 16
+    /// [WORKER_ALIVE_TIMEOUT]
+    pub alive_timeout: f64 = 30.0
+    /// Whether [WORKER_ALIVE_TIMEOUT] was an integer: the text of a sweep's verdict shows it.
+    pub alive_timeout_is_int: bool = true
+    /// [TAG_CONCURRENCY_LIMITS], in the order of the dict.
+    pub tag_concurrency: Vec<TagLimit> = []
+    /// [TAG_RATE_LIMITS]
+    pub tag_rates: Vec<TagRate> = []
+    /// [ENABLE_REGISTRIES], Django only.
+    pub registries: bool = true
+    /// [SQLERY_PG_NOTIFY]
+    pub pg_notify: bool = false
+    /// [DEFAULT_TIMEOUT_SECONDS] as the queue-lock check reads it (`DEFAULT_TIMEOUT_SECONDS_LOCK` of
+    /// the host): how long a holder without a timeout counts. Never written to a job row.
+    pub default_timeout: f64 = 600.0
+    /// [RETRY_BACKOFF_MAX]; `.None` or 0 is no cap.
+    pub retry_backoff_max: Option<f64> = .None
+    /// [RETRY_JITTER]
+    pub retry_jitter: bool = false
+    /// [SCHEDULER_JITTER_SECONDS] or [scheduler_jitter_seconds]
+    pub scheduler_jitter: f64 = 0.0
+    /// [READY_QUEUE_SWEEP_TIMEOUT], seconds.
+    pub sweep_timeout: f64 = 10.0
+    /// [HISTORY_SETTLE_GRACE_SECONDS]
+    pub settle_grace: f64 = 60.0
+    /// [SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS]: 1 for Django, 7 for standalone.
+    pub staging_days: f64 = 1.0
+    /// [READY_ROTATION_ENABLED], [READY_ROTATION_INTERVAL], [READY_ROTATION_DRAIN_BATCH]
+    pub rotation: bool = false
+    pub rotation_interval: f64 = 60.0
+    pub rotation_batch: i64 = 1000
+    /// [PARTITION_MAINTENANCE_ENABLED]
+    pub partitions: bool = true
+    /// [SQLERY_PARTITION_INTERVAL], [SQLERY_PARTITION_PREMAKE], [SQLERY_PARTITION_RETENTION]
+    pub partition_interval: str = "1 day"
+    pub partition_premake: i64 = 7
+    pub partition_retention: str = "30 days"
+    /// [SQLERY_LIVE_PARTITION_INTERVAL], [SQLERY_LIVE_PARTITION_GRACE]
+    pub live_interval: str = "1 hour"
+    pub live_grace: str = "1 hour"
+    /// [DB_RETRY_MAX_ATTEMPTS], [DB_RETRY_BACKOFF_BASE]
+    pub db_attempts: i64 = 3
+    pub db_backoff: f64 = 0.1
+    /// Django's `OPTIONS["transaction_mode"]` for SQLite.
+    pub transaction_mode: db.Mode = .Default
+}
+
+pub struct TagLimit { pub tag: str, pub limit: i64 }
+/// `rate` as written in the settings, such as `60/m`.
+pub struct TagRate { pub tag: str, pub rate: str }
+
+/// Where a job row was read.
+@derive(Copy, Eq, Show)
+pub enum Place { Live, History }
+
+/// One job row. JSON columns are the text the database returned, never re-written: `.None` is SQL NULL.
+/// For a running job `status` is `running` and the start, worker and PIDs are the open attempt's.
+pub struct Job {
+    pub id: i64
+    pub created_at: db.Timestamp
+    pub task_path: str
+    pub kwargs: Option<str>
+    pub queue_name: str
+    pub priority: i64
+    pub status: str
+    pub version: i64
+    pub parent_job_id: Option<i64>
+    pub retry_count: i64
+    pub max_retries: i64
+    pub retry_backoff: f64
+    pub allow_parallel: bool
+    pub timeout_seconds: Option<i64>
+    pub tags: Option<str>
+    pub dependencies: Option<str>
+    /// The four webhook columns exist in Django mode only.
+    pub webhook_url: Option<str>
+    pub webhook_events: Option<str>
+    pub webhook_status: Option<str>
+    pub webhook_retries: Option<i64>
+    pub webhook_max_retries: Option<i64>
+    pub runs: Option<str>
+    pub meta: Option<str>
+    pub job_name: Option<str>
+    pub retry_intervals: Option<str>
+    pub on_success_path: str
+    pub on_failure_path: str
+    pub ttl: Option<i64>
+    pub result_ttl: Option<i64>
+    pub failure_ttl: Option<i64>
+    pub scheduled_task_id: Option<i64>
+    pub worker_id: Option<std.Uuid>
+    pub worker_pid: Option<i64>
+    pub child_pid: Option<i64>
+    pub scheduled_at: Option<db.Timestamp>
+    pub started_at: Option<db.Timestamp>
+    pub finished_at: Option<db.Timestamp>
+    pub duration_seconds: Option<f64>
+    pub output: str
+    pub error: str
+    pub traceback: str
+    pub termination_reason: str
+    pub place: Place
+    /// The claim that made this job ours; only on what a claim returned.
+    pub attempt: Option<Attempt>
+}
+
+/// The handle of one execution attempt: what a completion is fenced by.
+pub struct Attempt {
+    pub id: i64
+    pub token: str
+    pub job_id: i64
+    pub claimed_at: db.Timestamp
+    pub worker_id: Option<std.Uuid>
+    pub worker_pid: Option<i64>
+    pub child_pid: Option<i64>
+}
+
+/// What a completion must still find. Both `.None` is an unfenced write.
+pub struct Fence { pub version: Option<i64> = .None, pub attempt: Option<Attempt> = .None }
+
+/// How storing an outcome ended.
+pub enum Stored {
+    /// Committed; the job as it reads now (history, or the live table while a retry or webhook is owed).
+    Done(Job)
+    /// The attempt or version fence refused it, nothing was written; the text is Python's exception.
+    Fenced(str)
+    /// There is no such job.
+    Missing
+}
+
+pub struct WorkerRow {
+    pub id: std.Uuid
+    pub node_id: str
+    pub pid: i64
+    pub status: str
+    pub current_job_id: Option<i64>
+    pub last_heartbeat: db.Timestamp
+    pub paused_until: Option<db.Timestamp>
+    pub jobs_processed: i64
+}
+
+/// One heartbeat. `.None` leaves a counter as it is.
+pub struct Beat {
+    pub status: str
+    pub current_job_id: Option<i64> = .None
+    pub jobs_processed: Option<i64> = .None
+    pub total_busy_seconds: Option<f64> = .None
+}
+
+/// What a task declares about its retries (`@job(retry_backoff_max=, retry_jitter=)`) and an
+/// explicit `Retry(countdown=)`. Only the host knows them.
+@derive(Copy)
+pub struct RetryShape {
+    pub countdown: Option<f64> = .None
+    pub backoff_max: Option<f64> = .None
+    pub jitter: bool = false
+}
+
+/// The job a retry or a scheduled task made.
+@derive(Copy)
+pub struct Made {
+    pub id: i64
+    pub created_at: db.Timestamp
+    /// It waits in `sqlery_scheduled_job`, not in the queue.
+    pub staged: bool = false
+    /// Somebody had created this retry before: nothing was made, so no `task_retry` signal is due.
+    pub existed: bool = false
+}
+
+/// A job the store itself failed and whose `webhook_url` is still to be called. `event` is always
+/// `failure`: nothing succeeds without a worker.
+pub struct Webhook { pub job_id: i64, pub event: str }
+
+/// A running job nobody runs any more.
+pub struct Zombie {
+    pub job_id: i64
+    pub task_path: str
+    pub reason: str
+    pub abandoned_attempts: i64
+}
+
+/// `(acks_late, reject_on_worker_lost, max_crash_requeues)` of a task, resolved by the host.
+@derive(Copy)
+pub struct CrashPolicy { pub acks_late: bool, pub reject_on_worker_lost: bool, pub max_crash_requeues: i64 }
+
+/// What one repair of the ready queue did. Pass `cursor` to the next one.
+@derive(Copy, Eq, Show)
+pub struct Repair { pub restored: i64, pub dropped: i64, pub rechecked: i64, pub settled: i64, pub cursor: i64 }
+
+pub struct Partitions {
+    pub created: i64
+    pub dropped: i64
+    /// History partitions that are detached and wait for the archive hook, then [[drop_partition]].
+    pub archive: Vec<str>
+}
+
+/// One line for the host's `logging`.
+pub struct Record { pub logger: str, pub level: Level, pub message: str }
+
+@derive(Copy, Eq, Show)
+pub enum Level { Debug, Info, Warning, Error }

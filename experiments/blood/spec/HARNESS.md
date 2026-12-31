@@ -17,6 +17,10 @@ python -m tests.engine_parity list                                          # sc
 
 `--slow` adds the scenario that takes over a minute, `--repeat N` repeats, `-j N` runs N at a time, `--keep` keeps the working directories (logs, events, configuration), `--json FILE` writes the verdicts. Without a PostgreSQL URL those cells are **skipped and reported as skipped**; a skip is not parity.
 
+`--native` says that the candidate is the native engine. It then expects the differences that the owner has approved, listed line by line in `approved.py`; anything more, less or different still fails.
+
+`python -m tests.engine_parity.soak --candidate '<command>' --mode django --db pg --seconds 180` works for minutes under random kills and looks for lost or repeated jobs and for leaks.
+
 With pytest, only on request: `SQLERY_ENGINE_PARITY=1 pytest tests/engine_parity`. The variables `SQLERY_PARITY_CANDIDATE` and `SQLERY_PARITY_SLOW=1` apply. A plain `pytest` does not collect it.
 
 ## What a candidate gets
@@ -48,6 +52,7 @@ Scenarios with several workers run three times for a candidate: candidate only, 
 
 - Where the project's frames end, a traceback's engine frames are one mark.
 - With several workers, which one ran which job, and how many each, where that is chance.
+- The order of *texts* among the failed dependencies of a job: they come out of a Python set, whose order differs in every process.
 - Log files. Their wording is part of the contract ("same log and error meaning") and has to be reviewed by hand.
 - Statements sent to the database, and speed.
 

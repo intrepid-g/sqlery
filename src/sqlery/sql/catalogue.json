@@ -9,8 +9,10 @@
   "{rows}": "The text in 'repeat', once per row, joined by its separator; the parameters marked \"in\": \"rows\" belong to a row.",
   "types": {
    "bigint, integer, smallint, double, text, uuid": "The PostgreSQL type. On SQLite: INTEGER, REAL, TEXT; a uuid is 32 lowercase hex digits without dashes.",
-   "timestamptz": "PostgreSQL: timestamptz (Django with USE_TZ=False: timestamp in local time). SQLite: UTC text 'YYYY-MM-DD HH:MM:SS.ffffff'; Django omits the fraction when it is zero, standalone never does.",
-   "json": "PostgreSQL: json (standalone) or jsonb (django). SQLite: JSON text."
+   "timestamptz": "PostgreSQL: timestamptz. SQLite: UTC text 'YYYY-MM-DD HH:MM:SS.ffffff' (Django with USE_TZ=False: the local time of TIME_ZONE); Django omits the fraction when it is zero, standalone never does.",
+   "json": "PostgreSQL: json (standalone) or jsonb (django). SQLite: JSON text.",
+   "boolean": "PostgreSQL: boolean. SQLite: 0 or 1.",
+   "identifier, literal": "Not bound: written into the text, a name in double quotes or a string in single quotes, with that quote doubled. For DDL, which takes no parameters."
   }
  },
  "columns": {
@@ -162,6 +164,28 @@
     "last_heartbeat",
     "started_at",
     "jobs_processed"
+   ],
+   "scheduled_task": [
+    "id",
+    "name",
+    "task_path",
+    "cron_expression",
+    "queue_name",
+    "priority",
+    "enabled",
+    "last_run_at",
+    "next_run_at",
+    "created_at",
+    "updated_at"
+   ],
+   "daemon_lease": [
+    "queue_name",
+    "daemon_id",
+    "node_id",
+    "pid",
+    "acquired_at",
+    "expires_at",
+    "version"
    ]
   },
   "django": {
@@ -333,6 +357,25 @@
    "tag_lock": [
     "tag",
     "concurrency_limit"
+   ],
+   "scheduled_task": [
+    "id",
+    "name",
+    "task_path",
+    "task_kwargs",
+    "schedule_type",
+    "cron_expression",
+    "interval",
+    "interval_unit",
+    "repeat",
+    "scheduled_time",
+    "queue_name",
+    "priority",
+    "enabled",
+    "last_run_at",
+    "next_run_at",
+    "created_at",
+    "updated_at"
    ]
   }
  },
@@ -350,6 +393,28 @@
     "standalone.sqlite": "SELECT {job_all.*} FROM sqlery_job_all WHERE sqlery_job_all.id IN (:job_ids[])",
     "django.sqlite": "SELECT {job_all.*} FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" IN (:job_ids[]) ORDER BY \"sqlery_job_all\".\"priority\" DESC, \"sqlery_job_all\".\"created_at\" ASC",
     "django.postgresql": "SELECT {job_all.*} FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" IN (:job_ids[]) ORDER BY \"sqlery_job_all\".\"priority\" DESC, \"sqlery_job_all\".\"created_at\" ASC"
+   }
+  },
+  "any_job.has_retry": {
+   "doc": "Whether a job has a retry, live or finished.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "limit": {
+     "type": "integer",
+     "value": 1
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_job_all.id FROM sqlery_job_all WHERE sqlery_job_all.parent_job_id = :job_id::BIGINT LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT sqlery_job_all.id FROM sqlery_job_all WHERE sqlery_job_all.parent_job_id = :job_id LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT 1 AS \"a\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"parent_job_id\" = :job_id LIMIT 1",
+    "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"parent_job_id\" = :job_id LIMIT 1"
    }
   },
   "any_job.ids": {
@@ -387,6 +452,20 @@
     "django.postgresql": "SELECT {job_all.*} FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"parent_job_id\" = :job_id ORDER BY \"sqlery_job_all\".\"created_at\" DESC, \"sqlery_job_all\".\"id\" DESC LIMIT 1"
    }
   },
+  "any_job.link": {
+   "doc": "Creation time and parent of a job, live or finished: one step up the chain of ancestors.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_job_all.created_at, sqlery_job_all.parent_job_id FROM sqlery_job_all WHERE sqlery_job_all.id = :job_id::BIGINT",
+    "standalone.sqlite": "SELECT sqlery_job_all.created_at, sqlery_job_all.parent_job_id FROM sqlery_job_all WHERE sqlery_job_all.id = :job_id",
+    "django.sqlite": "SELECT \"sqlery_job_all\".\"created_at\" AS \"created_at\", \"sqlery_job_all\".\"parent_job_id\" AS \"parent_job_id\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" = :job_id ORDER BY \"sqlery_job_all\".\"priority\" DESC, 1 ASC LIMIT 1",
+    "django.postgresql": "SELECT \"sqlery_job_all\".\"created_at\" AS \"created_at\", \"sqlery_job_all\".\"parent_job_id\" AS \"parent_job_id\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" = :job_id ORDER BY \"sqlery_job_all\".\"priority\" DESC, 1 ASC LIMIT 1"
+   }
+  },
   "any_job.parent": {
    "doc": "Parent of a job, live or finished (walks a retry chain).",
    "params": {
@@ -399,6 +478,37 @@
     "standalone.sqlite": "SELECT sqlery_job_all.parent_job_id FROM sqlery_job_all WHERE sqlery_job_all.id = :job_id",
     "django.sqlite": "SELECT \"sqlery_job_all\".\"parent_job_id\" AS \"parent_job_id\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" = :job_id LIMIT 1",
     "django.postgresql": "SELECT \"sqlery_job_all\".\"parent_job_id\" AS \"parent_job_id\" FROM \"sqlery_job_all\" WHERE \"sqlery_job_all\".\"id\" = :job_id LIMIT 1"
+   }
+  },
+  "attempt.abandoned_count": {
+   "doc": "How often a job was given up by recovery.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT COUNT(*) AS \"__count\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"job_id\" = :job_id AND \"sqlery_job_attempt\".\"outcome\" = 'abandoned')",
+    "django.postgresql": "SELECT COUNT(*) AS \"__count\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"job_id\" = :job_id AND \"sqlery_job_attempt\".\"outcome\" = 'abandoned')"
+   }
+  },
+  "attempt.abandoned_counts": {
+   "doc": "How often each of several jobs was given up by recovery.",
+   "params": {
+    "job_ids": {
+     "type": "bigint",
+     "list": true
+    },
+    "outcome": {
+     "type": "text",
+     "value": "abandoned"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_job_attempt.job_id, count(sqlery_job_attempt.id) AS count_1 FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id IN (:job_ids[]::BIGINT) AND sqlery_job_attempt.outcome = :outcome::VARCHAR GROUP BY sqlery_job_attempt.job_id",
+    "standalone.sqlite": "SELECT sqlery_job_attempt.job_id, count(sqlery_job_attempt.id) AS count_1 FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id IN (:job_ids[]) AND sqlery_job_attempt.outcome = :outcome GROUP BY sqlery_job_attempt.job_id",
+    "django.sqlite": "SELECT \"sqlery_job_attempt\".\"job_id\" AS \"job_id\", COUNT(\"sqlery_job_attempt\".\"id\") AS \"c\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"job_id\" IN (:job_ids[]) AND \"sqlery_job_attempt\".\"outcome\" = 'abandoned') GROUP BY 1",
+    "django.postgresql": "SELECT \"sqlery_job_attempt\".\"job_id\" AS \"job_id\", COUNT(\"sqlery_job_attempt\".\"id\") AS \"c\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"job_id\" IN (:job_ids[]) AND \"sqlery_job_attempt\".\"outcome\" = 'abandoned') GROUP BY 1"
    }
   },
   "attempt.close": {
@@ -464,6 +574,13 @@
     "standalone.sqlite": "SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = :job_id AND sqlery_job_attempt.finished_at IS NULL LIMIT :limit OFFSET :offset",
     "django.sqlite": "SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"job_id\" = :job_id) LIMIT 1",
     "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"job_id\" = :job_id) LIMIT 1"
+   }
+  },
+  "attempt.last_id": {
+   "doc": "The id SQLite gave the row inserted last on this connection.",
+   "params": {},
+   "sql": {
+    "standalone.sqlite": "SELECT last_insert_rowid()"
    }
   },
   "attempt.open": {
@@ -689,6 +806,46 @@
     "django.postgresql": "SELECT DISTINCT \"sqlery_job_blocked\".\"job_id\" AS \"job_id\", \"sqlery_job_blocked\".\"created_at\" AS \"created_at\" FROM \"sqlery_job_blocked\" WHERE \"sqlery_job_blocked\".\"dependency_id\" IN (:dependency_ids[])"
    }
   },
+  "blocked.page": {
+   "doc": "The next blocked jobs after a job id, for the periodic recheck.",
+   "params": {
+    "after_job_id": {
+     "type": "bigint"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT DISTINCT sqlery_job_blocked.job_id, sqlery_job_blocked.created_at FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id > :after_job_id::BIGINT ORDER BY sqlery_job_blocked.job_id LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT DISTINCT sqlery_job_blocked.job_id, sqlery_job_blocked.created_at FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id > :after_job_id ORDER BY sqlery_job_blocked.job_id LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT DISTINCT \"sqlery_job_blocked\".\"job_id\" AS \"job_id\", \"sqlery_job_blocked\".\"created_at\" AS \"created_at\" FROM \"sqlery_job_blocked\" WHERE \"sqlery_job_blocked\".\"job_id\" > :after_job_id ORDER BY 1 ASC LIMIT :limit",
+    "django.postgresql": "SELECT DISTINCT \"sqlery_job_blocked\".\"job_id\" AS \"job_id\", \"sqlery_job_blocked\".\"created_at\" AS \"created_at\" FROM \"sqlery_job_blocked\" WHERE \"sqlery_job_blocked\".\"job_id\" > :after_job_id ORDER BY 1 ASC LIMIT :limit"
+   }
+  },
+  "config.set_statement_timeout": {
+   "doc": "Bound the statements of this transaction; takes '10000ms' or the text SHOW returned.",
+   "params": {
+    "timeout": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT set_config('statement_timeout', :timeout::VARCHAR, true)",
+    "django.postgresql": "SELECT set_config('statement_timeout', :timeout, true)"
+   }
+  },
+  "config.show_statement_timeout": {
+   "doc": "The statement timeout in force, to restore it.",
+   "params": {},
+   "sql": {
+    "django.postgresql": "SHOW statement_timeout"
+   }
+  },
   "finish.delete": {
    "doc": "Terminal transition, step 3: delete the live row. Must affect 1 row.",
    "params": {
@@ -699,6 +856,39 @@
    "sql": {
     "standalone.postgresql": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT",
     "standalone.sqlite": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id"
+   }
+  },
+  "finish.delete.cascade": {
+   "doc": "Delete the live row of an ancestor that takes its descendant's final status.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "status_2": {
+     "type": "text",
+     "value": "running"
+    },
+    "status_3": {
+     "type": "text",
+     "value": "failed"
+    },
+    "status_4": {
+     "type": "text",
+     "value": "shutting_down"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE AND sqlery_queued_job.status IN (:status::VARCHAR, :status_2::VARCHAR, :status_3::VARCHAR, :status_4::VARCHAR)",
+    "standalone.sqlite": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at AND sqlery_queued_job.status IN (:status, :status_2, :status_3, :status_4)",
+    "django.sqlite": "DELETE FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN ('queued', 'running', 'failed', 'shutting_down')",
+    "django.postgresql": "DELETE FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN ('queued', 'running', 'failed', 'shutting_down')"
    }
   },
   "finish.delete.settle": {
@@ -763,6 +953,72 @@
     "standalone.sqlite": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND sqlery_queued_job.created_at = :created_at AND sqlery_queued_job.status = :status",
     "django.sqlite": "DELETE FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND version = :expected_version AND NOT EXISTS (SELECT 1 FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id AND a.finished_at IS NULL)",
     "django.postgresql": "DELETE FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND version = :expected_version AND NOT EXISTS (SELECT 1 FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id AND a.finished_at IS NULL)"
+   }
+  },
+  "finish.delete.zombie": {
+   "doc": "Delete the live row of a job nobody runs any more; its attempt was closed before.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE",
+    "standalone.sqlite": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at"
+   }
+  },
+  "finish.insert.cascade": {
+   "doc": "Copy an ancestor to history with its descendant's final status.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "limit": {
+     "type": "integer",
+     "value": 1
+    },
+    "one": {
+     "type": "integer",
+     "value": 1
+    },
+    "now": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "status_2": {
+     "type": "text",
+     "value": "queued"
+    },
+    "status_3": {
+     "type": "text",
+     "value": "running"
+    },
+    "status_4": {
+     "type": "text",
+     "value": "failed"
+    },
+    "status_5": {
+     "type": "text",
+     "value": "shutting_down"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT sqlery_queued_job.id AS id, sqlery_queued_job.task_path AS task_path, sqlery_queued_job.kwargs AS kwargs, sqlery_queued_job.queue_name AS queue_name, sqlery_queued_job.priority AS priority, :status::VARCHAR AS status, sqlery_queued_job.parent_job_id AS parent_job_id, sqlery_queued_job.retry_count AS retry_count, sqlery_queued_job.max_retries AS max_retries, sqlery_queued_job.retry_backoff AS retry_backoff, sqlery_queued_job.allow_parallel AS allow_parallel, sqlery_queued_job.timeout_seconds AS timeout_seconds, coalesce((SELECT sqlery_job_attempt.worker_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.worker_pid) AS worker_pid, coalesce((SELECT sqlery_job_attempt.child_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.child_pid) AS child_pid, sqlery_queued_job.job_name AS job_name, sqlery_queued_job.tags AS tags, sqlery_queued_job.retry_intervals AS retry_intervals, sqlery_queued_job.meta AS meta, sqlery_queued_job.dependencies AS dependencies, sqlery_queued_job.on_success_path AS on_success_path, sqlery_queued_job.on_failure_path AS on_failure_path, sqlery_queued_job.ttl AS ttl, sqlery_queued_job.result_ttl AS result_ttl, sqlery_queued_job.failure_ttl AS failure_ttl, sqlery_queued_job.version + :one::INTEGER AS version, sqlery_queued_job.runs AS runs, sqlery_queued_job.scheduled_task_id AS scheduled_task_id, coalesce((SELECT sqlery_job_attempt.worker_id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.worker_id) AS worker_id, sqlery_queued_job.created_at AS created_at, sqlery_queued_job.scheduled_at AS scheduled_at, coalesce((SELECT sqlery_job_attempt.claimed_at FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.started_at) AS started_at, coalesce(sqlery_queued_job.finished_at, :now::TIMESTAMP WITH TIME ZONE) AS finished_at, sqlery_queued_job.duration_seconds AS duration_seconds, sqlery_queued_job.output AS output, sqlery_queued_job.error AS error, sqlery_queued_job.traceback AS traceback, sqlery_queued_job.termination_reason AS termination_reason FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE AND sqlery_queued_job.status IN (:status_2::VARCHAR, :status_3::VARCHAR, :status_4::VARCHAR, :status_5::VARCHAR) RETURNING sqlery_job_history.id",
+    "standalone.sqlite": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT sqlery_queued_job.id AS id, sqlery_queued_job.task_path AS task_path, sqlery_queued_job.kwargs AS kwargs, sqlery_queued_job.queue_name AS queue_name, sqlery_queued_job.priority AS priority, :status AS status, sqlery_queued_job.parent_job_id AS parent_job_id, sqlery_queued_job.retry_count AS retry_count, sqlery_queued_job.max_retries AS max_retries, sqlery_queued_job.retry_backoff AS retry_backoff, sqlery_queued_job.allow_parallel AS allow_parallel, sqlery_queued_job.timeout_seconds AS timeout_seconds, coalesce((SELECT sqlery_job_attempt.worker_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.worker_pid) AS worker_pid, coalesce((SELECT sqlery_job_attempt.child_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.child_pid) AS child_pid, sqlery_queued_job.job_name AS job_name, sqlery_queued_job.tags AS tags, sqlery_queued_job.retry_intervals AS retry_intervals, sqlery_queued_job.meta AS meta, sqlery_queued_job.dependencies AS dependencies, sqlery_queued_job.on_success_path AS on_success_path, sqlery_queued_job.on_failure_path AS on_failure_path, sqlery_queued_job.ttl AS ttl, sqlery_queued_job.result_ttl AS result_ttl, sqlery_queued_job.failure_ttl AS failure_ttl, sqlery_queued_job.version + :one AS version, sqlery_queued_job.runs AS runs, sqlery_queued_job.scheduled_task_id AS scheduled_task_id, coalesce((SELECT sqlery_job_attempt.worker_id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.worker_id) AS worker_id, sqlery_queued_job.created_at AS created_at, sqlery_queued_job.scheduled_at AS scheduled_at, coalesce((SELECT sqlery_job_attempt.claimed_at FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.started_at) AS started_at, coalesce(sqlery_queued_job.finished_at, :now) AS finished_at, sqlery_queued_job.duration_seconds AS duration_seconds, sqlery_queued_job.output AS output, sqlery_queued_job.error AS error, sqlery_queued_job.traceback AS traceback, sqlery_queued_job.termination_reason AS termination_reason FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at AND sqlery_queued_job.status IN (:status_2, :status_3, :status_4, :status_5) RETURNING id",
+    "django.sqlite": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, :status, version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, COALESCE((SELECT a.worker_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_pid), COALESCE((SELECT a.child_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), child_pid), runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, COALESCE((SELECT a.worker_id FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_id), created_at, scheduled_at, COALESCE((SELECT a.claimed_at FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), started_at), COALESCE(finished_at, :now), duration_seconds, output, error, traceback, termination_reason FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN ('queued', 'running', 'failed', 'shutting_down')",
+    "django.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, CAST(:status AS varchar(20)), version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, COALESCE((SELECT a.worker_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_pid), COALESCE((SELECT a.child_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), child_pid), runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, COALESCE((SELECT a.worker_id FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_id), created_at, scheduled_at, COALESCE((SELECT a.claimed_at FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), started_at), COALESCE(finished_at, CAST(:now AS timestamp with time zone)), duration_seconds, output, error, traceback, termination_reason FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN ('queued', 'running', 'failed', 'shutting_down')"
    }
   },
   "finish.insert.failed": {
@@ -1190,6 +1446,30 @@
     "django.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, CAST(:status AS varchar(20)), version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, CAST(:worker_pid AS integer), CAST(:child_pid AS integer), CAST(:runs AS jsonb), meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, CAST(:worker_id AS uuid), created_at, scheduled_at, CAST(:started_at AS timestamp with time zone), CAST(:finished_at AS timestamp with time zone), CAST(:duration_seconds AS double precision), CAST(:output AS text), error, traceback, termination_reason FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND version = :expected_version"
    }
   },
+  "finish.insert.unchanged": {
+   "doc": "Copy a finished job that still sits in the live table to history as it is.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "now": {
+     "type": "timestamptz"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "expected_status": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "django.sqlite": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, :status, version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, COALESCE((SELECT a.worker_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_pid), COALESCE((SELECT a.child_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), child_pid), runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, COALESCE((SELECT a.worker_id FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_id), created_at, scheduled_at, COALESCE((SELECT a.claimed_at FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), started_at), COALESCE(finished_at, :now), duration_seconds, output, error, traceback, termination_reason FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN (:expected_status)",
+    "django.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, CAST(:status AS varchar(20)), version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, COALESCE((SELECT a.worker_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_pid), COALESCE((SELECT a.child_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), child_pid), runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, COALESCE((SELECT a.worker_id FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_id), created_at, scheduled_at, COALESCE((SELECT a.claimed_at FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), started_at), COALESCE(finished_at, CAST(:now AS timestamp with time zone)), duration_seconds, output, error, traceback, termination_reason FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN (:expected_status)"
+   }
+  },
   "finish.insert.waiting": {
    "doc": "Terminal transition, step 2: copy the live row to history with its final values. Must write 1 row. Outcome: a job that fails before it ran (expired, dependency failed).",
    "params": {
@@ -1247,6 +1527,54 @@
     "django.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, version, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, worker_pid, child_pid, runs, meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT id, task_path, kwargs, queue_name, priority, CAST(:status AS varchar(20)), version + 1, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, tags, dependencies, webhook_url, webhook_events, webhook_status, webhook_retries, webhook_max_retries, timeout_seconds, COALESCE((SELECT a.worker_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_pid), COALESCE((SELECT a.child_pid FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), child_pid), CAST(:runs AS jsonb), meta, job_name, retry_intervals, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, scheduled_task_id, COALESCE((SELECT a.worker_id FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), worker_id), created_at, scheduled_at, COALESCE((SELECT a.claimed_at FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id ORDER BY a.id DESC LIMIT 1), started_at), CAST(:finished_at AS timestamp with time zone), CAST(:duration_seconds AS double precision), output, CAST(:error AS text), CAST(:traceback AS text), CAST(:termination_reason AS varchar(100)) FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND version = :expected_version AND NOT EXISTS (SELECT 1 FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id AND a.finished_at IS NULL)"
    }
   },
+  "finish.insert.zombie": {
+   "doc": "Copy a job nobody runs any more to history as failed.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "limit": {
+     "type": "integer",
+     "value": 1
+    },
+    "one": {
+     "type": "integer",
+     "value": 1
+    },
+    "runs": {
+     "type": "json"
+    },
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "error": {
+     "type": "text"
+    },
+    "traceback": {
+     "type": "text"
+    },
+    "termination_reason": {
+     "type": "text"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT sqlery_queued_job.id AS id, sqlery_queued_job.task_path AS task_path, sqlery_queued_job.kwargs AS kwargs, sqlery_queued_job.queue_name AS queue_name, sqlery_queued_job.priority AS priority, :status::VARCHAR AS status, sqlery_queued_job.parent_job_id AS parent_job_id, sqlery_queued_job.retry_count AS retry_count, sqlery_queued_job.max_retries AS max_retries, sqlery_queued_job.retry_backoff AS retry_backoff, sqlery_queued_job.allow_parallel AS allow_parallel, sqlery_queued_job.timeout_seconds AS timeout_seconds, coalesce((SELECT sqlery_job_attempt.worker_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.worker_pid) AS worker_pid, coalesce((SELECT sqlery_job_attempt.child_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.child_pid) AS child_pid, sqlery_queued_job.job_name AS job_name, sqlery_queued_job.tags AS tags, sqlery_queued_job.retry_intervals AS retry_intervals, sqlery_queued_job.meta AS meta, sqlery_queued_job.dependencies AS dependencies, sqlery_queued_job.on_success_path AS on_success_path, sqlery_queued_job.on_failure_path AS on_failure_path, sqlery_queued_job.ttl AS ttl, sqlery_queued_job.result_ttl AS result_ttl, sqlery_queued_job.failure_ttl AS failure_ttl, sqlery_queued_job.version + :one::INTEGER AS version, :runs::JSON AS runs, sqlery_queued_job.scheduled_task_id AS scheduled_task_id, coalesce((SELECT sqlery_job_attempt.worker_id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.worker_id) AS worker_id, sqlery_queued_job.created_at AS created_at, sqlery_queued_job.scheduled_at AS scheduled_at, coalesce((SELECT sqlery_job_attempt.claimed_at FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit::INTEGER), sqlery_queued_job.started_at) AS started_at, :finished_at::TIMESTAMP WITH TIME ZONE AS finished_at, :duration_seconds AS duration_seconds, sqlery_queued_job.output AS output, :error::VARCHAR AS error, :traceback::VARCHAR AS traceback, :termination_reason::VARCHAR AS termination_reason FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE RETURNING sqlery_job_history.id",
+    "standalone.sqlite": "INSERT INTO sqlery_job_history (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) SELECT sqlery_queued_job.id AS id, sqlery_queued_job.task_path AS task_path, sqlery_queued_job.kwargs AS kwargs, sqlery_queued_job.queue_name AS queue_name, sqlery_queued_job.priority AS priority, :status AS status, sqlery_queued_job.parent_job_id AS parent_job_id, sqlery_queued_job.retry_count AS retry_count, sqlery_queued_job.max_retries AS max_retries, sqlery_queued_job.retry_backoff AS retry_backoff, sqlery_queued_job.allow_parallel AS allow_parallel, sqlery_queued_job.timeout_seconds AS timeout_seconds, coalesce((SELECT sqlery_job_attempt.worker_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.worker_pid) AS worker_pid, coalesce((SELECT sqlery_job_attempt.child_pid FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.child_pid) AS child_pid, sqlery_queued_job.job_name AS job_name, sqlery_queued_job.tags AS tags, sqlery_queued_job.retry_intervals AS retry_intervals, sqlery_queued_job.meta AS meta, sqlery_queued_job.dependencies AS dependencies, sqlery_queued_job.on_success_path AS on_success_path, sqlery_queued_job.on_failure_path AS on_failure_path, sqlery_queued_job.ttl AS ttl, sqlery_queued_job.result_ttl AS result_ttl, sqlery_queued_job.failure_ttl AS failure_ttl, sqlery_queued_job.version + :one AS version, :runs AS runs, sqlery_queued_job.scheduled_task_id AS scheduled_task_id, coalesce((SELECT sqlery_job_attempt.worker_id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.worker_id) AS worker_id, sqlery_queued_job.created_at AS created_at, sqlery_queued_job.scheduled_at AS scheduled_at, coalesce((SELECT sqlery_job_attempt.claimed_at FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id ORDER BY sqlery_job_attempt.id DESC LIMIT :limit OFFSET :offset), sqlery_queued_job.started_at) AS started_at, :finished_at AS finished_at, :duration_seconds AS duration_seconds, sqlery_queued_job.output AS output, :error AS error, :traceback AS traceback, :termination_reason AS termination_reason FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at RETURNING id"
+   }
+  },
   "finish.lock": {
    "doc": "Terminal transition, step 1: lock the live row under its fences. No row: stale.",
    "params": {
@@ -1257,6 +1585,38 @@
    "sql": {
     "standalone.postgresql": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT FOR UPDATE",
     "standalone.sqlite": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id"
+   }
+  },
+  "finish.lock.cascade": {
+   "doc": "Lock the live row of an ancestor that is not final yet.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "status_2": {
+     "type": "text",
+     "value": "running"
+    },
+    "status_3": {
+     "type": "text",
+     "value": "failed"
+    },
+    "status_4": {
+     "type": "text",
+     "value": "shutting_down"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE AND sqlery_queued_job.status IN (:status::VARCHAR, :status_2::VARCHAR, :status_3::VARCHAR, :status_4::VARCHAR) FOR UPDATE",
+    "standalone.sqlite": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at AND sqlery_queued_job.status IN (:status, :status_2, :status_3, :status_4)",
+    "django.postgresql": "SELECT 1 FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND status IN ('queued', 'running', 'failed', 'shutting_down') FOR UPDATE"
    }
   },
   "finish.lock.settle": {
@@ -1318,6 +1678,21 @@
     "standalone.postgresql": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE AND sqlery_queued_job.status = :status::VARCHAR FOR UPDATE",
     "standalone.sqlite": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND sqlery_queued_job.created_at = :created_at AND sqlery_queued_job.status = :status",
     "django.postgresql": "SELECT 1 FROM sqlery_queued_job WHERE created_at = :created_at AND id = :job_id AND version = :expected_version AND NOT EXISTS (SELECT 1 FROM sqlery_job_attempt a WHERE a.job_id = sqlery_queued_job.id AND a.finished_at IS NULL) FOR UPDATE"
+   }
+  },
+  "finish.lock.zombie": {
+   "doc": "Lock the live row of a job nobody runs any more.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE FOR UPDATE",
+    "standalone.sqlite": "SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at"
    }
   },
   "history.by_id": {
@@ -1419,6 +1794,62 @@
     }
    }
   },
+  "job.by_name": {
+   "doc": "The live jobs of a name.",
+   "params": {
+    "job_name": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.job_name = :job_name::VARCHAR",
+    "standalone.sqlite": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.job_name = :job_name",
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE \"sqlery_queued_job\".\"job_name\" = :job_name ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE \"sqlery_queued_job\".\"job_name\" = :job_name ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
+   }
+  },
+  "job.delete": {
+   "doc": "Delete one live job.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.created_at = :created_at::TIMESTAMP WITH TIME ZONE",
+    "standalone.sqlite": "DELETE FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at"
+   }
+  },
+  "job.delete_named": {
+   "doc": "Delete the live jobs of a name.",
+   "params": {
+    "job_name": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "django.sqlite": "DELETE FROM \"sqlery_queued_job\" WHERE \"sqlery_queued_job\".\"job_name\" = :job_name",
+    "django.postgresql": "DELETE FROM \"sqlery_queued_job\" WHERE \"sqlery_queued_job\".\"job_name\" = :job_name"
+   }
+  },
+  "job.exists": {
+   "doc": "Whether a live job still exists.",
+   "params": {
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id) LIMIT 1",
+    "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id) LIMIT 1"
+   }
+  },
   "job.fail_in_place": {
    "doc": "A failure that still owes a retry stays live, marked failed.",
    "params": {
@@ -1467,6 +1898,90 @@
    "sql": {
     "standalone.postgresql": "UPDATE sqlery_queued_job SET status=:status::VARCHAR, worker_pid=:worker_pid::INTEGER, child_pid=:child_pid::INTEGER, version=(sqlery_queued_job.version + :one::INTEGER), runs=:runs::JSON, worker_id=:worker_id::UUID, started_at=:started_at::TIMESTAMP WITH TIME ZONE, finished_at=:finished_at::TIMESTAMP WITH TIME ZONE, duration_seconds=:duration_seconds, error=:error::VARCHAR, traceback=:traceback::VARCHAR, termination_reason=:termination_reason::VARCHAR WHERE sqlery_queued_job.id = :job_id::BIGINT",
     "standalone.sqlite": "UPDATE sqlery_queued_job SET status=:status, worker_pid=:worker_pid, child_pid=:child_pid, version=(sqlery_queued_job.version + :one), runs=:runs, worker_id=:worker_id, started_at=:started_at, finished_at=:finished_at, duration_seconds=:duration_seconds, error=:error, traceback=:traceback, termination_reason=:termination_reason WHERE sqlery_queued_job.id = :job_id"
+   }
+  },
+  "job.fail_in_place.no_attempt": {
+   "doc": "Mark a job failed in the live table without fence or attempt: a retry is owed.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "failed"
+    },
+    "one": {
+     "type": "integer",
+     "value": 1
+    },
+    "runs": {
+     "type": "json"
+    },
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "error": {
+     "type": "text"
+    },
+    "traceback": {
+     "type": "text"
+    },
+    "termination_reason": {
+     "type": "text"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_queued_job SET status=:status::VARCHAR, version=(sqlery_queued_job.version + :one::INTEGER), runs=:runs::JSON, finished_at=:finished_at::TIMESTAMP WITH TIME ZONE, duration_seconds=:duration_seconds, error=:error::VARCHAR, traceback=:traceback::VARCHAR, termination_reason=:termination_reason::VARCHAR WHERE sqlery_queued_job.id = :job_id::BIGINT",
+    "standalone.sqlite": "UPDATE sqlery_queued_job SET status=:status, version=(sqlery_queued_job.version + :one), runs=:runs, finished_at=:finished_at, duration_seconds=:duration_seconds, error=:error, traceback=:traceback, termination_reason=:termination_reason WHERE sqlery_queued_job.id = :job_id"
+   }
+  },
+  "job.fail_in_place.no_attempt.versioned": {
+   "doc": "The same, fenced by the version.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "failed"
+    },
+    "one": {
+     "type": "integer",
+     "value": 1
+    },
+    "runs": {
+     "type": "json"
+    },
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "error": {
+     "type": "text"
+    },
+    "traceback": {
+     "type": "text"
+    },
+    "termination_reason": {
+     "type": "text"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "expected_version": {
+     "type": "integer"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_queued_job SET status=:status::VARCHAR, version=(sqlery_queued_job.version + :one::INTEGER), runs=:runs::JSON, finished_at=:finished_at::TIMESTAMP WITH TIME ZONE, duration_seconds=:duration_seconds, error=:error::VARCHAR, traceback=:traceback::VARCHAR, termination_reason=:termination_reason::VARCHAR WHERE sqlery_queued_job.id = :job_id::BIGINT AND sqlery_queued_job.version = :expected_version::INTEGER",
+    "standalone.sqlite": "UPDATE sqlery_queued_job SET status=:status, version=(sqlery_queued_job.version + :one), runs=:runs, finished_at=:finished_at, duration_seconds=:duration_seconds, error=:error, traceback=:traceback, termination_reason=:termination_reason WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.version = :expected_version",
+    "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'failed', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"error\" = :error, \"traceback\" = :traceback, \"termination_reason\" = :termination_reason WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)",
+    "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'failed', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"error\" = :error, \"traceback\" = :traceback, \"termination_reason\" = :termination_reason WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)"
    }
   },
   "job.fail_in_place.versioned": {
@@ -1527,6 +2042,42 @@
     "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'failed', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"error\" = :error, \"traceback\" = :traceback, \"termination_reason\" = :termination_reason, \"runs\" = :runs, \"started_at\" = :started_at, \"worker_id\" = :worker_id, \"worker_pid\" = :worker_pid, \"child_pid\" = :child_pid WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)"
    }
   },
+  "job.fail_in_place.waiting": {
+   "doc": "Mark a waiting job failed in the live table unless it has started: a webhook is owed.",
+   "params": {
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "runs": {
+     "type": "json"
+    },
+    "error": {
+     "type": "text"
+    },
+    "traceback": {
+     "type": "text"
+    },
+    "termination_reason": {
+     "type": "text"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "expected_version": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'failed', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"error\" = :error, \"traceback\" = :traceback, \"termination_reason\" = :termination_reason WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1))",
+    "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'failed', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"error\" = :error, \"traceback\" = :traceback, \"termination_reason\" = :termination_reason WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1))"
+   }
+  },
   "job.failed_by_id": {
    "doc": "Key and reason of a failed live job (before it is archived or settled).",
    "params": {
@@ -1545,6 +2096,227 @@
     "django.postgresql": "SELECT \"sqlery_queued_job\".\"created_at\" AS \"created_at\", \"sqlery_queued_job\".\"termination_reason\" AS \"termination_reason\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"status\" = 'failed') ORDER BY \"sqlery_queued_job\".\"priority\" DESC, 1 ASC LIMIT 1"
    }
   },
+  "job.insert": {
+   "doc": "Add a job.",
+   "params": {
+    "id": {
+     "type": "bigint"
+    },
+    "task_path": {
+     "type": "text"
+    },
+    "kwargs": {
+     "type": "json"
+    },
+    "queue_name": {
+     "type": "text"
+    },
+    "priority": {
+     "type": "integer"
+    },
+    "status": {
+     "type": "text"
+    },
+    "parent_job_id": {
+     "type": "bigint"
+    },
+    "retry_count": {
+     "type": "integer"
+    },
+    "max_retries": {
+     "type": "integer"
+    },
+    "retry_backoff": {
+     "type": "double"
+    },
+    "allow_parallel": {
+     "type": "boolean"
+    },
+    "timeout_seconds": {
+     "type": "integer"
+    },
+    "worker_pid": {
+     "type": "integer"
+    },
+    "child_pid": {
+     "type": "integer"
+    },
+    "job_name": {
+     "type": "text"
+    },
+    "tag_values": {
+     "type": "json"
+    },
+    "retry_intervals": {
+     "type": "json"
+    },
+    "meta": {
+     "type": "json"
+    },
+    "dependencies": {
+     "type": "json"
+    },
+    "on_success_path": {
+     "type": "text"
+    },
+    "on_failure_path": {
+     "type": "text"
+    },
+    "ttl": {
+     "type": "integer"
+    },
+    "result_ttl": {
+     "type": "integer"
+    },
+    "failure_ttl": {
+     "type": "integer"
+    },
+    "version": {
+     "type": "integer"
+    },
+    "runs": {
+     "type": "json"
+    },
+    "scheduled_task_id": {
+     "type": "bigint"
+    },
+    "worker_id": {
+     "type": "uuid"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "scheduled_at": {
+     "type": "timestamptz"
+    },
+    "started_at": {
+     "type": "timestamptz"
+    },
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "output": {
+     "type": "text"
+    },
+    "error": {
+     "type": "text"
+    },
+    "traceback": {
+     "type": "text"
+    },
+    "termination_reason": {
+     "type": "text"
+    },
+    "webhook_url": {
+     "type": "text"
+    },
+    "webhook_events": {
+     "type": "json"
+    },
+    "webhook_max_retries": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_queued_job (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) VALUES (:id::BIGINT, :task_path::VARCHAR, :kwargs::JSON, :queue_name::VARCHAR, :priority::INTEGER, :status::VARCHAR, :parent_job_id::BIGINT, :retry_count::INTEGER, :max_retries::INTEGER, :retry_backoff, :allow_parallel, :timeout_seconds::INTEGER, :worker_pid::INTEGER, :child_pid::INTEGER, :job_name::VARCHAR, :tag_values::JSON, :retry_intervals::JSON, :meta::JSON, :dependencies::JSON, :on_success_path::VARCHAR, :on_failure_path::VARCHAR, :ttl::INTEGER, :result_ttl::INTEGER, :failure_ttl::INTEGER, :version::INTEGER, :runs::JSON, :scheduled_task_id::INTEGER, :worker_id::UUID, :created_at::TIMESTAMP WITH TIME ZONE, :scheduled_at::TIMESTAMP WITH TIME ZONE, :started_at::TIMESTAMP WITH TIME ZONE, :finished_at::TIMESTAMP WITH TIME ZONE, :duration_seconds, :output::VARCHAR, :error::VARCHAR, :traceback::VARCHAR, :termination_reason::VARCHAR)",
+    "standalone.sqlite": "INSERT INTO sqlery_queued_job (id, task_path, kwargs, queue_name, priority, status, parent_job_id, retry_count, max_retries, retry_backoff, allow_parallel, timeout_seconds, worker_pid, child_pid, job_name, tags, retry_intervals, meta, dependencies, on_success_path, on_failure_path, ttl, result_ttl, failure_ttl, version, runs, scheduled_task_id, worker_id, created_at, scheduled_at, started_at, finished_at, duration_seconds, output, error, traceback, termination_reason) VALUES (:id, :task_path, :kwargs, :queue_name, :priority, :status, :parent_job_id, :retry_count, :max_retries, :retry_backoff, :allow_parallel, :timeout_seconds, :worker_pid, :child_pid, :job_name, :tag_values, :retry_intervals, :meta, :dependencies, :on_success_path, :on_failure_path, :ttl, :result_ttl, :failure_ttl, :version, :runs, :scheduled_task_id, :worker_id, :created_at, :scheduled_at, :started_at, :finished_at, :duration_seconds, :output, :error, :traceback, :termination_reason)",
+    "django.sqlite": "INSERT INTO \"sqlery_queued_job\" (\"id\", \"task_path\", \"kwargs\", \"queue_name\", \"priority\", \"status\", \"version\", \"parent_job_id\", \"retry_count\", \"max_retries\", \"retry_backoff\", \"allow_parallel\", \"tags\", \"dependencies\", \"webhook_url\", \"webhook_events\", \"webhook_status\", \"webhook_retries\", \"webhook_max_retries\", \"timeout_seconds\", \"worker_pid\", \"child_pid\", \"runs\", \"meta\", \"job_name\", \"retry_intervals\", \"on_success_path\", \"on_failure_path\", \"ttl\", \"result_ttl\", \"failure_ttl\", \"scheduled_task_id\", \"worker_id\", \"created_at\", \"scheduled_at\", \"started_at\", \"finished_at\", \"duration_seconds\", \"output\", \"error\", \"traceback\", \"termination_reason\") VALUES (:id, :task_path, :kwargs, :queue_name, :priority, 'queued', 0, :parent_job_id, :retry_count, :max_retries, :retry_backoff, 0, :tag_values, :dependencies, :webhook_url, :webhook_events, NULL, 0, :webhook_max_retries, :timeout_seconds, NULL, NULL, '[]', :meta, :job_name, :retry_intervals, :on_success_path, :on_failure_path, :ttl, :result_ttl, :failure_ttl, :scheduled_task_id, NULL, :created_at, :scheduled_at, :started_at, NULL, NULL, '', '', '', '')",
+    "django.postgresql": "INSERT INTO \"sqlery_queued_job\" (\"id\", \"task_path\", \"kwargs\", \"queue_name\", \"priority\", \"status\", \"version\", \"parent_job_id\", \"retry_count\", \"max_retries\", \"retry_backoff\", \"allow_parallel\", \"tags\", \"dependencies\", \"webhook_url\", \"webhook_events\", \"webhook_status\", \"webhook_retries\", \"webhook_max_retries\", \"timeout_seconds\", \"worker_pid\", \"child_pid\", \"runs\", \"meta\", \"job_name\", \"retry_intervals\", \"on_success_path\", \"on_failure_path\", \"ttl\", \"result_ttl\", \"failure_ttl\", \"scheduled_task_id\", \"worker_id\", \"created_at\", \"scheduled_at\", \"started_at\", \"finished_at\", \"duration_seconds\", \"output\", \"error\", \"traceback\", \"termination_reason\") VALUES (:id, :task_path, :kwargs, :queue_name, :priority, 'queued', 0, :parent_job_id, :retry_count, :max_retries, :retry_backoff, false, :tag_values, :dependencies, :webhook_url, :webhook_events, NULL, 0, :webhook_max_retries, :timeout_seconds, NULL, NULL, '[]', :meta, :job_name, :retry_intervals, :on_success_path, :on_failure_path, :ttl, :result_ttl, :failure_ttl, :scheduled_task_id, NULL, :created_at, :scheduled_at, :started_at, NULL, NULL, '', '', '', '')"
+   }
+  },
+  "job.insert.parallel": {
+   "doc": "Add a job that may run beside others of its queue.",
+   "params": {
+    "id": {
+     "type": "bigint"
+    },
+    "task_path": {
+     "type": "text"
+    },
+    "kwargs": {
+     "type": "json"
+    },
+    "queue_name": {
+     "type": "text"
+    },
+    "priority": {
+     "type": "integer"
+    },
+    "parent_job_id": {
+     "type": "bigint"
+    },
+    "retry_count": {
+     "type": "integer"
+    },
+    "max_retries": {
+     "type": "integer"
+    },
+    "retry_backoff": {
+     "type": "double"
+    },
+    "tag_values": {
+     "type": "json"
+    },
+    "dependencies": {
+     "type": "json"
+    },
+    "webhook_url": {
+     "type": "text"
+    },
+    "webhook_events": {
+     "type": "json"
+    },
+    "webhook_max_retries": {
+     "type": "integer"
+    },
+    "timeout_seconds": {
+     "type": "integer"
+    },
+    "meta": {
+     "type": "json"
+    },
+    "job_name": {
+     "type": "text"
+    },
+    "retry_intervals": {
+     "type": "json"
+    },
+    "on_success_path": {
+     "type": "text"
+    },
+    "on_failure_path": {
+     "type": "text"
+    },
+    "ttl": {
+     "type": "integer"
+    },
+    "result_ttl": {
+     "type": "integer"
+    },
+    "failure_ttl": {
+     "type": "integer"
+    },
+    "scheduled_task_id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "scheduled_at": {
+     "type": "timestamptz"
+    },
+    "started_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "django.sqlite": "INSERT INTO \"sqlery_queued_job\" (\"id\", \"task_path\", \"kwargs\", \"queue_name\", \"priority\", \"status\", \"version\", \"parent_job_id\", \"retry_count\", \"max_retries\", \"retry_backoff\", \"allow_parallel\", \"tags\", \"dependencies\", \"webhook_url\", \"webhook_events\", \"webhook_status\", \"webhook_retries\", \"webhook_max_retries\", \"timeout_seconds\", \"worker_pid\", \"child_pid\", \"runs\", \"meta\", \"job_name\", \"retry_intervals\", \"on_success_path\", \"on_failure_path\", \"ttl\", \"result_ttl\", \"failure_ttl\", \"scheduled_task_id\", \"worker_id\", \"created_at\", \"scheduled_at\", \"started_at\", \"finished_at\", \"duration_seconds\", \"output\", \"error\", \"traceback\", \"termination_reason\") VALUES (:id, :task_path, :kwargs, :queue_name, :priority, 'queued', 0, :parent_job_id, :retry_count, :max_retries, :retry_backoff, 1, :tag_values, :dependencies, :webhook_url, :webhook_events, NULL, 0, :webhook_max_retries, :timeout_seconds, NULL, NULL, '[]', :meta, :job_name, :retry_intervals, :on_success_path, :on_failure_path, :ttl, :result_ttl, :failure_ttl, :scheduled_task_id, NULL, :created_at, :scheduled_at, :started_at, NULL, NULL, '', '', '', '')",
+    "django.postgresql": "INSERT INTO \"sqlery_queued_job\" (\"id\", \"task_path\", \"kwargs\", \"queue_name\", \"priority\", \"status\", \"version\", \"parent_job_id\", \"retry_count\", \"max_retries\", \"retry_backoff\", \"allow_parallel\", \"tags\", \"dependencies\", \"webhook_url\", \"webhook_events\", \"webhook_status\", \"webhook_retries\", \"webhook_max_retries\", \"timeout_seconds\", \"worker_pid\", \"child_pid\", \"runs\", \"meta\", \"job_name\", \"retry_intervals\", \"on_success_path\", \"on_failure_path\", \"ttl\", \"result_ttl\", \"failure_ttl\", \"scheduled_task_id\", \"worker_id\", \"created_at\", \"scheduled_at\", \"started_at\", \"finished_at\", \"duration_seconds\", \"output\", \"error\", \"traceback\", \"termination_reason\") VALUES (:id, :task_path, :kwargs, :queue_name, :priority, 'queued', 0, :parent_job_id, :retry_count, :max_retries, :retry_backoff, true, :tag_values, :dependencies, :webhook_url, :webhook_events, NULL, 0, :webhook_max_retries, :timeout_seconds, NULL, NULL, '[]', :meta, :job_name, :retry_intervals, :on_success_path, :on_failure_path, :ttl, :result_ttl, :failure_ttl, :scheduled_task_id, NULL, :created_at, :scheduled_at, :started_at, NULL, NULL, '', '', '', '')"
+   }
+  },
   "job.lock_for_claim": {
    "doc": "Read, and on PostgreSQL lock, the job row a claimer is about to take.",
    "params": {
@@ -1560,6 +2332,107 @@
     "standalone.sqlite": "SELECT sqlery_queued_job.status, sqlery_queued_job.version FROM sqlery_queued_job WHERE sqlery_queued_job.id = :job_id AND sqlery_queued_job.created_at = :created_at",
     "django.sqlite": "SELECT \"sqlery_queued_job\".\"status\" AS \"status\", \"sqlery_queued_job\".\"version\" AS \"version\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT 1",
     "django.postgresql": "SELECT \"sqlery_queued_job\".\"status\" AS \"status\", \"sqlery_queued_job\".\"version\" AS \"version\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT 1 FOR UPDATE SKIP LOCKED"
+   }
+  },
+  "job.lost": {
+   "doc": "Queued jobs without open attempt, ready entry or blocked entry: nobody would claim them.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "slot": {
+     "type": "smallint",
+     "value": 0
+    },
+    "slot_2": {
+     "type": "smallint",
+     "value": 1
+    },
+    "slot_3": {
+     "type": "smallint",
+     "value": 2
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status::VARCHAR AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND NOT (EXISTS (SELECT sqlery_job_ready.job_id FROM sqlery_job_ready WHERE sqlery_job_ready.slot IN (:slot::SMALLINT, :slot_2::SMALLINT, :slot_3::SMALLINT) AND sqlery_job_ready.job_id = sqlery_queued_job.id)) AND NOT (EXISTS (SELECT sqlery_job_blocked.job_id FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id = sqlery_queued_job.id)) LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND NOT (EXISTS (SELECT sqlery_job_ready.job_id FROM sqlery_job_ready WHERE sqlery_job_ready.slot IN (:slot, :slot_2, :slot_3) AND sqlery_job_ready.job_id = sqlery_queued_job.id)) AND NOT (EXISTS (SELECT sqlery_job_blocked.job_id FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id = sqlery_queued_job.id)) LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_ready\" \"U0\" WHERE (\"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") AND \"U0\".\"slot\" IN (0, 1, 2)) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_blocked\" \"U0\" WHERE \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT :limit",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_ready\" \"U0\" WHERE (\"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") AND \"U0\".\"slot\" IN (0, 1, 2)) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_blocked\" \"U0\" WHERE \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT :limit"
+   }
+  },
+  "job.lost.in_queues": {
+   "doc": "The same within some queues.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "slot": {
+     "type": "smallint",
+     "value": 0
+    },
+    "slot_2": {
+     "type": "smallint",
+     "value": 1
+    },
+    "slot_3": {
+     "type": "smallint",
+     "value": 2
+    },
+    "queues": {
+     "type": "text",
+     "list": true
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status::VARCHAR AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND NOT (EXISTS (SELECT sqlery_job_ready.job_id FROM sqlery_job_ready WHERE sqlery_job_ready.slot IN (:slot::SMALLINT, :slot_2::SMALLINT, :slot_3::SMALLINT) AND sqlery_job_ready.job_id = sqlery_queued_job.id)) AND NOT (EXISTS (SELECT sqlery_job_blocked.job_id FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id = sqlery_queued_job.id)) AND sqlery_queued_job.queue_name IN (:queues[]::VARCHAR) LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)) AND NOT (EXISTS (SELECT sqlery_job_ready.job_id FROM sqlery_job_ready WHERE sqlery_job_ready.slot IN (:slot, :slot_2, :slot_3) AND sqlery_job_ready.job_id = sqlery_queued_job.id)) AND NOT (EXISTS (SELECT sqlery_job_blocked.job_id FROM sqlery_job_blocked WHERE sqlery_job_blocked.job_id = sqlery_queued_job.id)) AND sqlery_queued_job.queue_name IN (:queues[]) LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" IN (:queues[]) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_ready\" \"U0\" WHERE (\"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") AND \"U0\".\"slot\" IN (0, 1, 2)) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_blocked\" \"U0\" WHERE \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT :limit",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" IN (:queues[]) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_ready\" \"U0\" WHERE (\"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") AND \"U0\".\"slot\" IN (0, 1, 2)) LIMIT 1) AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_blocked\" \"U0\" WHERE \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\") LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC LIMIT :limit"
+   }
+  },
+  "job.pending_retry": {
+   "doc": "Failed jobs that still owe a retry after the grace period.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "failed"
+    },
+    "termination_reason": {
+     "type": "text",
+     "value": "retry_pending%"
+    },
+    "cutoff": {
+     "type": "timestamptz"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status::VARCHAR AND sqlery_queued_job.termination_reason LIKE :termination_reason::VARCHAR AND sqlery_queued_job.finished_at IS NOT NULL AND sqlery_queued_job.finished_at <= :cutoff::TIMESTAMP WITH TIME ZONE ORDER BY sqlery_queued_job.finished_at LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status = :status AND sqlery_queued_job.termination_reason LIKE :termination_reason AND sqlery_queued_job.finished_at IS NOT NULL AND sqlery_queued_job.finished_at <= :cutoff ORDER BY sqlery_queued_job.finished_at LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"finished_at\" IS NOT NULL AND \"sqlery_queued_job\".\"finished_at\" <= :cutoff AND \"sqlery_queued_job\".\"status\" = 'failed' AND \"sqlery_queued_job\".\"termination_reason\" LIKE 'retry\\_pending%' ESCAPE '\\') ORDER BY \"sqlery_queued_job\".\"finished_at\" ASC LIMIT :limit",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"finished_at\" IS NOT NULL AND \"sqlery_queued_job\".\"finished_at\" <= :cutoff AND \"sqlery_queued_job\".\"status\" = 'failed' AND \"sqlery_queued_job\".\"termination_reason\"::text LIKE 'retry\\_pending%') ORDER BY \"sqlery_queued_job\".\"finished_at\" ASC LIMIT :limit"
    }
   },
   "job.queued_by_id": {
@@ -1618,6 +2491,166 @@
     "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"termination_reason\" = 'revoke_requested') LIMIT 1"
    }
   },
+  "job.running": {
+   "doc": "The running jobs: queued rows with an open attempt.",
+   "params": {},
+   "sql": {
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
+   }
+  },
+  "job.running.in_queues": {
+   "doc": "The same within some queues.",
+   "params": {
+    "queues": {
+     "type": "text",
+     "list": true
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" IN (:queues[])) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" IN (:queues[])) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
+   }
+  },
+  "job.running_owners": {
+   "doc": "The running jobs with the worker of their open attempt.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = :status::VARCHAR ORDER BY sqlery_job_attempt.id",
+    "standalone.sqlite": "SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = :status ORDER BY sqlery_job_attempt.id"
+   }
+  },
+  "job.running_owners.in_queues": {
+   "doc": "The same within some queues.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "queues": {
+     "type": "text",
+     "list": true
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = :status::VARCHAR AND sqlery_queued_job.queue_name IN (:queues[]::VARCHAR) ORDER BY sqlery_job_attempt.id",
+    "standalone.sqlite": "SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = :status AND sqlery_queued_job.queue_name IN (:queues[]) ORDER BY sqlery_job_attempt.id"
+   }
+  },
+  "job.stray_terminal": {
+   "doc": "Finished jobs left in the live table after the grace period.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "success"
+    },
+    "status_2": {
+     "type": "text",
+     "value": "failed"
+    },
+    "status_3": {
+     "type": "text",
+     "value": "archived"
+    },
+    "termination_reason": {
+     "type": "text",
+     "value": "retry_pending%"
+    },
+    "cutoff": {
+     "type": "timestamptz"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status IN (:status::VARCHAR, :status_2::VARCHAR, :status_3::VARCHAR) AND sqlery_queued_job.termination_reason NOT LIKE :termination_reason::VARCHAR AND (sqlery_queued_job.finished_at IS NULL OR sqlery_queued_job.finished_at <= :cutoff::TIMESTAMP WITH TIME ZONE) ORDER BY sqlery_queued_job.created_at, sqlery_queued_job.id LIMIT :limit::INTEGER",
+    "standalone.sqlite": "SELECT {queued_job.*} FROM sqlery_queued_job WHERE sqlery_queued_job.status IN (:status, :status_2, :status_3) AND sqlery_queued_job.termination_reason NOT LIKE :termination_reason AND (sqlery_queued_job.finished_at IS NULL OR sqlery_queued_job.finished_at <= :cutoff) ORDER BY sqlery_queued_job.created_at, sqlery_queued_job.id LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" IN ('success', 'failed', 'archived') AND NOT (\"sqlery_queued_job\".\"termination_reason\" LIKE 'retry\\_pending%' ESCAPE '\\') AND (\"sqlery_queued_job\".\"finished_at\" IS NULL OR \"sqlery_queued_job\".\"finished_at\" <= :cutoff)) ORDER BY \"sqlery_queued_job\".\"created_at\" ASC, \"sqlery_queued_job\".\"id\" ASC LIMIT :limit",
+    "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" IN ('success', 'failed', 'archived') AND NOT (\"sqlery_queued_job\".\"termination_reason\"::text LIKE 'retry\\_pending%') AND (\"sqlery_queued_job\".\"finished_at\" IS NULL OR \"sqlery_queued_job\".\"finished_at\" <= :cutoff)) ORDER BY \"sqlery_queued_job\".\"created_at\" ASC, \"sqlery_queued_job\".\"id\" ASC LIMIT :limit"
+   }
+  },
+  "job.succeed_in_place.no_attempt.versioned": {
+   "doc": "Mark a job succeeded in the live table without an attempt: a webhook is owed.",
+   "params": {
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "runs": {
+     "type": "json"
+    },
+    "output": {
+     "type": "text"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "expected_version": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'success', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"output\" = :output WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)",
+    "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'success', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"output\" = :output WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)"
+   }
+  },
+  "job.succeed_in_place.versioned": {
+   "doc": "Mark a job succeeded in the live table with its attempt's columns: a webhook is owed.",
+   "params": {
+    "finished_at": {
+     "type": "timestamptz"
+    },
+    "duration_seconds": {
+     "type": "double"
+    },
+    "runs": {
+     "type": "json"
+    },
+    "output": {
+     "type": "text"
+    },
+    "started_at": {
+     "type": "timestamptz"
+    },
+    "worker_id": {
+     "type": "uuid"
+    },
+    "worker_pid": {
+     "type": "integer"
+    },
+    "child_pid": {
+     "type": "integer"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "job_id": {
+     "type": "bigint"
+    },
+    "expected_version": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'success', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"output\" = :output, \"started_at\" = :started_at, \"worker_id\" = :worker_id, \"worker_pid\" = :worker_pid, \"child_pid\" = :child_pid WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)",
+    "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"status\" = 'success', \"version\" = (\"sqlery_queued_job\".\"version\" + 1), \"finished_at\" = :finished_at, \"duration_seconds\" = :duration_seconds, \"runs\" = :runs, \"output\" = :output, \"started_at\" = :started_at, \"worker_id\" = :worker_id, \"worker_pid\" = :worker_pid, \"child_pid\" = :child_pid WHERE (\"sqlery_queued_job\".\"created_at\" = :created_at AND \"sqlery_queued_job\".\"id\" = :job_id AND \"sqlery_queued_job\".\"version\" = :expected_version)"
+   }
+  },
   "job.waiting_by_id": {
    "doc": "A job that is queued and not running.",
    "params": {
@@ -1650,6 +2683,160 @@
     "django.postgresql": "SELECT {queued_job.*} FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"ttl\" IS NOT NULL) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
    }
   },
+  "lease.insert": {
+   "doc": "Take a queue nobody holds.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    },
+    "daemon_id": {
+     "type": "text"
+    },
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "acquired_at": {
+     "type": "timestamptz"
+    },
+    "expires_at": {
+     "type": "timestamptz"
+    },
+    "version": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_daemon_lease (queue_name, daemon_id, node_id, pid, acquired_at, expires_at, version) VALUES (:queue_name::VARCHAR, :daemon_id::VARCHAR, :node_id::VARCHAR, :pid::INTEGER, :acquired_at::TIMESTAMP WITH TIME ZONE, :expires_at::TIMESTAMP WITH TIME ZONE, :version::INTEGER)",
+    "standalone.sqlite": "INSERT INTO sqlery_daemon_lease (queue_name, daemon_id, node_id, pid, acquired_at, expires_at, version) VALUES (:queue_name, :daemon_id, :node_id, :pid, :acquired_at, :expires_at, :version)",
+    "django.sqlite": "INSERT INTO \"sqlery_daemon_lease\" (\"queue_name\", \"daemon_id\", \"node_id\", \"pid\", \"acquired_at\", \"expires_at\") VALUES (:queue_name, :daemon_id, :node_id, :pid, :acquired_at, :expires_at)",
+    "django.postgresql": "INSERT INTO \"sqlery_daemon_lease\" (\"queue_name\", \"daemon_id\", \"node_id\", \"pid\", \"acquired_at\", \"expires_at\") VALUES (:queue_name, :daemon_id, :node_id, :pid, :acquired_at, :expires_at)"
+   }
+  },
+  "lease.read": {
+   "doc": "The lease of a queue, locked where the database can.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {daemon_lease.*} FROM sqlery_daemon_lease WHERE sqlery_daemon_lease.queue_name = :queue_name::VARCHAR FOR UPDATE",
+    "standalone.sqlite": "SELECT {daemon_lease.*} FROM sqlery_daemon_lease WHERE sqlery_daemon_lease.queue_name = :queue_name"
+   }
+  },
+  "lease.release": {
+   "doc": "Give up the leases a daemon holds.",
+   "params": {
+    "queues": {
+     "type": "text",
+     "list": true
+    },
+    "daemon_id": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DELETE FROM sqlery_daemon_lease WHERE sqlery_daemon_lease.queue_name IN (:queues[]::VARCHAR) AND sqlery_daemon_lease.daemon_id = :daemon_id::VARCHAR",
+    "standalone.sqlite": "DELETE FROM sqlery_daemon_lease WHERE sqlery_daemon_lease.queue_name IN (:queues[]) AND sqlery_daemon_lease.daemon_id = :daemon_id",
+    "django.sqlite": "DELETE FROM \"sqlery_daemon_lease\" WHERE (\"sqlery_daemon_lease\".\"daemon_id\" = :daemon_id AND \"sqlery_daemon_lease\".\"queue_name\" IN (:queues[]))",
+    "django.postgresql": "DELETE FROM \"sqlery_daemon_lease\" WHERE (\"sqlery_daemon_lease\".\"daemon_id\" = :daemon_id AND \"sqlery_daemon_lease\".\"queue_name\" IN (:queues[]))"
+   }
+  },
+  "lease.renew": {
+   "doc": "Extend the leases a daemon holds.",
+   "params": {
+    "expires_at": {
+     "type": "timestamptz"
+    },
+    "queues": {
+     "type": "text",
+     "list": true
+    },
+    "daemon_id": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_daemon_lease SET expires_at=:expires_at::TIMESTAMP WITH TIME ZONE WHERE sqlery_daemon_lease.queue_name IN (:queues[]::VARCHAR) AND sqlery_daemon_lease.daemon_id = :daemon_id::VARCHAR",
+    "standalone.sqlite": "UPDATE sqlery_daemon_lease SET expires_at=:expires_at WHERE sqlery_daemon_lease.queue_name IN (:queues[]) AND sqlery_daemon_lease.daemon_id = :daemon_id",
+    "django.sqlite": "UPDATE \"sqlery_daemon_lease\" SET \"expires_at\" = :expires_at WHERE (\"sqlery_daemon_lease\".\"daemon_id\" = :daemon_id AND \"sqlery_daemon_lease\".\"queue_name\" IN (:queues[]))",
+    "django.postgresql": "UPDATE \"sqlery_daemon_lease\" SET \"expires_at\" = :expires_at WHERE (\"sqlery_daemon_lease\".\"daemon_id\" = :daemon_id AND \"sqlery_daemon_lease\".\"queue_name\" IN (:queues[]))"
+   }
+  },
+  "lease.take": {
+   "doc": "Take over or renew a lease, fenced by its version.",
+   "params": {
+    "daemon_id": {
+     "type": "text"
+    },
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "acquired_at": {
+     "type": "timestamptz"
+    },
+    "expires_at": {
+     "type": "timestamptz"
+    },
+    "version": {
+     "type": "integer"
+    },
+    "queue_name": {
+     "type": "text"
+    },
+    "expected_version": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_daemon_lease SET daemon_id=:daemon_id::VARCHAR, node_id=:node_id::VARCHAR, pid=:pid::INTEGER, acquired_at=:acquired_at::TIMESTAMP WITH TIME ZONE, expires_at=:expires_at::TIMESTAMP WITH TIME ZONE, version=:version::INTEGER WHERE sqlery_daemon_lease.queue_name = :queue_name::VARCHAR AND sqlery_daemon_lease.version = :expected_version::INTEGER",
+    "standalone.sqlite": "UPDATE sqlery_daemon_lease SET daemon_id=:daemon_id, node_id=:node_id, pid=:pid, acquired_at=:acquired_at, expires_at=:expires_at, version=:version WHERE sqlery_daemon_lease.queue_name = :queue_name AND sqlery_daemon_lease.version = :expected_version"
+   }
+  },
+  "lease.take.expired": {
+   "doc": "Take over a lease that has expired.",
+   "params": {
+    "daemon_id": {
+     "type": "text"
+    },
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "acquired_at": {
+     "type": "timestamptz"
+    },
+    "expires_at": {
+     "type": "timestamptz"
+    },
+    "version": {
+     "type": "integer"
+    },
+    "queue_name": {
+     "type": "text"
+    },
+    "expected_version": {
+     "type": "integer"
+    },
+    "now": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_daemon_lease SET daemon_id=:daemon_id::VARCHAR, node_id=:node_id::VARCHAR, pid=:pid::INTEGER, acquired_at=:acquired_at::TIMESTAMP WITH TIME ZONE, expires_at=:expires_at::TIMESTAMP WITH TIME ZONE, version=:version::INTEGER WHERE sqlery_daemon_lease.queue_name = :queue_name::VARCHAR AND sqlery_daemon_lease.version = :expected_version::INTEGER AND sqlery_daemon_lease.expires_at < :now::TIMESTAMP WITH TIME ZONE",
+    "standalone.sqlite": "UPDATE sqlery_daemon_lease SET daemon_id=:daemon_id, node_id=:node_id, pid=:pid, acquired_at=:acquired_at, expires_at=:expires_at, version=:version WHERE sqlery_daemon_lease.queue_name = :queue_name AND sqlery_daemon_lease.version = :expected_version AND sqlery_daemon_lease.expires_at < :now",
+    "django.sqlite": "UPDATE \"sqlery_daemon_lease\" SET \"daemon_id\" = :daemon_id, \"node_id\" = :node_id, \"pid\" = :pid, \"acquired_at\" = :acquired_at, \"expires_at\" = :expires_at WHERE (\"sqlery_daemon_lease\".\"expires_at\" < :now AND \"sqlery_daemon_lease\".\"queue_name\" = :queue_name)",
+    "django.postgresql": "UPDATE \"sqlery_daemon_lease\" SET \"daemon_id\" = :daemon_id, \"node_id\" = :node_id, \"pid\" = :pid, \"acquired_at\" = :acquired_at, \"expires_at\" = :expires_at WHERE (\"sqlery_daemon_lease\".\"expires_at\" < :now AND \"sqlery_daemon_lease\".\"queue_name\" = :queue_name)"
+   }
+  },
   "lock.try_advisory": {
    "doc": "Try-lock of a tag or a queue (key '__queue__:<name>') until the transaction ends. False: busy.",
    "params": {
@@ -1659,6 +2846,271 @@
    },
    "sql": {
     "standalone.postgresql": "SELECT pg_try_advisory_xact_lock(hashtext(:key::VARCHAR))"
+   }
+  },
+  "notify.send": {
+   "doc": "Wake the workers that listen for a queue.",
+   "params": {
+    "channel": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT pg_notify(:channel::VARCHAR, '')",
+    "django.postgresql": "SELECT pg_notify(:channel, '')"
+   }
+  },
+  "partition.bounds": {
+   "doc": "The partitions of a table with their bounds.",
+   "params": {
+    "table": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = :table::regclass",
+    "django.postgresql": "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = :table::regclass"
+   }
+  },
+  "partition.bucket": {
+   "doc": "Start of the interval 'step' intervals from now, for intervals shorter than a day.",
+   "params": {
+    "interval": {
+     "type": "text"
+    },
+    "step": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT to_timestamp(floor(extract(epoch FROM now()) / extract(epoch FROM :interval::interval)) * extract(epoch FROM :interval::interval)) + (:step * :interval::interval)",
+    "django.postgresql": "SELECT to_timestamp(floor(extract(epoch FROM now()) / extract(epoch FROM :interval::interval)) * extract(epoch FROM :interval::interval)) + (:step * :interval::interval)"
+   }
+  },
+  "partition.create": {
+   "doc": "Create one partition.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    },
+    "parent": {
+     "type": "identifier"
+    },
+    "low": {
+     "type": "literal"
+    },
+    "high": {
+     "type": "literal"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "CREATE TABLE IF NOT EXISTS :partition PARTITION OF :parent FOR VALUES FROM (:low) TO (:high)",
+    "django.postgresql": "CREATE TABLE IF NOT EXISTS :partition PARTITION OF :parent FOR VALUES FROM (:low) TO (:high)"
+   }
+  },
+  "partition.cutoff": {
+   "doc": "The time before which partitions are past retention.",
+   "params": {
+    "interval": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT now() - :interval::interval",
+    "django.postgresql": "SELECT now() - :interval::interval"
+   }
+  },
+  "partition.day": {
+   "doc": "Start of the interval 'step' intervals from now, for whole days.",
+   "params": {
+    "step": {
+     "type": "integer"
+    },
+    "interval": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT date_trunc('day', now()) + (:step * :interval::interval)",
+    "django.postgresql": "SELECT date_trunc('day', now()) + (:step * :interval::interval)"
+   }
+  },
+  "partition.detach": {
+   "doc": "Detach a partition from its table.",
+   "params": {
+    "parent": {
+     "type": "identifier"
+    },
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "ALTER TABLE :parent DETACH PARTITION :partition",
+    "django.postgresql": "ALTER TABLE :parent DETACH PARTITION :partition"
+   }
+  },
+  "partition.drop": {
+   "doc": "Drop a detached partition.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DROP TABLE :partition",
+    "django.postgresql": "DROP TABLE :partition"
+   }
+  },
+  "partition.end": {
+   "doc": "End of an interval that starts at a time.",
+   "params": {
+    "from": {
+     "type": "timestamptz"
+    },
+    "interval": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT :from::timestamptz + :interval::interval",
+    "django.postgresql": "SELECT :from::timestamptz + :interval::interval"
+   }
+  },
+  "partition.has_open_attempt": {
+   "doc": "Whether a partition of attempts has an open one.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT EXISTS(SELECT 1 FROM :partition WHERE finished_at IS NULL)",
+    "django.postgresql": "SELECT EXISTS(SELECT 1 FROM :partition WHERE finished_at IS NULL)"
+   }
+  },
+  "partition.has_rows": {
+   "doc": "Whether a partition has rows.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT EXISTS (SELECT 1 FROM :partition)",
+    "django.postgresql": "SELECT EXISTS (SELECT 1 FROM :partition)"
+   }
+  },
+  "partition.is_partitioned": {
+   "doc": "Whether a table of the current schema is partitioned.",
+   "params": {
+    "table": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT relkind = 'p' FROM pg_class WHERE relname = :table AND relnamespace = current_schema()::regnamespace",
+    "django.postgresql": "SELECT relkind = 'p' FROM pg_class WHERE relname = :table AND relnamespace = current_schema()::regnamespace"
+   }
+  },
+  "partition.isolation": {
+   "doc": "The isolation level in force: dropping a live partition needs read committed.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SHOW transaction_isolation",
+    "django.postgresql": "SHOW transaction_isolation"
+   }
+  },
+  "partition.live_bucket": {
+   "doc": "Start of the current interval of the live table, for intervals shorter than a day.",
+   "params": {
+    "seconds": {
+     "type": "double"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT to_timestamp(floor(extract(epoch FROM now()) / :seconds) * :seconds)",
+    "django.postgresql": "SELECT to_timestamp(floor(extract(epoch FROM now()) / :seconds) * :seconds)"
+   }
+  },
+  "partition.lock_table": {
+   "doc": "Lock a partition against everyone, or fail at once.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "LOCK TABLE :partition IN ACCESS EXCLUSIVE MODE NOWAIT",
+    "django.postgresql": "LOCK TABLE :partition IN ACCESS EXCLUSIVE MODE NOWAIT"
+   }
+  },
+  "partition.lock_timeout": {
+   "doc": "Wait only briefly for locks in this transaction.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SET LOCAL lock_timeout = 50",
+    "django.postgresql": "SET LOCAL lock_timeout = 50"
+   }
+  },
+  "partition.now": {
+   "doc": "The database's clock.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT now()",
+    "django.postgresql": "SELECT now()"
+   }
+  },
+  "partition.ranges": {
+   "doc": "The bounds of a table's partitions.",
+   "params": {
+    "table": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = :table::regclass",
+    "django.postgresql": "SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = :table::regclass"
+   }
+  },
+  "partition.statement_timeout": {
+   "doc": "Bound the statements of this transaction.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SET LOCAL statement_timeout = 5000",
+    "django.postgresql": "SET LOCAL statement_timeout = 5000"
+   }
+  },
+  "partition.today": {
+   "doc": "Start of the current day in the session's time zone.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT date_trunc('day', now())",
+    "django.postgresql": "SELECT date_trunc('day', now())"
+   }
+  },
+  "partition.try_lock": {
+   "doc": "Become the only one who maintains partitions, unless somebody is.",
+   "params": {
+    "lock_key": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT pg_try_advisory_lock(:lock_key)",
+    "django.postgresql": "SELECT pg_try_advisory_lock(:lock_key)"
+   }
+  },
+  "partition.unlock": {
+   "doc": "Let others maintain partitions.",
+   "params": {
+    "lock_key": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT pg_advisory_unlock(:lock_key)",
+    "django.postgresql": "SELECT pg_advisory_unlock(:lock_key)"
    }
   },
   "queue.lock_holders": {
@@ -1677,6 +3129,25 @@
     "standalone.sqlite": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name AND sqlery_queued_job.status = :status"
    }
   },
+  "queue.lock_holders.except": {
+   "doc": "Running jobs of a queue but one, with the liveness of their workers.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    },
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name::VARCHAR AND sqlery_queued_job.status = :status::VARCHAR AND sqlery_queued_job.id != :job_id::BIGINT",
+    "standalone.sqlite": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name AND sqlery_queued_job.status = :status AND sqlery_queued_job.id != :job_id"
+   }
+  },
   "queue.running_timeouts": {
    "doc": "Running jobs of a queue with their timeouts.",
    "params": {
@@ -1687,6 +3158,21 @@
    "sql": {
     "django.sqlite": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
     "django.postgresql": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
+   }
+  },
+  "queue.running_timeouts.except": {
+   "doc": "Running jobs of a queue but one, with their timeouts.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name AND NOT (\"sqlery_queued_job\".\"id\" = :job_id)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
+    "django.postgresql": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name AND NOT (\"sqlery_queued_job\".\"id\" = :job_id)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
    }
   },
   "ready.add": {
@@ -1848,6 +3334,54 @@
    "sql": {
     "standalone.postgresql": "UPDATE sqlery_job_ready SET queue_name=:queue_name::VARCHAR, priority=:priority::INTEGER, scheduled_at=:scheduled_at::TIMESTAMP WITH TIME ZONE WHERE sqlery_job_ready.slot IN (:slot::SMALLINT, :slot_2::SMALLINT, :slot_3::SMALLINT) AND sqlery_job_ready.job_id = :job_id::BIGINT",
     "standalone.sqlite": "UPDATE sqlery_job_ready SET queue_name=:queue_name, priority=:priority, scheduled_at=:scheduled_at WHERE sqlery_job_ready.slot IN (:slot, :slot_2, :slot_3) AND sqlery_job_ready.job_id = :job_id"
+   }
+  },
+  "ready.ghosts": {
+   "doc": "Ready entries without a waiting job.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {job_ready.*} FROM sqlery_job_ready WHERE NOT (EXISTS (SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = sqlery_job_ready.job_id AND sqlery_queued_job.created_at = sqlery_job_ready.created_at AND sqlery_queued_job.status = :status::VARCHAR AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)))) LIMIT :limit::INTEGER FOR UPDATE SKIP LOCKED",
+    "standalone.sqlite": "SELECT {job_ready.*} FROM sqlery_job_ready WHERE NOT (EXISTS (SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = sqlery_job_ready.job_id AND sqlery_queued_job.created_at = sqlery_job_ready.created_at AND sqlery_queued_job.status = :status AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)))) LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT \"sqlery_job_ready\".\"slot\" AS \"slot\", \"sqlery_job_ready\".\"job_id\" AS \"job_id\" FROM \"sqlery_job_ready\" WHERE NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" \"V0\" WHERE (\"V0\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"V0\".\"id\")) LIMIT 1) AND \"V0\".\"created_at\" = (\"sqlery_job_ready\".\"created_at\") AND \"V0\".\"id\" = (\"sqlery_job_ready\".\"job_id\")) LIMIT 1) LIMIT :limit",
+    "django.postgresql": "SELECT \"sqlery_job_ready\".\"slot\" AS \"slot\", \"sqlery_job_ready\".\"job_id\" AS \"job_id\" FROM \"sqlery_job_ready\" WHERE NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" \"V0\" WHERE (\"V0\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"V0\".\"id\")) LIMIT 1) AND \"V0\".\"created_at\" = (\"sqlery_job_ready\".\"created_at\") AND \"V0\".\"id\" = (\"sqlery_job_ready\".\"job_id\")) LIMIT 1) LIMIT :limit FOR UPDATE OF \"sqlery_job_ready\" SKIP LOCKED"
+   }
+  },
+  "ready.ghosts.in_queues": {
+   "doc": "The same within some queues.",
+   "params": {
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "queues": {
+     "type": "text",
+     "list": true
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "offset": {
+     "type": "integer",
+     "value": 0
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {job_ready.*} FROM sqlery_job_ready WHERE NOT (EXISTS (SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = sqlery_job_ready.job_id AND sqlery_queued_job.created_at = sqlery_job_ready.created_at AND sqlery_queued_job.status = :status::VARCHAR AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)))) AND sqlery_job_ready.queue_name IN (:queues[]::VARCHAR) LIMIT :limit::INTEGER FOR UPDATE SKIP LOCKED",
+    "standalone.sqlite": "SELECT {job_ready.*} FROM sqlery_job_ready WHERE NOT (EXISTS (SELECT sqlery_queued_job.id FROM sqlery_queued_job WHERE sqlery_queued_job.id = sqlery_job_ready.job_id AND sqlery_queued_job.created_at = sqlery_job_ready.created_at AND sqlery_queued_job.status = :status AND NOT (EXISTS (SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL)))) AND sqlery_job_ready.queue_name IN (:queues[]) LIMIT :limit OFFSET :offset",
+    "django.sqlite": "SELECT \"sqlery_job_ready\".\"slot\" AS \"slot\", \"sqlery_job_ready\".\"job_id\" AS \"job_id\" FROM \"sqlery_job_ready\" WHERE (NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" \"V0\" WHERE (\"V0\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"V0\".\"id\")) LIMIT 1) AND \"V0\".\"created_at\" = (\"sqlery_job_ready\".\"created_at\") AND \"V0\".\"id\" = (\"sqlery_job_ready\".\"job_id\")) LIMIT 1) AND \"sqlery_job_ready\".\"queue_name\" IN (:queues[])) LIMIT :limit",
+    "django.postgresql": "SELECT \"sqlery_job_ready\".\"slot\" AS \"slot\", \"sqlery_job_ready\".\"job_id\" AS \"job_id\" FROM \"sqlery_job_ready\" WHERE (NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" \"V0\" WHERE (\"V0\".\"status\" = 'queued' AND NOT EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"V0\".\"id\")) LIMIT 1) AND \"V0\".\"created_at\" = (\"sqlery_job_ready\".\"created_at\") AND \"V0\".\"id\" = (\"sqlery_job_ready\".\"job_id\")) LIMIT 1) AND \"sqlery_job_ready\".\"queue_name\" IN (:queues[])) LIMIT :limit FOR UPDATE OF \"sqlery_job_ready\" SKIP LOCKED"
    }
   },
   "ready.has_job": {
@@ -2100,6 +3634,188 @@
     "django.postgresql": "INSERT INTO \"sqlery_registry\" (\"job_id\", \"registry_type\", \"entered_at\", \"exited_at\", \"metadata\") VALUES (:job_id, :registry_type, :entered_at, NULL, :metadata) RETURNING \"sqlery_registry\".\"id\""
    }
   },
+  "rotation.advance": {
+   "doc": "Switch writers to the next slot.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT nextval('sqlery_ready_gen_seq')",
+    "django.postgresql": "SELECT nextval('sqlery_ready_gen_seq')"
+   }
+  },
+  "rotation.drain": {
+   "doc": "Move a batch of entries out of a slot into the current one.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    },
+    "batch": {
+     "type": "integer"
+    },
+    "current_slot": {
+     "type": "smallint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "WITH moved AS (DELETE FROM :partition WHERE ctid IN (SELECT ctid FROM :partition LIMIT :batch FOR UPDATE SKIP LOCKED) RETURNING job_id, queue_name, priority, created_at, scheduled_at), ins AS (INSERT INTO sqlery_job_ready (slot, job_id, queue_name, priority, created_at, scheduled_at) SELECT CAST(:current_slot AS smallint), job_id, queue_name, priority, created_at, scheduled_at FROM moved ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM moved",
+    "django.postgresql": "WITH moved AS (DELETE FROM :partition WHERE ctid IN (SELECT ctid FROM :partition LIMIT :batch FOR UPDATE SKIP LOCKED) RETURNING job_id, queue_name, priority, created_at, scheduled_at), ins AS (INSERT INTO sqlery_job_ready (slot, job_id, queue_name, priority, created_at, scheduled_at) SELECT CAST(:current_slot AS smallint), job_id, queue_name, priority, created_at, scheduled_at FROM moved ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM moved"
+   }
+  },
+  "rotation.drain_rest": {
+   "doc": "Move all entries of a locked slot into the current one.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    },
+    "current_slot": {
+     "type": "smallint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "WITH moved AS (DELETE FROM :partition RETURNING job_id, queue_name, priority, created_at, scheduled_at), ins AS (INSERT INTO sqlery_job_ready (slot, job_id, queue_name, priority, created_at, scheduled_at) SELECT CAST(:current_slot AS smallint), job_id, queue_name, priority, created_at, scheduled_at FROM moved ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM moved",
+    "django.postgresql": "WITH moved AS (DELETE FROM :partition RETURNING job_id, queue_name, priority, created_at, scheduled_at), ins AS (INSERT INTO sqlery_job_ready (slot, job_id, queue_name, priority, created_at, scheduled_at) SELECT CAST(:current_slot AS smallint), job_id, queue_name, priority, created_at, scheduled_at FROM moved ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) FROM moved"
+   }
+  },
+  "rotation.generation": {
+   "doc": "The generation writers use; its remainder by 3 is the slot.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT last_value FROM sqlery_ready_gen_seq",
+    "django.postgresql": "SELECT last_value FROM sqlery_ready_gen_seq"
+   }
+  },
+  "rotation.has_sequence": {
+   "doc": "Whether the database has the rotation sequences.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT to_regclass('sqlery_ready_gen_seq') IS NOT NULL",
+    "django.postgresql": "SELECT to_regclass('sqlery_ready_gen_seq') IS NOT NULL"
+   }
+  },
+  "rotation.lock_shared": {
+   "doc": "Keep the slot a writer chose from being emptied before it commits.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT pg_advisory_xact_lock_shared(6003663638878966849)",
+    "django.postgresql": "SELECT pg_advisory_xact_lock_shared(6003663638878966849)"
+   }
+  },
+  "rotation.lock_slot": {
+   "doc": "Lock a slot against everyone, or fail at once.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "LOCK TABLE :partition IN ACCESS EXCLUSIVE MODE NOWAIT",
+    "django.postgresql": "LOCK TABLE :partition IN ACCESS EXCLUSIVE MODE NOWAIT"
+   }
+  },
+  "rotation.stamp_reclaim": {
+   "doc": "Record when a slot was last emptied.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT setval('sqlery_ready_reclaim_ts_seq', CAST(floor(extract(epoch from clock_timestamp())) AS bigint))",
+    "django.postgresql": "SELECT setval('sqlery_ready_reclaim_ts_seq', CAST(floor(extract(epoch from clock_timestamp())) AS bigint))"
+   }
+  },
+  "rotation.stamp_switch": {
+   "doc": "Record when writers last switched.",
+   "params": {
+    "epoch": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT setval('sqlery_ready_switch_ts_seq', :epoch)",
+    "django.postgresql": "SELECT setval('sqlery_ready_switch_ts_seq', :epoch)"
+   }
+  },
+  "rotation.state": {
+   "doc": "Generation, which slots have rows, which have storage, last switch, now.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT (SELECT last_value FROM sqlery_ready_gen_seq), EXISTS (SELECT 1 FROM sqlery_job_ready_0), EXISTS (SELECT 1 FROM sqlery_job_ready_1), EXISTS (SELECT 1 FROM sqlery_job_ready_2), pg_relation_size('sqlery_job_ready_0') > 0, pg_relation_size('sqlery_job_ready_1') > 0, pg_relation_size('sqlery_job_ready_2') > 0, (SELECT last_value FROM sqlery_ready_switch_ts_seq), floor(extract(epoch from clock_timestamp()))",
+    "django.postgresql": "SELECT (SELECT last_value FROM sqlery_ready_gen_seq), EXISTS (SELECT 1 FROM sqlery_job_ready_0), EXISTS (SELECT 1 FROM sqlery_job_ready_1), EXISTS (SELECT 1 FROM sqlery_job_ready_2), pg_relation_size('sqlery_job_ready_0') > 0, pg_relation_size('sqlery_job_ready_1') > 0, pg_relation_size('sqlery_job_ready_2') > 0, (SELECT last_value FROM sqlery_ready_switch_ts_seq), floor(extract(epoch from clock_timestamp()))"
+   }
+  },
+  "rotation.truncate": {
+   "doc": "Empty a slot and return its storage.",
+   "params": {
+    "partition": {
+     "type": "identifier"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "TRUNCATE :partition",
+    "django.postgresql": "TRUNCATE :partition"
+   }
+  },
+  "rotation.try_lock": {
+   "doc": "Be the only one who switches slots, unless a writer or another is active.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT pg_try_advisory_xact_lock(6003663638878966849)",
+    "django.postgresql": "SELECT pg_try_advisory_xact_lock(6003663638878966849)"
+   }
+  },
+  "schedule.advance": {
+   "doc": "Move a scheduled task to its next run, unless somebody did.",
+   "params": {
+    "next_run_at": {
+     "type": "timestamptz"
+    },
+    "task_id": {
+     "type": "bigint"
+    },
+    "observed_at": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_scheduled_task SET next_run_at=:next_run_at::TIMESTAMP WITH TIME ZONE WHERE sqlery_scheduled_task.id = :task_id::INTEGER AND sqlery_scheduled_task.next_run_at = :observed_at::TIMESTAMP WITH TIME ZONE AND sqlery_scheduled_task.enabled = true",
+    "standalone.sqlite": "UPDATE sqlery_scheduled_task SET next_run_at=:next_run_at WHERE sqlery_scheduled_task.id = :task_id AND sqlery_scheduled_task.next_run_at = :observed_at AND sqlery_scheduled_task.enabled = 1",
+    "django.sqlite": "UPDATE \"sqlery_scheduled_task\" SET \"next_run_at\" = :next_run_at WHERE (\"sqlery_scheduled_task\".\"enabled\" = 1 AND \"sqlery_scheduled_task\".\"id\" = :task_id AND \"sqlery_scheduled_task\".\"next_run_at\" = :observed_at)",
+    "django.postgresql": "UPDATE \"sqlery_scheduled_task\" SET \"next_run_at\" = :next_run_at WHERE (\"sqlery_scheduled_task\".\"enabled\" AND \"sqlery_scheduled_task\".\"id\" = :task_id AND \"sqlery_scheduled_task\".\"next_run_at\" = :observed_at)"
+   }
+  },
+  "schedule.due": {
+   "doc": "The enabled scheduled tasks that are due.",
+   "params": {
+    "now": {
+     "type": "timestamptz"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {scheduled_task.*} FROM sqlery_scheduled_task WHERE sqlery_scheduled_task.enabled = true AND sqlery_scheduled_task.next_run_at <= :now::TIMESTAMP WITH TIME ZONE ORDER BY sqlery_scheduled_task.next_run_at",
+    "standalone.sqlite": "SELECT {scheduled_task.*} FROM sqlery_scheduled_task WHERE sqlery_scheduled_task.enabled = 1 AND sqlery_scheduled_task.next_run_at <= :now ORDER BY sqlery_scheduled_task.next_run_at",
+    "django.sqlite": "SELECT {scheduled_task.*} FROM \"sqlery_scheduled_task\" WHERE (\"sqlery_scheduled_task\".\"enabled\" = 1 AND \"sqlery_scheduled_task\".\"next_run_at\" <= :now) ORDER BY \"sqlery_scheduled_task\".\"next_run_at\" ASC",
+    "django.postgresql": "SELECT {scheduled_task.*} FROM \"sqlery_scheduled_task\" WHERE (\"sqlery_scheduled_task\".\"enabled\" AND \"sqlery_scheduled_task\".\"next_run_at\" <= :now) ORDER BY \"sqlery_scheduled_task\".\"next_run_at\" ASC"
+   }
+  },
+  "schedule.finish": {
+   "doc": "Switch off a task that runs once.",
+   "params": {
+    "task_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_scheduled_task\" SET \"enabled\" = 0, \"next_run_at\" = NULL WHERE \"sqlery_scheduled_task\".\"id\" = :task_id",
+    "django.postgresql": "UPDATE \"sqlery_scheduled_task\" SET \"enabled\" = false, \"next_run_at\" = NULL WHERE \"sqlery_scheduled_task\".\"id\" = :task_id"
+   }
+  },
+  "schedule.lock": {
+   "doc": "Lock a scheduled task.",
+   "params": {
+    "task_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {scheduled_task.*} FROM sqlery_scheduled_task WHERE sqlery_scheduled_task.id = :task_id::INTEGER FOR UPDATE"
+   }
+  },
   "schedule.next_run": {
    "doc": "When the next scheduled task of these queues is due.",
    "params": {
@@ -2113,6 +3829,112 @@
     "standalone.sqlite": "SELECT min(sqlery_scheduled_task.next_run_at) AS min_1 FROM sqlery_scheduled_task WHERE sqlery_scheduled_task.enabled = 1 AND sqlery_scheduled_task.queue_name IN (:queues[])",
     "django.sqlite": "SELECT MIN(\"sqlery_scheduled_task\".\"next_run_at\") AS \"m\" FROM \"sqlery_scheduled_task\" WHERE (\"sqlery_scheduled_task\".\"enabled\" = 1 AND \"sqlery_scheduled_task\".\"next_run_at\" IS NOT NULL AND \"sqlery_scheduled_task\".\"queue_name\" IN (:queues[]))",
     "django.postgresql": "SELECT MIN(\"sqlery_scheduled_task\".\"next_run_at\") AS \"m\" FROM \"sqlery_scheduled_task\" WHERE (\"sqlery_scheduled_task\".\"enabled\" AND \"sqlery_scheduled_task\".\"next_run_at\" IS NOT NULL AND \"sqlery_scheduled_task\".\"queue_name\" IN (:queues[]))"
+   }
+  },
+  "schedule.pending": {
+   "doc": "Whether (django) or how often (standalone) a task has a live job.",
+   "params": {
+    "task_id": {
+     "type": "bigint"
+    },
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "status_2": {
+     "type": "text",
+     "value": "running"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT count(sqlery_queued_job.id) AS count_1 FROM sqlery_queued_job WHERE sqlery_queued_job.scheduled_task_id = :task_id::INTEGER AND sqlery_queued_job.status IN (:status::VARCHAR, :status_2::VARCHAR)",
+    "standalone.sqlite": "SELECT count(sqlery_queued_job.id) AS count_1 FROM sqlery_queued_job WHERE sqlery_queued_job.scheduled_task_id = :task_id AND sqlery_queued_job.status IN (:status, :status_2)",
+    "django.sqlite": "SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"scheduled_task_id\" = :task_id AND \"sqlery_queued_job\".\"status\" IN ('queued', 'running')) LIMIT 1",
+    "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"scheduled_task_id\" = :task_id AND \"sqlery_queued_job\".\"status\" IN ('queued', 'running')) LIMIT 1"
+   }
+  },
+  "schedule.set_next_run": {
+   "doc": "Set the next run of a scheduled task.",
+   "params": {
+    "next_run_at": {
+     "type": "timestamptz"
+    },
+    "task_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_scheduled_task SET next_run_at=:next_run_at::TIMESTAMP WITH TIME ZONE WHERE sqlery_scheduled_task.id = :task_id::INTEGER",
+    "django.sqlite": "UPDATE \"sqlery_scheduled_task\" SET \"next_run_at\" = :next_run_at WHERE \"sqlery_scheduled_task\".\"id\" = :task_id",
+    "django.postgresql": "UPDATE \"sqlery_scheduled_task\" SET \"next_run_at\" = :next_run_at WHERE \"sqlery_scheduled_task\".\"id\" = :task_id"
+   }
+  },
+  "scheduled_job.insert": {
+   "doc": "Stage a job that is due far in the future.",
+   "params": {
+    "id": {
+     "type": "bigint"
+    },
+    "created_at": {
+     "type": "timestamptz"
+    },
+    "queue_name": {
+     "type": "text"
+    },
+    "task_path": {
+     "type": "text"
+    },
+    "payload": {
+     "type": "json"
+    },
+    "scheduled_at": {
+     "type": "timestamptz"
+    },
+    "priority": {
+     "type": "integer"
+    },
+    "max_retries": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_scheduled_job (id, created_at, queue_name, task_path, payload, scheduled_at, priority, max_retries) VALUES (:id::BIGINT, :created_at::TIMESTAMP WITH TIME ZONE, :queue_name::VARCHAR, :task_path::VARCHAR, :payload::JSON, :scheduled_at::TIMESTAMP WITH TIME ZONE, :priority::INTEGER, :max_retries::INTEGER)",
+    "standalone.sqlite": "INSERT INTO sqlery_scheduled_job (id, created_at, queue_name, task_path, payload, scheduled_at, priority, max_retries) VALUES (:id, :created_at, :queue_name, :task_path, :payload, :scheduled_at, :priority, :max_retries)",
+    "django.sqlite": "INSERT INTO \"sqlery_scheduled_job\" (\"queue_name\", \"task_path\", \"payload\", \"scheduled_at\", \"priority\", \"max_retries\", \"created_at\") VALUES (:queue_name, :task_path, :payload, :scheduled_at, :priority, :max_retries, :created_at) RETURNING \"sqlery_scheduled_job\".\"id\"",
+    "django.postgresql": "INSERT INTO \"sqlery_scheduled_job\" (\"queue_name\", \"task_path\", \"payload\", \"scheduled_at\", \"priority\", \"max_retries\", \"created_at\") VALUES (:queue_name, :task_path, :payload, :scheduled_at, :priority, :max_retries, :created_at) RETURNING \"sqlery_scheduled_job\".\"id\""
+   }
+  },
+  "schema.has_table": {
+   "doc": "Whether a table exists.",
+   "params": {
+    "table": {
+     "type": "text"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT 1 FROM pg_catalog.pg_class WHERE relkind IN ('r', 'p', 'f', 'v', 'm') AND pg_catalog.pg_table_is_visible(oid) AND relname = :table::VARCHAR",
+    "standalone.sqlite": "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = :table"
+   }
+  },
+  "schema.is_partitioned": {
+   "doc": "Whether the job table is partitioned.",
+   "params": {
+    "table": {
+     "type": "text",
+     "value": "sqlery_queued_job"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT relkind = 'p' FROM pg_class WHERE relname = :table::VARCHAR AND relnamespace = 'public'::regnamespace",
+    "django.postgresql": "SELECT relkind = 'p' FROM pg_class WHERE relname = 'sqlery_queued_job' AND relnamespace = 'public'::regnamespace"
+   }
+  },
+  "schema.tables": {
+   "doc": "The names of all tables and views.",
+   "params": {},
+   "sql": {
+    "django.sqlite": "\n            SELECT name, type FROM sqlite_master\n            WHERE type in ('table', 'view') AND NOT name='sqlite_sequence'\n            ORDER BY name",
+    "django.postgresql": "\n            SELECT\n                c.relname,\n                CASE\n                    WHEN c.relispartition THEN 'p'\n                    WHEN c.relkind IN ('m', 'v') THEN 'v'\n                    ELSE 't'\n                END,\n                obj_description(c.oid, 'pg_class')\n            FROM pg_catalog.pg_class c\n            LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n            WHERE c.relkind IN ('f', 'm', 'p', 'r', 'v')\n                AND n.nspname NOT IN ('pg_catalog', 'pg_toast')\n                AND pg_catalog.pg_table_is_visible(c.oid)\n        "
    }
   },
   "tag.running": {
@@ -2162,6 +3984,28 @@
     "django.postgresql": "SELECT COUNT(*) AS \"__count\" FROM \"sqlery_job_all\" WHERE (\"sqlery_job_all\".\"started_at\" >= :since AND \"sqlery_job_all\".\"started_at\" IS NOT NULL AND \"sqlery_job_all\".\"status\" IN ('running', 'success', 'failed') AND \"sqlery_job_all\".\"tags\" @> :tag_list)"
    }
   },
+  "tag_lock.add": {
+   "doc": "Add rows to lock for tags that have none.",
+   "params": {
+    "tag": {
+     "type": "text",
+     "in": "rows"
+    }
+   },
+   "sql": {
+    "django.sqlite": "INSERT OR IGNORE INTO \"sqlery_tag_lock\" (\"tag\", \"concurrency_limit\") VALUES {rows}",
+    "django.postgresql": "INSERT INTO \"sqlery_tag_lock\" (\"tag\", \"concurrency_limit\") VALUES {rows} ON CONFLICT DO NOTHING"
+   },
+   "repeat": {
+    "rows": {
+     "separator": ", ",
+     "sql": {
+      "django.sqlite": "(:tag, NULL)",
+      "django.postgresql": "(:tag, NULL)"
+     }
+    }
+   }
+  },
   "tag_lock.existing": {
    "doc": "Which of these tags have a lock row.",
    "params": {
@@ -2179,6 +4023,8 @@
    "doc": "Tag concurrency limits set at run time.",
    "params": {},
    "sql": {
+    "standalone.postgresql": "SELECT sqlery_tag_lock.tag, sqlery_tag_lock.concurrency_limit FROM sqlery_tag_lock WHERE sqlery_tag_lock.concurrency_limit IS NOT NULL",
+    "standalone.sqlite": "SELECT sqlery_tag_lock.tag, sqlery_tag_lock.concurrency_limit FROM sqlery_tag_lock WHERE sqlery_tag_lock.concurrency_limit IS NOT NULL",
     "django.sqlite": "SELECT \"sqlery_tag_lock\".\"tag\" AS \"tag\", \"sqlery_tag_lock\".\"concurrency_limit\" AS \"concurrency_limit\" FROM \"sqlery_tag_lock\" WHERE \"sqlery_tag_lock\".\"concurrency_limit\" IS NOT NULL",
     "django.postgresql": "SELECT \"sqlery_tag_lock\".\"tag\" AS \"tag\", \"sqlery_tag_lock\".\"concurrency_limit\" AS \"concurrency_limit\" FROM \"sqlery_tag_lock\" WHERE \"sqlery_tag_lock\".\"concurrency_limit\" IS NOT NULL"
    }
@@ -2223,6 +4069,33 @@
     "standalone.sqlite": "UPDATE sqlery_worker SET last_heartbeat=:last_heartbeat WHERE sqlery_worker.id = :worker_id",
     "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid)",
     "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid)"
+   }
+  },
+  "worker.beat.busy": {
+   "doc": "Heartbeat that also sets the time spent on jobs.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid)",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid)"
    }
   },
   "worker.beat.count": {
@@ -2410,6 +4283,18 @@
     "standalone.sqlite": "UPDATE sqlery_worker SET status=:status, current_job_id=:current_job_id, last_heartbeat=:last_heartbeat, jobs_processed=:jobs_processed WHERE sqlery_worker.id = :worker_id"
    }
   },
+  "worker.busy_with": {
+   "doc": "The worker that is busy with a job.",
+   "params": {
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"current_job_id\" = :job_id AND \"sqlery_worker\".\"status\" = 'busy') ORDER BY \"sqlery_worker\".\"started_at\" DESC LIMIT 1",
+    "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"current_job_id\" = :job_id AND \"sqlery_worker\".\"status\" = 'busy') ORDER BY \"sqlery_worker\".\"started_at\" DESC LIMIT 1"
+   }
+  },
   "worker.by_address": {
    "doc": "The worker registered for a node and pid.",
    "params": {
@@ -2448,6 +4333,8 @@
     }
    },
    "sql": {
+    "standalone.postgresql": "SELECT {worker.*} FROM sqlery_worker WHERE sqlery_worker.id IN (:worker_ids[]::UUID)",
+    "standalone.sqlite": "SELECT {worker.*} FROM sqlery_worker WHERE sqlery_worker.id IN (:worker_ids[])",
     "django.sqlite": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE \"sqlery_worker\".\"id\" IN (:worker_ids[]) ORDER BY \"sqlery_worker\".\"started_at\" DESC",
     "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE \"sqlery_worker\".\"id\" IN (:worker_ids[]) ORDER BY \"sqlery_worker\".\"started_at\" DESC"
    }
@@ -2473,6 +4360,153 @@
     "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat WHERE \"sqlery_worker\".\"id\" = :worker_id"
    }
   },
+  "worker.delete": {
+   "doc": "Delete workers.",
+   "params": {
+    "worker_id": {
+     "type": "uuid"
+    },
+    "worker_ids": {
+     "type": "uuid",
+     "list": true
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "DELETE FROM sqlery_worker WHERE sqlery_worker.id = :worker_id::UUID",
+    "standalone.sqlite": "DELETE FROM sqlery_worker WHERE sqlery_worker.id = :worker_id",
+    "django.sqlite": "DELETE FROM \"sqlery_worker\" WHERE \"sqlery_worker\".\"id\" IN (:worker_ids[])",
+    "django.postgresql": "DELETE FROM \"sqlery_worker\" WHERE \"sqlery_worker\".\"id\" IN (:worker_ids[])"
+   }
+  },
+  "worker.find": {
+   "doc": "The worker of a node and process, as get() reads it.",
+   "params": {
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid) LIMIT 21",
+    "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid) LIMIT 21"
+   }
+  },
+  "worker.forget": {
+   "doc": "Clear the worker of live jobs before it is deleted.",
+   "params": {
+    "worker_ids": {
+     "type": "uuid",
+     "list": true
+    },
+    "worker_id": {
+     "type": "uuid",
+     "value": null
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "UPDATE sqlery_queued_job SET worker_id=:worker_id::UUID WHERE sqlery_queued_job.worker_id IN (:worker_ids[]::UUID)",
+    "standalone.sqlite": "UPDATE sqlery_queued_job SET worker_id=:worker_id WHERE sqlery_queued_job.worker_id IN (:worker_ids[])",
+    "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"worker_id\" = NULL WHERE \"sqlery_queued_job\".\"worker_id\" IN (:worker_ids[])",
+    "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"worker_id\" = NULL WHERE \"sqlery_queued_job\".\"worker_id\" IN (:worker_ids[])"
+   }
+  },
+  "worker.insert": {
+   "doc": "Register a worker.",
+   "params": {
+    "worker_id": {
+     "type": "uuid"
+    },
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "worker_queues": {
+     "type": "json"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "started_at": {
+     "type": "timestamptz"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "INSERT INTO sqlery_worker (id, node_id, pid, status, current_job_id, queues, last_heartbeat, started_at, jobs_processed) VALUES (:worker_id::UUID, :node_id::VARCHAR, :pid::INTEGER, :status::VARCHAR, :current_job_id::BIGINT, :worker_queues::JSON, :last_heartbeat::TIMESTAMP WITH TIME ZONE, :started_at::TIMESTAMP WITH TIME ZONE, :jobs_processed::INTEGER)",
+    "standalone.sqlite": "INSERT INTO sqlery_worker (id, node_id, pid, status, current_job_id, queues, last_heartbeat, started_at, jobs_processed) VALUES (:worker_id, :node_id, :pid, :status, :current_job_id, :worker_queues, :last_heartbeat, :started_at, :jobs_processed)",
+    "django.sqlite": "INSERT INTO \"sqlery_worker\" (\"id\", \"node_id\", \"pid\", \"status\", \"current_job_id\", \"queues\", \"last_heartbeat\", \"started_at\", \"paused_until\", \"jobs_processed\", \"total_busy_seconds\") VALUES (:worker_id, :node_id, :pid, :status, :current_job_id, '[]', :last_heartbeat, :last_heartbeat, NULL, :jobs_processed, :total_busy_seconds)",
+    "django.postgresql": "INSERT INTO \"sqlery_worker\" (\"id\", \"node_id\", \"pid\", \"status\", \"current_job_id\", \"queues\", \"last_heartbeat\", \"started_at\", \"paused_until\", \"jobs_processed\", \"total_busy_seconds\") VALUES (:worker_id, :node_id, :pid, :status, :current_job_id, '[]', :last_heartbeat, :last_heartbeat, NULL, :jobs_processed, :total_busy_seconds)"
+   }
+  },
+  "worker.list": {
+   "doc": "All workers, latest heartbeat first.",
+   "params": {},
+   "sql": {
+    "standalone.postgresql": "SELECT {worker.*} FROM sqlery_worker ORDER BY sqlery_worker.last_heartbeat DESC",
+    "standalone.sqlite": "SELECT {worker.*} FROM sqlery_worker ORDER BY sqlery_worker.last_heartbeat DESC",
+    "django.sqlite": "SELECT {worker.*} FROM \"sqlery_worker\" ORDER BY \"sqlery_worker\".\"last_heartbeat\" DESC",
+    "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" ORDER BY \"sqlery_worker\".\"last_heartbeat\" DESC"
+   }
+  },
+  "worker.list.active": {
+   "doc": "The workers that beat recently and are not dead.",
+   "params": {
+    "cutoff": {
+     "type": "timestamptz"
+    },
+    "status": {
+     "type": "text",
+     "value": "dead"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT {worker.*} FROM sqlery_worker WHERE sqlery_worker.last_heartbeat >= :cutoff::TIMESTAMP WITH TIME ZONE AND sqlery_worker.status != :status::VARCHAR ORDER BY sqlery_worker.last_heartbeat DESC",
+    "standalone.sqlite": "SELECT {worker.*} FROM sqlery_worker WHERE sqlery_worker.last_heartbeat >= :cutoff AND sqlery_worker.status != :status ORDER BY sqlery_worker.last_heartbeat DESC",
+    "django.sqlite": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"last_heartbeat\" >= :cutoff AND NOT (\"sqlery_worker\".\"status\" = 'dead')) ORDER BY \"sqlery_worker\".\"last_heartbeat\" DESC",
+    "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"last_heartbeat\" >= :cutoff AND NOT (\"sqlery_worker\".\"status\" = 'dead')) ORDER BY \"sqlery_worker\".\"last_heartbeat\" DESC"
+   }
+  },
+  "worker.lock_address": {
+   "doc": "The worker of a node and process, locked.",
+   "params": {
+    "node_id": {
+     "type": "text"
+    },
+    "pid": {
+     "type": "integer"
+    }
+   },
+   "sql": {
+    "django.postgresql": "SELECT {worker.*} FROM \"sqlery_worker\" WHERE (\"sqlery_worker\".\"node_id\" = :node_id AND \"sqlery_worker\".\"pid\" = :pid) LIMIT 21 FOR UPDATE"
+   }
+  },
+  "worker.mark_dead": {
+   "doc": "Mark a worker dead.",
+   "params": {
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = NULL WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = NULL WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
   "worker.release": {
    "doc": "Mark the worker idle, only if it is still on this job.",
    "params": {
@@ -2486,6 +4520,153 @@
    "sql": {
     "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'idle', \"current_job_id\" = NULL WHERE (\"sqlery_worker\".\"current_job_id\" = :job_id AND \"sqlery_worker\".\"id\" = :worker_id)",
     "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'idle', \"current_job_id\" = NULL WHERE (\"sqlery_worker\".\"current_job_id\" = :job_id AND \"sqlery_worker\".\"id\" = :worker_id)"
+   }
+  },
+  "worker.released": {
+   "doc": "Make a worker idle and set its counter.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.claimed.busy": {
+   "doc": "Heartbeat of a worker known by its id, with the time it spent on jobs.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.released.busy": {
+   "doc": "Heartbeat of a worker known by its id, with its counter and the time it spent on jobs.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead": {
+   "doc": "Mark a worker dead and set its job; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.count": {
+   "doc": "Mark a worker dead and set its job and counter; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.busy": {
+   "doc": "Mark a worker dead and set its job and the time it spent; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.count.busy": {
+   "doc": "Mark a worker dead and set its job, counter and the time it spent; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
    }
   }
  }

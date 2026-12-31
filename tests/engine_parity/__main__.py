@@ -22,6 +22,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.engine_parity", description=__doc__)
     parser.add_argument("action", choices=("run", "list", "mutants"), nargs="?", default="run")
     parser.add_argument("--candidate", help="worker command under test (default: the reference)")
+    parser.add_argument(
+        "--native", action="store_true",
+        help="the candidate is the native engine: expect the differences of approved.py",
+    )  # fmt: skip
     parser.add_argument("--modes", default=",".join(MODES))
     parser.add_argument("--dbs", default=",".join(KINDS))
     parser.add_argument("-k", default="", help="regular expression on scenario[mode-db]")
@@ -41,7 +45,7 @@ def main() -> int:
         return 0
 
     root = Path(tempfile.mkdtemp(prefix="engine-parity-"))
-    suite = Suite(root, args.pg_url, args.pg_restart, args.keep)
+    suite = Suite(root, args.pg_url, args.pg_restart, args.keep, args.native)
     reference = Engine("reference", REFERENCE)
     try:
         if args.action == "mutants":

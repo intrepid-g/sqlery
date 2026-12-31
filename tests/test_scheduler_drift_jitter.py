@@ -44,9 +44,10 @@ class TestCalculateNextRunDriftClamp:
     def test_naive_base_time_normalized(self):
         s = _bare_scheduler()
         naive = datetime.now() - timedelta(days=2)
+        before = datetime.now(timezone.utc)
         nxt = s.calculate_next_run("* * * * *", base_time=naive)
         assert nxt.tzinfo is not None
-        assert nxt > datetime.now(timezone.utc)
+        assert nxt > before
 
     def test_clamp_cap_exhaustion_does_not_return_past(self):
         """CR-01: when the future-clamp loop exhausts its cap with candidate still

@@ -383,6 +383,8 @@ pub fn Times.naive(move zone: Zone, tz: Option<str>) -> Times needs { Native } {
     Times { clock: .Naive, zone }
 }
 
+pub fn Times.is_naive(t: Times) -> bool { t.clock is .Naive }
+
 /// The wall time of an instant, as Django's `timezone.now()` gives it with `USE_TZ=False`, and else in the zone.
 pub fn Times.local(t: Times, at: Timestamp) -> Local needs { Native } fails { std.Overflow } {
     if !(t.clock is .Naive) { return t.zone.local(at)? }
@@ -396,6 +398,16 @@ pub fn Times.local(t: Times, at: Timestamp) -> Local needs { Native } fails { st
 
 /// The instant of a wall time: `aware_or_none` in `django_sqlery/backend.py`.
 pub fn Times.instant(t: Times, l: Local) -> Timestamp fails { std.Overflow } { t.zone.instant(l)? }
+
+/// `isoformat()` of a time as Python holds it: `now` for one from `timezone.now()`, which is in UTC,
+/// else for one read from the database, which is in the zone of the connection.
+pub fn Times.isoformat(t: Times, at: Timestamp, now: bool) -> str needs { Native } fails { std.Overflow } {
+    match t.clock {
+        .Naive => t.local(at)?.isoformat()
+        .Aware if !now => t.zone.isoformat(t.zone.local(at)?)
+        _ => at.isoformat()
+    }
+}
 
 /// The C library's local time, in seconds since 1970.
 priv fn clock_wall(second: i64) -> i64 needs { Native } {
