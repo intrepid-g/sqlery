@@ -13,7 +13,8 @@ import django
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")
 django.setup()
 
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.core.worker import TaskExecutor
 from sqlery.core.claiming import claim_next_job_with_queue_priority, release_job
@@ -81,7 +82,10 @@ def run_worker():
             if not worker_contract.may_claim(worker.paused_until, timezone.now()):
                 time.sleep(1)
                 continue
-            job = claim_next_job_with_queue_priority(worker, backend, queues)
+            # Old: claimed outside a transaction, so another worker could take a serial queue
+            # between the look at its lock and the claim (#85).
+            with backend.idle_transaction():
+                job = claim_next_job_with_queue_priority(worker, backend, queues)
 
             if job:
                 # Execute the job

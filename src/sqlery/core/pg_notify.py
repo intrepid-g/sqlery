@@ -28,7 +28,7 @@ try:
 except ImportError:
     _sa_text = None  # type: ignore[assignment]
 
-__all__ = ["describe_connect_error", "libpq_url", "resolve_pg_dsn", "sanitize_queue_name_to_channel", "notify_queue_django", "notify_queue_sqlalchemy"]
+__all__ = ["describe_connect_error", "django_pg_dsn", "libpq_url", "resolve_pg_dsn", "sanitize_queue_name_to_channel", "notify_queue_django", "notify_queue_sqlalchemy"]
 
 
 def libpq_url(url: str) -> str:
@@ -50,6 +50,21 @@ def describe_connect_error(exc: BaseException) -> str:
     return f"{name}: {message}"
 
 
+def django_pg_dsn(connection: Any) -> str:
+    """A libpq DSN with the parameters the ORM uses for this Django PostgreSQL connection (#84).
+
+    Includes ``OPTIONS`` (sslmode, sslrootcert, service, ...). What only psycopg or Django
+    understands (cursor_factory, context, ...) is left out.
+    """
+    from psycopg import conninfo, pq
+
+    known = {option.keyword.decode() for option in pq.Conninfo.get_defaults()}
+    params = connection.get_connection_params()
+    return conninfo.make_conninfo(
+        **{key: value for key, value in params.items() if key in known and value is not None}
+    )
+
+
 def resolve_pg_dsn() -> str | None:
     """A plain libpq DSN for the configured PostgreSQL database, or ``None``.
 
@@ -67,7 +82,7 @@ def resolve_pg_dsn() -> str | None:
         return libpq_url(url)
     try:
         from django.db import connections
-        import psycopg
+        import psycopg  # noqa: F401  (LISTEN needs psycopg 3)
 
         cfg = connections["default"].settings_dict
     except Exception:
@@ -75,13 +90,8 @@ def resolve_pg_dsn() -> str | None:
     engine = cfg.get("ENGINE", "")
     if "postgresql" not in engine and "psycopg" not in engine:
         return None
-    return psycopg.conninfo.make_conninfo(
-        dbname=cfg.get("NAME", ""),
-        host=cfg.get("HOST", "") or None,
-        port=cfg.get("PORT", "") or None,
-        user=cfg.get("USER", "") or None,
-        password=cfg.get("PASSWORD", "") or None,
-    )
+    # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
+    return django_pg_dsn(connections["default"])
 
 
 def sanitize_queue_name_to_channel(queue_name: str) -> str:

@@ -1,6 +1,5 @@
 """Django-agnostic worker execution logic: prefork pool or fork-per-job (#161)."""
 
-import asyncio
 import contextvars
 import errno
 import inspect
@@ -86,6 +85,7 @@ except ImportError:
 try:
     from sqlery.core.pg_notify import (
         describe_connect_error,
+        django_pg_dsn,
         libpq_url,
         sanitize_queue_name_to_channel,
     )
@@ -249,11 +249,7 @@ class JobExecutor:
                 _token = _current_job_var.set(job)
                 try:
                     result = invoke_task(task_func, job, positional_args, kwargs)
-                    # REGRESSION 2026-05-25: @async_job silently "succeeded" without running
-                    # Root cause: coroutine returned by async task was never awaited
-                    # Fix: detect coroutine result and run it to completion via asyncio.run()
-                    if inspect.iscoroutine(result):
-                        result = asyncio.run(result)
+                    # Old: a returned coroutine was run here; invoke_task does it now (#80)
                 finally:
                     _current_job_var.reset(_token)
 
@@ -320,11 +316,13 @@ class JobExecutor:
         This method never returns.
         """
         exit_code = self.run_job_in_child(job)
-        if self.outcome_fd is not None and self.unpersisted is not None:
+        # Old: only an outcome that could not be stored was sent (#78)
+        # Always report: a child that exits without a report never got this far.
+        if self.outcome_fd is not None:
             try:
-                write_all(self.outcome_fd, encode_frame(self.unpersisted))
+                write_all(self.outcome_fd, encode_frame((self.unpersisted,)))
             except Exception as e:
-                logger.error(f"Could not hand job {self.unpersisted.job_id} to the parent: {e}")
+                logger.error(f"Could not report job {getattr(job, 'id', None)} to the parent: {e}")
         os._exit(exit_code)
 
     def run_job_in_child(self, job) -> int:
@@ -387,8 +385,7 @@ class JobExecutor:
             _token = _current_job_var.set(job)
             try:
                 result = invoke_task(task_func, job, positional_args, kwargs)
-                if inspect.iscoroutine(result):
-                    result = asyncio.run(result)
+                # Old: a returned coroutine was run here; invoke_task does it now (#80)
             finally:
                 _current_job_var.reset(_token)
 
@@ -927,6 +924,8 @@ class WorkerProcess:
         self._handed_over: UnpersistedOutcome | None = None
         # What the job's child said it recorded as the outcome (#172).
         self._recorded: tuple[bool, str] | None = None
+        # The child said that it is done with the job; without it, its exit is a crash (#78).
+        self._reported = False
         self.shutdown_requested = False
         self.jobs_processed = 0
         self.current_job = None
@@ -1291,7 +1290,8 @@ class WorkerProcess:
         """
         job_id = job.id
 
-        # The child sends an outcome it could not persist (DB connection lost) here.
+        # The child reports here that it is done with the job, with the outcome if it could
+        # not persist it (DB connection lost).
         outcome_r, outcome_w = os.pipe()
         # The child starts the job only once the parent has recorded its PID (EOF here).
         go_r, go_w = os.pipe()
@@ -1355,11 +1355,12 @@ class WorkerProcess:
                 os.close(pidfd)
 
     def _receive_handed_over(self, fd: int) -> None:
-        """Fork pool: pick up an outcome the child handed over, if one is waiting."""
+        """Fork pool: pick up the child's report ``(unpersisted outcome or None,)``, if any."""
         if _wait_readable(fd, 0):
-            outcome = read_frame(fd)  # None at EOF (the child exited without one)
-            if outcome is not None:
-                self._handed_over = outcome
+            report = read_frame(fd)  # None at EOF (the child exited without one)
+            if report is not None:
+                self._reported = True
+                (self._handed_over,) = report
 
     @staticmethod
     def _poll_forked_child(child_pid: int) -> tuple[bool, int | None]:
@@ -1399,6 +1400,7 @@ class WorkerProcess:
         self.child_pid = child_pid
         self._handed_over = None
         self._recorded = None
+        self._reported = False
 
         # Old: update_job_child_pid() here, after the child already had the job. A child that
         # finished first copied a NULL child_pid to history. Both pools now record it before
@@ -1611,7 +1613,9 @@ class WorkerProcess:
             # 'archived': the child failed, queued a retry and archived the original;
             # that outcome is already recorded, so don't overwrite it as a crash.
             return {'success': False, 'error': refreshed.error or ''}
-        elif exit_status == 0:
+        # Old: elif exit_status == 0:  (os._exit(0) in a task left the job running, #78)
+        elif exit_status == 0 and self._reported:
+            # Superseded: the child discarded its result, the job belongs to another worker.
             return {'success': True, 'output': ''}
         else:
             # Child crashed — requeue under acks_late + reject_on_worker_lost (capped), else fail.
@@ -1758,6 +1762,7 @@ class WorkerProcess:
             report = read_frame(pool.result_fd)  # None at EOF: the child died
             if report is not None:
                 exit_code, pool.recycling, self._handed_over, self._recorded = report
+                self._reported = True
                 return True, exit_code
         done, exit_code = self._poll_forked_child(pool.pid)
         if done:
@@ -1931,7 +1936,7 @@ class WorkerProcess:
                 # Old: dsn = database_url  (libpq rejects SQLAlchemy's +driver suffix, #68)
                 dsn = libpq_url(database_url)
             elif connections is not None:
-                # Django mode: build DSN from connection settings dict.
+                # Django mode: the parameters of the ORM connection, OPTIONS included.
                 try:
                     db_settings = connections['default'].settings_dict
                 except Exception:
@@ -1939,13 +1944,8 @@ class WorkerProcess:
                 if db_settings.get('ENGINE', '').find('postgresql') == -1 and \
                         db_settings.get('ENGINE', '').find('psycopg') == -1:
                     return
-                dsn = _psycopg.conninfo.make_conninfo(
-                    dbname=db_settings.get('NAME', ''),
-                    host=db_settings.get('HOST', '') or None,
-                    port=db_settings.get('PORT', '') or None,
-                    user=db_settings.get('USER', '') or None,
-                    password=db_settings.get('PASSWORD', '') or None,
-                )
+                # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
+                dsn = django_pg_dsn(connections['default'])
             else:
                 return
 

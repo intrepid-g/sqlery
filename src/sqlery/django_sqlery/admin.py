@@ -11,7 +11,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.models import OuterRef, Subquery
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 
@@ -636,11 +637,10 @@ class QueuedJobAdmin(admin.ModelAdmin):
 
     def cancel_queued(self, request, queryset):
         """Cancel queued jobs by marking as failed."""
-        from django.db import transaction
-
         from . import ready
+        from .db_compat import write_atomic
 
-        with transaction.atomic():
+        with write_atomic():
             queued = queryset.waiting()  # a running job is not cancelled here
             ids = list(queued.values_list("id", flat=True))
             ready.remove(ids)  # cancelled jobs are no longer claimable (entries before rows)

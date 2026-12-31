@@ -64,7 +64,6 @@ import os
 import sys
 
 import django
-from django.db import transaction
 from django.utils import timezone
 
 from .eventbridge_trigger import (
@@ -72,6 +71,7 @@ from .eventbridge_trigger import (
     invoke_lambda_worker,
 )
 from sqlery.core.worker import TaskExecutor
+from sqlery.django_sqlery.db_compat import write_atomic
 from .models import JobHistory, QueuedJob, ScheduledTask
 
 logger = logging.getLogger(__name__)
@@ -277,7 +277,7 @@ def run_scheduled_task_action(event, context):
             }
 
         # Enqueue the job
-        with transaction.atomic():
+        with write_atomic():
             # Check if already queued
             existing_queued = QueuedJob.objects.filter(
                 scheduled_task=task,

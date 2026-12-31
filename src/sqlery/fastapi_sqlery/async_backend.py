@@ -56,7 +56,7 @@ from sqlery.core.models import (
     Worker,
 )
 from sqlery.core.sqltypes import UTCDateTime
-from sqlery.core.utils import reject_unawaited_coroutine
+from sqlery.core.utils import reject_unawaited_coroutine, storable_text
 
 from . import attempt_sql, history_sql
 from .backend import SQLAlchemyBackend
@@ -489,7 +489,11 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             will_retry = bool(row and (row[0] or 0) > 0 and (row[1] or 0) < (row[0] or 0))
             await self._afinish(
                 session, job_id, attempt, OUTCOME_FAILED, "failed",
-                {"finished_at": now, "error": error or "", "traceback": traceback or ""},
+                {
+                    "finished_at": now,
+                    "error": storable_text(error) or "",
+                    "traceback": storable_text(traceback) or "",
+                },
                 in_place=will_retry,
             )
 

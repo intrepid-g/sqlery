@@ -2294,7 +2294,7 @@
      [],
      {},
      {
-      "self": "<django.db.transaction.Atomic>"
+      "self": "<contextlib._GeneratorContextManager>"
      }
     ],
     [
@@ -2923,7 +2923,26 @@
     ]
    ]
   ],
-  "logger": "<logging.Logger>"
+  "logger": "<logging.Logger>",
+  "write_atomic": [
+   [
+    [
+     "contextlib.py:contextmanager.<locals>.helper",
+     [],
+     {},
+     {}
+    ],
+    [
+     "",
+     [
+      "None",
+      "True"
+     ],
+     {},
+     {}
+    ]
+   ]
+  ]
  },
  "sqlery.django_sqlery.history": {
   "logger": "<logging.Logger>",
@@ -3029,15 +3048,27 @@
   "DaemonCommand (its table)": "tuple('sqlery_daemon_command', list('id', 'command', 'payload', 'status', 'result', 'created_at', 'processed_at'), list('created_at'), list('django.db.models.manager.Manager'))",
   "DaemonCommand.COMMAND_CHOICES": "list(tuple('manual_intervention', 'Manual Intervention'), tuple('restart_workers', 'Restart Workers'), tuple('cleanup_now', 'Cleanup Now'), tuple('enforce_deadlines', 'Enforce Deadlines'))",
   "DaemonCommand.STATUS_CHOICES": "list(tuple('pending', 'Pending'), tuple('processing', 'Processing'), tuple('completed', 'Completed'), tuple('failed', 'Failed'))",
+  "DaemonCommand.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "DaemonCommand.processed_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "DaemonLease (its table)": "tuple('sqlery_daemon_lease', list('queue_name', 'daemon_id', 'node_id', 'pid', 'acquired_at', 'expires_at'), list(), list('django.db.models.manager.Manager'))",
+  "DaemonLease.acquired_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "DaemonLease.expires_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "INTERVAL_UNIT_CHOICES": "list(tuple('seconds', 'Seconds'), tuple('minutes', 'Minutes'), tuple('hours', 'Hours'), tuple('days', 'Days'), tuple('weeks', 'Weeks'))",
   "JobAll": "sqlery.django_sqlery.models.JobAll",
   "JobAttempt (its table)": "tuple('sqlery_job_attempt', list('id', 'job_id', 'token', 'worker_id', 'worker_pid', 'child_pid', 'claimed_at', 'finished_at', 'outcome', 'node_id'), list(), list('django.db.models.manager.Manager'))",
+  "JobAttempt.claimed_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "JobAttempt.finished_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "JobBlocked (its table)": "tuple('sqlery_job_blocked', list('job_id', 'dependency_id', 'created_at', 'blocked_at'), list(), list('django.db.models.manager.Manager'))",
+  "JobBlocked.blocked_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "JobBlocked.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "JobHistory": "sqlery.django_sqlery.models.JobHistory",
   "JobReady (its table)": "tuple('sqlery_job_ready', list('slot', 'job_id', 'queue_name', 'priority', 'created_at', 'scheduled_at'), list(), list('django.db.models.manager.Manager'))",
+  "JobReady.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "JobReady.scheduled_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "JobRegistry (its table)": "tuple('sqlery_registry', list('id', 'job_id', 'registry_type', 'entered_at', 'exited_at', 'metadata'), list('-entered_at'), list('django.db.models.manager.Manager'))",
   "JobRegistry.REGISTRY_TYPES": "list(tuple('started', 'Started'), tuple('finished', 'Finished'), tuple('failed', 'Failed'), tuple('scheduled', 'Scheduled'), tuple('deferred', 'Deferred'), tuple('canceled', 'Canceled'))",
+  "JobRegistry.entered_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "JobRegistry.exited_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "QueuedJob (its table)": "tuple('sqlery_queued_job', list('id', 'task_path', 'kwargs', 'queue_name', 'priority', 'status', 'version', 'parent_job_id', 'retry_count', 'max_retries', 'retry_backoff', 'allow_parallel', 'tags', 'dependencies', 'webhook_url', 'webhook_events', 'webhook_status', 'webhook_retries', 'webhook_max_retries', 'timeout_seconds', 'worker_pid', 'child_pid', 'runs', 'meta', 'job_name', 'retry_intervals', 'on_success_path', 'on_failure_path', 'ttl', 'result_ttl', 'failure_ttl', 'scheduled_task_id', 'worker_id', 'created_at', 'scheduled_at', 'started_at', 'finished_at', 'duration_seconds', 'output', 'error', 'traceback', 'termination_reason'), list('-priority', 'created_at'), list('django.db.models.manager.ManagerFromQueuedJobQuerySet'))",
   "QueuedJob.STATUS_CHOICES": "list(tuple('queued', 'Queued'), tuple('running', 'Running'), tuple('success', 'Success'), tuple('failed', 'Failed'), tuple('archived', 'Archived'), tuple('shutting_down', 'Shutting Down'))",
   "QueuedJob._DERIVED_FIELDS": "tuple('status', 'started_at', 'worker_id', 'worker_pid', 'child_pid')",
@@ -3091,6 +3122,7 @@
     ]
    ]
   ],
+  "QueuedJob.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "QueuedJob.delete": [
    [
     [
@@ -3103,6 +3135,7 @@
     ]
    ]
   ],
+  "QueuedJob.finished_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "QueuedJob.mark_failed": [
    [
     [
@@ -3146,6 +3179,8 @@
     ]
    ]
   ],
+  "QueuedJob.scheduled_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "QueuedJob.started_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "QueuedJobQuerySet._READY_FIELDS": "tuple('queue_name', 'priority', 'scheduled_at')",
   "QueuedJobQuerySet._update_to_terminal": [
    [
@@ -3185,9 +3220,16 @@
   ],
   "RELEASED_WORKER_FIELDS": "dict('status': 'idle', 'current_job_id': None)",
   "ResultCache (its table)": "tuple('sqlery_result_cache', list('cache_key', 'task_path', 'output', 'created_at', 'expires_at'), list(), list('django.db.models.manager.Manager'))",
+  "ResultCache.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "ResultCache.expires_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "SCHEDULE_TYPE_CHOICES": "list(tuple('cron', 'Cron'), tuple('interval', 'Interval'), tuple('once', 'Once'))",
   "ScheduledJob (its table)": "tuple('sqlery_scheduled_job', list('id', 'queue_name', 'task_path', 'payload', 'scheduled_at', 'priority', 'max_retries', 'created_at'), list('scheduled_at'), list('django.db.models.manager.Manager'))",
+  "ScheduledJob.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "ScheduledJob.scheduled_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "ScheduledTask (its table)": "tuple('sqlery_scheduled_task', list('id', 'name', 'task_path', 'task_kwargs', 'schedule_type', 'cron_expression', 'interval', 'interval_unit', 'repeat', 'scheduled_time', 'queue_name', 'priority', 'enabled', 'last_run_at', 'next_run_at', 'created_at', 'updated_at'), list('name'), list('sqlery.django_sqlery.models.ScheduledTaskManager'))",
+  "ScheduledTask.created_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "ScheduledTask.last_run_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "ScheduledTask.next_run_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "ScheduledTask.save": [
    [
     [
@@ -3200,6 +3242,8 @@
     ]
    ]
   ],
+  "ScheduledTask.scheduled_time": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "ScheduledTask.updated_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "TERMINAL_STATUSES": "tuple('success', 'failed', 'archived')",
   "TagLock (its table)": "tuple('sqlery_tag_lock', list('tag', 'concurrency_limit'), list(), list('django.db.models.manager.Manager'))",
   "TaskExecution": "sqlery.django_sqlery.models.QueuedJob",
@@ -3217,6 +3261,8 @@
     ]
    ]
   ],
+  "Worker.last_heartbeat": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "Worker.paused_until": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "Worker.save": [
    [
     [
@@ -3229,6 +3275,7 @@
     ]
    ]
   ],
+  "Worker.started_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "_HistoryMeta.db_table": "'sqlery_job_history'",
   "_HistoryMeta.indexes": "list(<django.db.models.indexes.Index>, <django.db.models.indexes.Index>, <django.db.models.indexes.Index>, <django.db.models.indexes.Index>, <django.db.models.indexes.Index>)",
   "_HistoryMeta.ordering": "list('-finished_at', '-id')",

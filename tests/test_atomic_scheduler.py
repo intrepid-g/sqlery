@@ -65,6 +65,7 @@ class TestAtomicSchedulerClaiming:
         executor = TaskExecutor()
 
         # Run scheduler
+        before = timezone.now()
         jobs = executor.run_due_tasks()
 
         # Should have created one job
@@ -74,7 +75,8 @@ class TestAtomicSchedulerClaiming:
 
         # Task's next_run_at should be updated
         task.refresh_from_db()
-        assert task.next_run_at > timezone.now()
+        # Old: > timezone.now()  (a minute may begin between the run and this line; #76)
+        assert task.next_run_at > before
 
     @skip_on_sqlite
     def test_concurrent_schedulers_no_duplicate_enqueueing(self):
@@ -189,6 +191,7 @@ class TestAtomicSchedulerClaiming:
         old_next_run = task.next_run_at
         executor = TaskExecutor()
 
+        before = timezone.now()
         jobs = executor.run_due_tasks()
 
         # Should have created job
@@ -197,7 +200,7 @@ class TestAtomicSchedulerClaiming:
         # next_run_at should be updated
         task.refresh_from_db()
         assert task.next_run_at > old_next_run
-        assert task.next_run_at > timezone.now()
+        assert task.next_run_at > before
 
     def test_disabled_task_not_enqueued(self):
         """Test that disabled tasks are not enqueued even if due."""
@@ -511,13 +514,15 @@ class TestCronSemanticsHardening:
         for _ in range(3):
             expected = scheduler.calculate_next_run(task.cron_expression, base_time=last_next)
             jobs = scheduler.run_due_tasks()
+            # The clamp reads the clock: a tick may pass between the two calculations (#76).
+            later = scheduler.calculate_next_run(task.cron_expression, base_time=last_next)
             fired = [j for j in jobs if j.scheduled_task_id == task.id]
             task.refresh_from_db()
 
             if fired:
                 # When the task fired, the advance is computed from the scheduled
                 # time, not from now, and is strictly after the prior value.
-                assert task.next_run_at == expected
+                assert task.next_run_at in (expected, later)
                 assert task.next_run_at > last_next
                 last_next = task.next_run_at
                 # Re-arm the task as due for the next tick by rewinding it to a
@@ -531,9 +536,10 @@ class TestCronSemanticsHardening:
             # past next_run_at guarantees at least the first iteration fires.
 
         # Final next_run_at is in the future (clamped) once we let it settle.
+        before = datetime.now(dt_timezone.utc)
         scheduler.run_due_tasks()
         task.refresh_from_db()
-        assert task.next_run_at > datetime.now(dt_timezone.utc)
+        assert task.next_run_at > before
 
     def test_far_behind_task_clamps_to_future_occurrence(self):
         """A task many ticks behind clamps to a single future occurrence (no replay)."""
@@ -544,6 +550,7 @@ class TestCronSemanticsHardening:
         task.refresh_from_db()
 
         scheduler = self._scheduler()
+        before = datetime.now(dt_timezone.utc)
         jobs = scheduler.run_due_tasks()
         fired = [j for j in jobs if j.scheduled_task_id == task.id]
         assert len(fired) == 1, "far-behind task fires exactly once"
@@ -551,7 +558,7 @@ class TestCronSemanticsHardening:
         # Exactly one job (no missed-tick replay) and next_run_at is in the future.
         assert QueuedJob.objects.filter(scheduled_task_id=task.id).count() == 1
         task.refresh_from_db()
-        assert task.next_run_at > datetime.now(dt_timezone.utc)
+        assert task.next_run_at > before
 
     def test_scheduler_jitter_seconds_respected(self):
         """Jitter knob >0 applies a bounded delay; 0 applies no sleep.
@@ -730,13 +737,15 @@ class TestCronSemanticsHardeningPostgres:
         for _ in range(3):
             expected = scheduler.calculate_next_run(task.cron_expression, base_time=last_next)
             jobs = scheduler.run_due_tasks()
+            # The clamp reads the clock: a tick may pass between the two calculations (#76).
+            later = scheduler.calculate_next_run(task.cron_expression, base_time=last_next)
             fired = [j for j in jobs if j.scheduled_task_id == task.id]
             task.refresh_from_db()
 
             if fired:
                 # When the task fired, the advance is computed from the scheduled
                 # time, not from now, and is strictly after the prior value.
-                assert task.next_run_at == expected
+                assert task.next_run_at in (expected, later)
                 assert task.next_run_at > last_next
                 last_next = task.next_run_at
                 # Re-arm the task as due for the next tick by rewinding it to a
@@ -748,6 +757,7 @@ class TestCronSemanticsHardeningPostgres:
                 last_next = rewound
 
         # Final next_run_at is in the future (clamped) once we let it settle.
+        before = datetime.now(dt_timezone.utc)
         scheduler.run_due_tasks()
         task.refresh_from_db()
-        assert task.next_run_at > datetime.now(dt_timezone.utc)
+        assert task.next_run_at > before

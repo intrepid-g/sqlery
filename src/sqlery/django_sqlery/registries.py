@@ -2,7 +2,8 @@
 
 from datetime import timedelta
 from django.db import transaction
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from .models import JobRegistry, QueuedJob
 from .settings import get_setting

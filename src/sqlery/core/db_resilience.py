@@ -80,6 +80,20 @@ def _is_transient_error(exc: Exception) -> bool:
     return any(pattern.search(msg) for pattern in _TRANSIENT_PATTERNS)
 
 
+def _in_open_transaction() -> bool:
+    """Whether a Django connection of this thread has a transaction open (or may have one)."""
+    if _django_connections is None:
+        return False
+    try:
+        initialized = _django_connections.all(initialized_only=True)
+    except Exception:  # Django is installed but not configured (standalone mode)
+        return False
+    return any(
+        conn.in_atomic_block or (conn.connection is not None and not conn.autocommit)
+        for conn in initialized
+    )
+
+
 def _reset_connections() -> None:
     """Force reconnect for the active backend.
 
@@ -115,6 +129,9 @@ def retry_on_db_error(max_retries: int = 3, backoff_base: float = 0.1):
     transient pattern, and retries with exponential backoff. Forces a
     reconnect between retries.
 
+    Inside a transaction that the caller opened the error is raised at once: the reconnect
+    would drop the caller's work, and only the whole transaction can be tried again (#82).
+
     Args:
         max_retries: Maximum number of retry attempts (default 3).
         backoff_base: Base delay in seconds for exponential backoff (default 0.1).
@@ -129,6 +146,8 @@ def retry_on_db_error(max_retries: int = 3, backoff_base: float = 0.1):
                 except _RETRYABLE_EXC as exc:
                     last_exc = exc
                     if attempt >= max_retries or not _is_transient_error(exc):
+                        raise
+                    if _in_open_transaction():
                         raise
 
                     delay = backoff_base * (2 ** attempt)

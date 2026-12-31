@@ -372,14 +372,15 @@ class TestStandaloneDivergenceMatrixPG:
         """R4: today's partition survives cleanup_jobs (back-pressure invariant)."""
         from sqlery.fastapi_sqlery.database import get_engine
         from sqlalchemy import text
-        from datetime import date
+        from datetime import UTC, datetime
 
         backend = _make_pg_backend()
         _create_basic_job(backend)  # ensure today's partition exists
 
         backend.cleanup_jobs()
 
-        today_partition = "sqlery_queued_job_" + date.today().strftime("%Y%m%d")
+        # Partitions are UTC days.
+        today_partition = "sqlery_queued_job_" + datetime.now(UTC).strftime("%Y%m%d")
         engine = get_engine()
         with engine.connect() as conn:
             row = conn.execute(
