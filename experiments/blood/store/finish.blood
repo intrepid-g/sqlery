@@ -22,6 +22,10 @@ priv fn move_job(mut s: Store, job_id: i64, how: Move, params: [(str, db.Value)]
     true
 }
 
+/// `storable_text`: a NUL, which PostgreSQL refuses, is replaced. Half a surrogate pair, Python's "?", cannot
+/// be in a `str`: who makes one of Python's text replaces it.
+priv fn storable(text: str) -> str { text.replace("\0", "\u{fffd}") }
+
 /// What Python raises as a `RuntimeError`.
 priv fn wrong(move message: str) -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: "", message } }
 
@@ -130,7 +134,7 @@ pub fn mark_job_success(mut s: Store, job_id: i64, output: str, fence: Fence) ->
 }
 
 pub fn mark_job_failed(mut s: Store, job_id: i64, error: str, traceback: str, reason: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    if !django(s) { return standalone_finish(mut s, job_id, .Failure { error: error.clone(), traceback: traceback.clone(), reason: reason.clone() }, fence)? }
+    if !django(s) { return standalone_finish(mut s, job_id, .Failure { error: storable(error), traceback: storable(traceback), reason: reason.clone() }, fence)? }
     let .Some(job) = get_job_by_id(mut s, job_id)? else { return .Missing }
     if job.place is .History {
         if fence.version.is_some() || fence.attempt.is_some() { return .Fenced(already_finished(job)) }
@@ -158,7 +162,7 @@ priv fn django_success(mut s: Store, job_id: i64, output: str, fence: Fence) -> 
     let finished = db.Timestamp.now()
     let ran = attempt_columns(mut s, job)?
     let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
-    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { .None }
+    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(t, finished)) } else { .None }
     let runs = record_run(s, job, started, own, finished, "success", duration, output, "")
     let params: Vec<(str, db.Value)> = [
         ("job_id", .Int(job_id)), ("created_at", .Time(job.created_at)), ("expected_version", .Int(expected)), ("status", .Text("success")),
@@ -210,13 +214,15 @@ priv fn attempt_columns(mut s: Store, job: Job) -> Option<Attempt> needs { db.Na
 priv struct Waiting { priv idle_only: bool, priv deliver: bool }
 
 /// `QueuedJob.mark_failed`. `.Fenced` is a `ConcurrentModificationError` or `JobFencingError`.
-priv fn django_failure(mut s: Store, move job: Job, error: str, traceback: str, reason: str, attempt: Option<Attempt>, how: Waiting) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+priv fn django_failure(mut s: Store, move job: Job, raw_error: str, raw_traceback: str, reason: str, attempt: Option<Attempt>, how: Waiting) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let error = storable(raw_error)
+    let traceback = storable(raw_traceback)
     let expected = job.version
     let finished = db.Timestamp.now()
     let ran: Option<Attempt> = if how.idle_only { .None } else { attempt_columns(mut s, job)? }
     let was_queued = how.idle_only || (job.status == "queued" && ran.is_none())
     let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
-    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { .None }
+    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(t, finished)) } else { .None }
     let runs = record_run(s, job, started, false, finished, "failed", duration, "", error)
     let params: Vec<(str, db.Value)> = [
         ("job_id", .Int(job.id)), ("created_at", .Time(job.created_at)), ("expected_version", .Int(expected)), ("status", .Text("failed")),
@@ -256,7 +262,11 @@ priv fn django_failure(mut s: Store, move job: Job, error: str, traceback: str, 
     job.termination_reason = reason.clone()
     if ran is .Some(a) { job.started_at = .Some(a.claimed_at); job.worker_id = a.worker_id; job.worker_pid = a.worker_pid; job.child_pid = a.child_pid }
     release_worker(mut s, job.worker_id, job.id)?
-    fail_dependents(mut s, job.id)?
+    // While a retry is owed, who depends on this job waits; the last attempt decides for the earlier ones.
+    if !retry_pending(reason) {
+        fail_dependents(mut s, job.id)?
+        if job.parent_job_id is .Some(parent) { if parent != 0 { release_dependents_quietly(mut s, job.id, .Some(parent)) } }
+    }
     if webhook && how.deliver { after(mut s, .Deliver(job.id)) }
     .Done(job)
 }
@@ -319,7 +329,7 @@ priv fn standalone_finish(mut s: Store, job_id: i64, outcome: Outcome, fence: Fe
         parent = job.parent_job_id
         let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
         let finished = db.Timestamp.now()
-        let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { job.duration_seconds }
+        let duration: Option<f64> = if started is .Some(t) { .Some(seconds(t, finished)) } else { job.duration_seconds }
         let status = if outcome is .Success(_) { "success" } else { "failed" }
         let params: Vec<(str, db.Value)> = [("job_id", .Int(job_id)), ("status", .Text(status.clone())), ("finished_at", .Time(finished)), ("duration_seconds", or_null_float(duration))]
         match outcome {

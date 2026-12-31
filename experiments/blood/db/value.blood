@@ -34,6 +34,8 @@ pub struct Rows {
     priv count: u64
     /// Rows an INSERT, UPDATE, DELETE or MERGE changed, triggers and cascades aside; 0 for the rest.
     pub affected: u64
+    /// When it was read, which [[Times.instant]] asks for.
+    priv at: Timestamp
 }
 
 pub fn Rows.len(r: Rows) -> u64 { r.count }
@@ -89,8 +91,8 @@ pub fn Rows.bool(r: Rows, row: u64, column: u64) -> bool fails { Error } {
 }
 
 /// The instant Python understands by this value; `times` is what the connection was opened with.
-/// SQLite holds wall times without a zone, so there an hour that happened twice always reads as its
-/// first pass, for Django as for Blood.
+/// SQLite holds wall times without a zone, so there an hour that happened twice reads as [[Times.instant]]
+/// says, for Django as for Blood.
 pub fn Rows.time(r: Rows, row: u64, column: u64, times: Times) -> Timestamp fails { Error } {
     try {
         match r.get(row, column) {
@@ -99,7 +101,7 @@ pub fn Rows.time(r: Rows, row: u64, column: u64, times: Times) -> Timestamp fail
                 let (wall, east) = read_time(s)?
                 match east {
                     .Some(us) => Timestamp { us: in_range(wall - us)? }
-                    .None => times.instant(Local { us: wall })?
+                    .None => times.instant(Local { us: wall }, r.at)?
                 }
             }
             _ => fail mismatch(r, column, "a timestamp")
@@ -110,7 +112,7 @@ pub fn Rows.time(r: Rows, row: u64, column: u64, times: Times) -> Timestamp fail
     }
 }
 
-/// The wall time Django gives for this value: naive with `USE_TZ=False`, else in the connection's zone.
+/// The wall time Django gives for this value, in the zone of the project or the connection.
 pub fn Rows.local(r: Rows, row: u64, column: u64, times: Times) -> Local fails { Error } {
     try {
         match r.get(row, column) {
@@ -119,7 +121,7 @@ pub fn Rows.local(r: Rows, row: u64, column: u64, times: Times) -> Local fails {
                 let (wall, east) = read_time(s)?
                 match east {
                     .Some(us) => times.zone.local(Timestamp { us: in_range(wall - us)? })?
-                    .None => Local { us: wall }
+                    .None => if times.clock is .Naive { times.local(times.instant(Local { us: wall }, r.at)?)? } else { Local { us: wall } }
                 }
             }
             _ => fail mismatch(r, column, "a timestamp")

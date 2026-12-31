@@ -41,6 +41,10 @@ if DJANGO:
     # As a settings module does it; `configure` leaves the process in the machine's zone.
     os.environ["TZ"] = opening.get("zone") or "UTC"
     time.tzset()
+    if opening.get("db_zone"):
+        opening["database"]["TIME_ZONE"] = opening["db_zone"]
+    if opening.get("transaction_mode"):
+        opening["database"]["OPTIONS"] = {"transaction_mode": opening["transaction_mode"]}
     settings.configure(
         SECRET_KEY="x", INSTALLED_APPS=["django.contrib.contenttypes", "django.contrib.auth", "sqlery.django_sqlery"],
         DATABASES={"default": opening["database"]}, USE_TZ=opening.get("use_tz", True),

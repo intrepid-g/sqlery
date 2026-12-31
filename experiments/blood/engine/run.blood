@@ -505,7 +505,6 @@ priv fn Worker.sweep_zombies(mut w: Worker) -> i64 needs { World } fails { db.Er
         if store.recover_zombie(mut w.db, z, policy)? { count += 1 }
         w.collect()
     }
-    store.end_zombies(mut w.db)?
     if count > 0 { w.log_as("sqlery.core.daemon", INFO, "Cleaned up $count zombie running jobs") }
     count
 }

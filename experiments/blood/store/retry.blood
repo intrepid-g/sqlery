@@ -124,7 +124,6 @@ priv fn new_job_id() -> i64 needs { std.sys.Clock, std.sys.Random } fails { db.E
 priv fn create_job(mut s: Store, spec: Spec) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     if spec.job_name is .Some(name) { if name != "" { replace_named(mut s, name)? } }
     if spec.scheduled_at is .Some(t) {
-        if is_partitioned(mut s) { meets_naive(s, .Compared)? }
         if is_partitioned(mut s) && t.us > later(db.Timestamp.now(), s.config.staging_days * 86400.0).us { return stage(mut s, spec, t)? }
     }
     let job = new_job(spec)?
@@ -158,7 +157,6 @@ priv fn new_job(spec: Spec) -> Job needs { std.sys.Clock, std.sys.Random } fails
 /// flush hook adds the entry first.
 priv fn write_job(mut s: Store, job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     if !django(s) { add_ready(mut s, [job.clone()], true)? }
-    if job.scheduled_at.is_some() { meets_naive(s, .Stored)? }
     insert_job(mut s, job)?
     if django(s) { add_ready(mut s, [job.clone()], true)? }
 }

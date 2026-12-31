@@ -368,52 +368,25 @@ pub fn Times.utc() -> Times { Times { clock: .Utc, zone: Zone.utc() } }
 /// SQLite holds its wall time; PostgreSQL gets it as the session's zone.
 pub fn Times.aware(move zone: Zone) -> Times { Times { clock: .Aware, zone } }
 
-/// Django with `USE_TZ=False`. `zone` is `settings.TIME_ZONE`. Every time is a naive wall time.
-/// Python takes "now" from the C library, so this does too. `tz` is the `TZ` of the Python process
-/// (Django sets it from a settings module), or `.None` when this process has it already. Call it
-/// once, before other threads start. Where the C library has no data for the zone its wall time is
-/// UTC, for Python as well.
-pub fn Times.naive(move zone: Zone, tz: Option<str>) -> Times needs { Native } {
-    if tz is .Some(name) {
-        provide { std.mem.Arena } {
-            if (try std.ffi.CStr.from_str(name)) is .Ok(value) { let _ = Memory.set_env(c"TZ", value, 1) }
-        }
-    }
-    Memory.read_tz()
-    Times { clock: .Naive, zone }
+/// Django with `USE_TZ=False`. `zone` is `settings.TIME_ZONE`. SQLite holds its wall time and PostgreSQL
+/// the instant, and PostgreSQL gets it as the session's zone (`django_sqlery/timezone.py`).
+pub fn Times.naive(move zone: Zone) -> Times { Times { clock: .Naive, zone } }
+
+/// The wall time of an instant in the zone.
+pub fn Times.local(t: Times, at: Timestamp) -> Local fails { std.Overflow } { t.zone.local(at)? }
+
+/// The instant of a wall time read at `now`. With `USE_TZ=False` that of an hour that comes twice is the
+/// second one, unless that is still to come: `to_aware` in `django_sqlery/timezone.py`.
+pub fn Times.instant(t: Times, l: Local, now: Timestamp) -> Timestamp fails { std.Overflow } {
+    if !(t.clock is .Naive) { return t.zone.instant(l)? }
+    let first = t.zone.instant(Local { us: l.us, fold: false })?
+    let second = t.zone.instant(Local { us: l.us, fold: true })?
+    if first < second && second <= now { second } else { first }
 }
-
-pub fn Times.is_naive(t: Times) -> bool { t.clock is .Naive }
-
-/// The wall time of an instant, as Django's `timezone.now()` gives it with `USE_TZ=False`, and else in the zone.
-pub fn Times.local(t: Times, at: Timestamp) -> Local needs { Native } fails { std.Overflow } {
-    if !(t.clock is .Naive) { return t.zone.local(at)? }
-    let second = floor_div(at.us, 1_000_000)
-    let wall = clock_wall(second)
-    // How `datetime.fromtimestamp` finds a repeated hour.
-    let jump = wall - clock_wall(second - 86400) - 86400
-    let fold = jump < 0 && clock_wall(second + jump) == wall
-    Local { us: in_range(at.us + (wall - second) * 1_000_000)?, fold }
-}
-
-/// The instant of a wall time: `aware_or_none` in `django_sqlery/backend.py`.
-pub fn Times.instant(t: Times, l: Local) -> Timestamp fails { std.Overflow } { t.zone.instant(l)? }
 
 /// `isoformat()` of a time as Python holds it: `now` for one from `timezone.now()`, which is in UTC,
 /// else for one read from the database, which is in the zone of the connection.
-pub fn Times.isoformat(t: Times, at: Timestamp, now: bool) -> str needs { Native } fails { std.Overflow } {
-    match t.clock {
-        .Naive => t.local(at)?.isoformat()
-        .Aware if !now => t.zone.isoformat(t.zone.local(at)?)
-        _ => at.isoformat()
-    }
-}
-
-/// The C library's local time, in seconds since 1970.
-priv fn clock_wall(second: i64) -> i64 needs { Native } {
-    let out: Vec<u8> = Vec.filled(56, 0)
-    let at = second
-    if Memory.local_time(mut at, mut out) == 0 { return second }
-    // struct tm: nine 32-bit fields, padding, then `long tm_gmtoff`.
-    second + signed(pointer(out, 40))
+pub fn Times.isoformat(t: Times, at: Timestamp, now: bool) -> str fails { std.Overflow } {
+    if now || t.clock is .Utc { return at.isoformat() }
+    t.zone.isoformat(t.zone.local(at)?)
 }

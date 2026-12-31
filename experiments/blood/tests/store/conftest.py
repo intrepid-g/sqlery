@@ -129,7 +129,7 @@ class Side:
         for rows in out.values():
             for row in rows:
                 for key, value in row.items():
-                    row[key] = settle(key, self.named(value), workers)
+                    row[key] = settle(key, named_all(value, self) if isinstance(value, (dict, list)) else self.named(value), workers)
             rows.sort(key=lambda r: [str(r.get(k)) for k in ("job_id", "id", "dependency_id", "name")] + [json.dumps({k: v for k, v in r.items() if not isinstance(v, (datetime, float))}, default=str, sort_keys=True)])
         if self.engine == "postgres":
             bounds = "SELECT p.relname, c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE c.relkind = 'r' ORDER BY 1, 2"
@@ -234,7 +234,8 @@ class Pair:
         if self.pg:
             return value
         if isinstance(value, datetime):
-            zone = UTC if (self.options or {}).get("use_tz", True) else ZoneInfo(self.options["zone"])
+            o = self.options or {}
+            zone = ZoneInfo(o.get("db_zone", "UTC") if o.get("use_tz", True) else o["zone"])
             return value.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S.%f")
         return value.hex if isinstance(value, uuid.UUID) else value
 

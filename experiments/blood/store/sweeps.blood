@@ -90,10 +90,8 @@ priv fn settle_page(mut s: Store, mut moved: i64) needs { db.Native, std.sys.Clo
 // ---- jobs whose worker is gone -----------------------------------------------------------------
 
 /// `_fail_zombie_running_jobs` up to its verdicts, as the worker's own maintenance asks: with
-/// `concurrent_workers`, so what a worker says it is doing is not held against its other jobs. After the
-/// last [[recover_zombie]] call [[end_zombies]].
+/// `concurrent_workers`, so what a worker says it is doing is not held against its other jobs.
 pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    s.sweep_error = .None
     let now = db.Timestamp.now()
     let params: Vec<(str, db.Value)> = []
     each_text("queues", queues, mut params)
@@ -146,10 +144,7 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
         let a = attempts[k].clone()
         let owner: Option<WorkerRow> = .None
         if a.worker_id is .Some(id) { for w in workers { if w.id == id { owner = .Some(w.clone()) } } }
-        let said = try zombie_verdict(s, a, owner, now)
-        // Python has dealt with the ones before this by now: give those out, and fail after them.
-        if said is .Err(e) { s.sweep_error = .Some(e.clone()); break }
-        let .Some(reason) = said? else { continue }
+        let .Some(reason) = zombie_verdict(s, a, owner, now) else { continue }
         let abandoned: i64 = 0
         for i in 0..counts.len() { if counts.int(i, 0)? == ids[k] { abandoned = counts.int(i, 1)? } }
         out.push(Zombie { job_id: ids[k], task_path: paths[k].clone(), reason, abandoned_attempts: abandoned })
@@ -157,14 +152,9 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
     out
 }
 
-/// The end of the sweep that [[find_zombies]] began: call it once the zombies it gave are recovered.
-/// Fails if the sweep could not judge every job, as Python's then does at this point.
-pub fn end_zombies(mut s: Store) fails { db.Error } { if std.mem.take(mut s.sweep_error) is .Some(e) { fail e.clone() } }
-
 /// Clauses ZS-1, 2, 3 and 5; ZS-4 does not apply to workers with several jobs. The first that holds wins.
-priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } fails { db.Error } {
+priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } {
     let .Some(w) = owner else {
-        meets_naive(s, .Compared)?
         if a.claimed_at.us >= later(now, -s.config.alive_timeout).us { return .None }
         return .Some("Running job has no worker assigned")
     }
@@ -173,7 +163,6 @@ priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.T
     if pid != 0 && w.node_id == s.config.node_id && !db.process_exists(pid) { return .Some("Worker PID $pid no longer exists on ${w.node_id}") }
     if w.status == "dead" { return .Some("Assigned worker ${friendly(w.id)} is dead") }
     let threshold = s.config.alive_timeout * 3.0
-    meets_naive(s, .Compared)?
     if w.last_heartbeat.us < later(now, -threshold).us {
         let age = (now.us - w.last_heartbeat.us) / 1_000_000
         let shown = if s.config.alive_timeout_is_int { "${threshold.to_i64()}" } else { db.float_text(threshold) }
@@ -241,7 +230,7 @@ priv fn fail_zombie(mut s: Store, job_id: i64, reason: str) -> bool needs { db.N
         if close_open(mut s, job_id, "abandoned")? < 1 { undo(mut s); return false }
         parent = job.parent_job_id
         let finished = db.Timestamp.now()
-        let duration: Option<f64> = .Some(seconds(s, a.claimed_at, finished))
+        let duration: Option<f64> = .Some(seconds(a.claimed_at, finished))
         let done = finish_in(mut s, job_id, moving(".zombie", "zombie"), [
             ("job_id", .Int(job_id)), ("created_at", .Time(job.created_at)), ("status", .Text("failed")), ("finished_at", .Time(finished)),
             ("duration_seconds", or_null_float(duration)), ("error", .Text(reason.clone())), ("traceback", .Text("")), ("termination_reason", .Text("zombie_job")),

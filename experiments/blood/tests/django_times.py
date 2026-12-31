@@ -8,6 +8,7 @@ import os
 import sys
 import types
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 ask = json.load(sys.stdin)
 import django
@@ -37,9 +38,7 @@ if ask["act"] == "write":
             editor.create_model(JobAttempt)
     times = []
     for us in ask["utc"]:
-        t = EPOCH.replace(tzinfo=timezone.utc) + us * US
-        # What datetime.now() does with the clock's reading.
-        times.append(t if ask["use_tz"] else datetime.fromtimestamp(us // 10**6).replace(microsecond=us % 10**6))
+        times.append(EPOCH.replace(tzinfo=timezone.utc) + us * US)
     for us in ask["wall"]:
         times.append((EPOCH + us * US).replace(tzinfo=connection.timezone))
     for i, t in enumerate(times):
@@ -50,5 +49,5 @@ else:
     for x in JobAttempt.objects.order_by("id"):
         t = x.claimed_at
         us = (aware_or_none(t).astimezone(timezone.utc).replace(tzinfo=None) - EPOCH) // US
-        out.append([x.id, us, (t.replace(tzinfo=None) - EPOCH) // US, bool(t.fold), t.replace(tzinfo=None).isoformat()])
+        out.append([x.id, us, (t.replace(tzinfo=None) - EPOCH) // US, bool((t if ask["use_tz"] else t.astimezone(ZoneInfo(ask["zone"]))).fold), t.replace(tzinfo=None).isoformat()])
     print(json.dumps(out))

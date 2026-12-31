@@ -77,7 +77,7 @@ priv fn bind(e: Engine, s: u64, at: i32, value: Value, options: Options) -> i32 
             let utc = options.times.clock is .Utc
             bind_text(e, s, at, if utc { t.sqlite_text(options.writer) } else { options.times.local(t)?.text() })
         }
-        .Local(l) => bind_text(e, s, at, l.text())
+        .Local(l) => bind_text(e, s, at, if options.times.clock is .Naive { options.times.local(options.times.instant(l, clock_now())?)?.text() } else { l.text() })
         .Uuid(u) => bind_text(e, s, at, uuid_digits(u))
     }
 }
@@ -126,7 +126,7 @@ priv fn drain(e: Engine, db: u64, s: u64, params: [Value], options: Options) -> 
     }
     // sqlite3_changes keeps the number of the last INSERT, UPDATE or DELETE: only one of these moves the total.
     let affected = if sq_total(e, db) == before { 0 } else { sq_changes(e, db).to_u64() }
-    Rows { engine: e, columns, cells, count, affected }
+    Rows { engine: e, columns, cells, count, affected, at: clock_now() }
 }
 
 priv fn cell(e: Engine, s: u64, i: i32, columns: Vec<str>) -> Value needs { Native } fails { Error } {
@@ -147,7 +147,7 @@ priv fn sqlite_run(e: Engine, db: u64, sql: str, params: [Value], options: Optio
         let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(e, .Usage, "the statement holds a NUL byte") }
         let at = text.as_ptr()
         let end = at + sql.len()
-        let out = Rows { engine: e, columns: [], cells: [], count: 0, affected: 0 }
+        let out = Rows { engine: e, columns: [], cells: [], count: 0, affected: 0, at: clock_now() }
         while at < end {
             let s = compile(e, db, mut at, end, 0)?
             if s == 0 { continue }

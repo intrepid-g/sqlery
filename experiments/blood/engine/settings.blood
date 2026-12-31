@@ -84,7 +84,7 @@ priv fn read_times(body: db.Json) -> db.Times needs { std.sys.Fs, db.Native } fa
         db.Zone.load(name, paths) catch { db.NoZone { .. } => fail Broken { reason: "unknown time zone $name" } }
     }
     if kind == "aware" { return db.Times.aware(move zone) }
-    db.Times.naive(move zone, if given(body, "tz") { .Some(text_of(body, "tz")?) } else { .None })
+    db.Times.naive(move zone)
 }
 
 priv fn read_database(body: db.Json, move times: db.Times) -> Database fails { Broken } {

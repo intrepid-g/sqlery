@@ -98,7 +98,6 @@ priv fn since(now: db.Timestamp, rate: Rate) -> db.Timestamp fails { db.Error } 
 priv fn count_tag(mut s: Store, tag: str, since: Option<db.Timestamp>) -> i64 needs { db.Native } fails { db.Error } {
     let name = if since.is_some() { "tag.started" } else { "tag.running" }
     let params: Vec<(str, db.Value)> = [("tag_list", .Json(db.Json.List([.Text(tag.clone())]).dumps()))]
-    if since is .Some(_) { meets_naive(s, .Stored)? }
     if since is .Some(t) { params.push(("since", .Time(t))) }
     let rows = q(mut s, name, params)?
     if s.target is .DjangoPostgres { return rows.int(0, 0)? }
@@ -177,10 +176,8 @@ priv fn queue_locked(mut s: Store, queue: str, except: Option<i64>) -> bool need
         if h.registered {
             let .Some(beat) = h.beat else { continue }
             if h.dead { continue }
-            meets_naive(s, .Subtracted)?
             if (now.us - beat.us).to_f64() / 1_000_000.0 < s.config.alive_timeout * 3.0 { return true }
         } else {
-            meets_naive(s, .Compared)?
             if now.us < later(h.claimed_at, h.timeout + 60.0).us { return true }
         }
     }
@@ -264,7 +261,7 @@ priv fn django_scan(mut s: Store, queues: [str], worker_id: str) -> Option<Job> 
             if !tags_allow(mut s, job, mut limits)? { continue }
             if !dependencies_allow(mut s, job)? { continue }
             if !job.allow_parallel {
-                // B9: SQLite does not ask again once it holds the write lock.
+                // On SQLite the claim has held the write lock since before it read anything.
                 if !lock_tags(mut s, ["$QUEUE_LOCK${job.queue_name}"])? || queue_locked(mut s, job.queue_name, .None)? {
                     locked.push(job.queue_name.clone())
                     continue
@@ -554,12 +551,16 @@ priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked
             commit(mut s)?
             continue
         }
-        if tag_limited(mut s, job, now)? { commit(mut s)?; continue }
+        let tagged = tags_of(job)?
+        let limits: Vec<TagLimit> = if tagged.len() > 0 { tag_limits(mut s) } else { [] }
+        let limited = limited_tags(s, tagged, limits)
+        if tag_limited(mut s, limited, limits, now)? { commit(mut s)?; continue }
         if serial_wait(mut s, job, mut locked)? { commit(mut s)?; continue }
         if delete_entry(mut s, slot, id)? != 1 { commit(mut s)?; continue }
         if !postgres(s) {
-            // The delete took the write lock, so this answer holds until the commit (#72).
+            // The delete took the write lock, so these answers hold until the commit (#72, #90).
             if serial_wait(mut s, job, mut locked)? { undo(mut s); continue }
+            if tag_limited(mut s, limited, limits, now)? { undo(mut s); continue }
         }
         match judge_claim(mut s, job)? {
             .Restore => undo(mut s)
@@ -586,11 +587,7 @@ priv fn serial_wait(mut s: Store, job: Job, mut locked: Vec<str>) -> bool needs 
 priv fn try_lock(mut s: Store, key: str) -> bool needs { db.Native } fails { db.Error } { q(mut s, "lock.try_advisory", [("key", .Text(key.clone()))])?.bool(0, 0)? }
 
 /// `_tag_limited`: a busy lock counts as a reached limit.
-priv fn tag_limited(mut s: Store, job: Job, now: db.Timestamp) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let tags = tags_of(job)?
-    if tags.len() == 0 { return false }
-    let limits = tag_limits(mut s)
-    let limited = limited_tags(s, tags, limits)
+priv fn tag_limited(mut s: Store, limited: [str], limits: [TagLimit], now: db.Timestamp) -> bool needs { db.Native } fails { db.Error } {
     if postgres(s) { for t in limited { if !try_lock(mut s, t)? { return true } } }
     for t in limited {
         if limit_of(limits, t) is .Some(limit) { if count_tag(mut s, t, .None)? >= limit { return true } }
@@ -637,5 +634,5 @@ pub fn next_due_delay(mut s: Store, queues: [str]) -> Option<f64> needs { db.Nat
     each_text("queues", queues, mut params)
     let rows = q(mut s, "ready.next_due", params)?
     if rows.len() == 0 || rows.is_null(0, 0) { return .None }
-    .Some(seconds(s, now, rows.time(0, 0, s.times)?))
+    .Some(seconds(now, rows.time(0, 0, s.times)?))
 }
