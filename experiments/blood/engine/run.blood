@@ -195,13 +195,22 @@ priv fn Worker.shared(mut w: Worker, mut pending: Pending) -> (Option<store.Job>
     if w.may_claim() {
         try {
             w.connected()?
-            let (queues, id) = (w.set.queues.clone(), w.worker_id.clone())
-            job = store.claim_job(mut w.db, queues, id)?
+            job = w.claim()?
         } catch { e => { trouble = .Some(e.clone()) } }
     }
     w.connected()?
     w.db.leave()?
     (move job, move trouble)
+}
+
+/// The claim in a savepoint of its own: one that fails leaves nothing behind, not even a job it expired.
+priv fn Worker.claim(mut w: Worker) -> Option<store.Job> needs { World } fails { db.Error } {
+    let (queues, id) = (w.set.queues.clone(), w.worker_id.clone())
+    w.db.enter()?
+    errdefer w.db.abort()
+    let job = store.claim_job(mut w.db, queues, id)?
+    w.db.leave()?
+    job
 }
 
 /// Renews and takes leases, and starts what is due in the queues held (SCHED, LEASE).

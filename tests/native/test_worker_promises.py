@@ -42,13 +42,32 @@ pytestmark = [
 DIRECT = 'WorkerProcess(queues=["default"]).run()\n'
 LAUNCHED = "from sqlery.core.worker_runner import run_worker\nrun_worker(strict_engine=True)\n"
 
+#: The engine's later hosts must find the settings again: a module, not ``settings.configure``.
+MODULE = """
+import os, re, sys, tempfile
+folder = tempfile.mkdtemp()
+code = {setup!r}.replace("django.setup()", "").replace("import django\\n", "")
+code = code.replace("from django.conf import settings", "configure = globals().update")
+with open(os.path.join(folder, "promise_settings.py"), "w") as f:
+    f.write(code.replace("settings.configure(", "configure("))
+sys.path.insert(0, folder)
+os.environ["PYTHONPATH"] = folder + os.pathsep + os.environ["PYTHONPATH"]
+os.environ["DJANGO_SETTINGS_MODULE"] = "promise_settings"
+import django
+django.setup()
+"""
+
+
+def launched(script: str, setup: str) -> str:
+    assert script.startswith(setup) and script.endswith(DIRECT)
+    return MODULE.format(setup=setup) + script[len(setup) : -len(DIRECT)] + LAUNCHED
+
 
 @pytest.fixture(autouse=True)
 def native(monkeypatch):
     monkeypatch.setenv("SQLERY_WORKER_ENGINE", "native")
-    for module in (reuse, idle):
-        assert module._WORKER.endswith(DIRECT)
-        monkeypatch.setattr(module, "_WORKER", module._WORKER.replace(DIRECT, LAUNCHED))
+    monkeypatch.setattr(reuse, "_WORKER", launched(reuse._WORKER, reuse._SETUP))
+    monkeypatch.setattr(idle, "_WORKER", launched(idle._WORKER, idle._DJANGO_SETUP))
 
 
 def test_connections_do_not_grow_with_the_jobs(variant):  # noqa: F811
