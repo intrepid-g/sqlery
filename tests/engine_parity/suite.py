@@ -10,7 +10,7 @@ from pathlib import Path
 from . import scenarios  # noqa: F401  (registers the scenarios)
 from .approved import unapproved
 from .databases import Factory
-from .runner import REFERENCE, SCENARIOS, Engine, Outcome, Run, Scenario
+from .runner import SCENARIOS, Engine, Outcome, Run, Scenario
 
 MODES = ("django", "standalone")
 KINDS = ("pg", "sqlite", "libsql")
@@ -63,7 +63,6 @@ class Suite:
         self.native = native  # the candidate is the native engine: see approved.py
         self.factory = Factory(root, pg_url)
         self._count = 0
-        self.panics = 0
 
     def why_not(self, spec: Scenario, mode: str, kind: str) -> str | None:
         if spec.exclusive and not self.restart_command:
@@ -71,30 +70,13 @@ class Suite:
         return self.factory.supported(mode, kind)
 
     def once(self, spec: Scenario, mode: str, kind: str, engines: list[Engine]) -> Outcome:
-        for _ in range(3):
-            self._count += 1
-            name = f"{self._count:04d}-{spec.id}-{mode}-{kind}-{engines[0].name}"
-            run = Run(
-                spec, mode, kind, engines, self.factory, self.root / name, self.restart_command
-            )
-            outcome = run.execute()
-            crashed = kind == "libsql" and self._reference_panicked(run)
-            if not self.keep and (crashed or not outcome.error):
-                shutil.rmtree(run.workdir, ignore_errors=True)
-            if not crashed:
-                break
-            # said aloud and counted: the reference died of its own bug, which decides nothing
-            self.panics += 1
-            print(f"RERUN {spec.id}[{mode}-{kind}]: today's worker panicked (bug B16)", flush=True)
+        self._count += 1
+        name = f"{self._count:04d}-{spec.id}-{mode}-{kind}-{engines[0].name}"
+        run = Run(spec, mode, kind, engines, self.factory, self.root / name, self.restart_command)
+        outcome = run.execute()
+        if not self.keep and not outcome.error:
+            shutil.rmtree(run.workdir, ignore_errors=True)
         return outcome
-
-    @staticmethod
-    def _reference_panicked(run: Run) -> bool:
-        return any(
-            w.engine.command == REFERENCE
-            and "PanicException" in w.stderr.read_text(errors="replace")
-            for w in run.workers
-        )
 
     def judge(
         self, spec: Scenario, mode: str, kind: str, reference: Engine, candidate: Engine

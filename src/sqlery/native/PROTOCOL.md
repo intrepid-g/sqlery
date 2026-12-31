@@ -323,7 +323,6 @@ It holds the database password. It exists only on the socket: never in arguments
 | `zone` | string | for `aware` `DATABASES[..]["TIME_ZONE"]` or `UTC`; for `naive` `settings.TIME_ZONE` |
 | `tzpath` | list of string | `zoneinfo.TZPATH` |
 | `tzdata` | string or null | the `zoneinfo` directory of the `tzdata` package |
-| `tz` | string or null | `TZ` as the Python process has it; Django sets it from the settings |
 
 `settings`. The value is what **today's reader** of the key gets: `C` = `get_config` (Django: `DJANGO_SQL_JOBS` or the default here, never `DEFAULTS`), `S` = `get_setting` (Django: `DJANGO_SQL_JOBS`, else `DEFAULTS`; `None` counts as unset), `E` = the environment first. Values a reader would replace by its default are replaced. Values it would crash on make the launcher refuse.
 

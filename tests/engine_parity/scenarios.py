@@ -469,7 +469,7 @@ def pause(run: Run):
     """A paused worker finishes nothing new until ``paused_until`` passes."""
     worker = run.worker()
     run.wait_idle()
-    time.sleep(0.5)  # between two ticks: a libSQL worker dies of a write conflict (bug B16)
+    time.sleep(0.5)  # between two ticks
     until = (
         "now() + interval '12 seconds'" if run.kind == "pg" else "datetime('now', '+12 seconds')"
     )
@@ -1278,15 +1278,12 @@ def stop_busy_acks_late(run: Run):
     "CLAIM-3",
     "RETRY-1",
     "DEP-1",
-    kinds=("pg", "sqlite"),
     multi=True,
     unordered=True,
     time_tol=6,
 )
 def crowd(run: Run):
-    """Four workers, forty jobs of every kind: each runs exactly as often as it must.
-
-    Not on libSQL: there today's workers die of the write conflicts (bug B16)."""
+    """Four workers, forty jobs of every kind: each runs exactly as often as it must."""
     for i in range(24):
         run.job(f"plain{i}", "ok", kwargs={"seconds": 0.02})
     for i in range(6):

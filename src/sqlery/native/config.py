@@ -368,7 +368,6 @@ def _times() -> dict[str, Any]:
         "zone": zone,
         "tzpath": list(zoneinfo.TZPATH),
         "tzdata": str(Path(where[0]) / "zoneinfo") if where else None,
-        "tz": os.environ.get("TZ"),
     }
 
 

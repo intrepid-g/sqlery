@@ -28,8 +28,7 @@
       "tzpath": [
         "/usr/share/zoneinfo"
       ],
-      "tzdata": null,
-      "tz": "UTC"
+      "tzdata": null
     },
     "log_levels": {
       "sqlery.core.worker": 20

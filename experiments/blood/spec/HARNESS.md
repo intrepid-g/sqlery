@@ -74,7 +74,7 @@ Inventory ids without a scenario:
 Covered behavior with a hole in it:
 
 - **Connection options.** The contract asks for every DSN libpq accepts. The harness uses one: host, port and user. Sockets, `service`, `sslmode`, several hosts, IPv6, passwords and PgBouncer are untested.
-- **Standalone on libSQL** does not exist. `crowd` does not run on libSQL, where today's workers die of write conflicts (B16). Elsewhere a run in which *today's* worker panicked that way is repeated up to twice and announced as `RERUN`.
+- **Standalone on libSQL** does not exist. Since B16 is fixed (#82), `crowd` runs on libSQL too, and a worker that panics is a failure like any other.
 - **Kill points.** Four stages after the claim (import, body, commit, callback), one inside it, and the gap between "failed" and "retry created". On SQLite and libSQL the kill during the commit is timed, not observed.
 - **Settings.** Those a scenario needs. `KEEP_PG_CONNECTION_ACROSS_FORK` (its refusal is in `tests/native/test_launch.py`), `WORKER_DB_REUSE_MAX`, `LOG_TASK_ARGUMENTS`, the retry settings of DBCON-5 and the SQLAlchemy pool sizes are never changed from their defaults.
 - **Webhooks**: only refused addresses; a delivered one needs a public address. `tests/native/test_forked_host.py` delivers one with the address check patched.
