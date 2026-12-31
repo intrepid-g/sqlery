@@ -4,6 +4,7 @@ namespace engine
 pub extern service Sys {
     fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
     fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
     fn close(fd: i32) -> i32 = "close"
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"

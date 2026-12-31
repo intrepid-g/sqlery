@@ -41,6 +41,13 @@ pub fn wait(mut watches: [Watch], seconds: f64) needs { Sys } {
     for i in 0..watches.len() { watches[i].got = if n > 0 { entries[i] >> 48 } else { 0 } }
 }
 
+/// Waits for one descriptor; -1 only lets the time pass.
+pub fn wait_for(fd: i32, want: u64, seconds: f64) -> bool needs { Sys } {
+    let watches: Vec<Watch> = [Watch { fd, want }]
+    wait(mut watches, seconds)
+    watches[0].got != 0
+}
+
 /// A pipe whose ends close on exec.
 pub fn pipe() -> (i32, i32) needs { Sys } fails { std.os.Errno } {
     let fds: Vec<i32> = Vec.filled(2, -1)
