@@ -8,12 +8,17 @@ completion closing the attempt twice, and the parent reading the finished job ba
 database to learn what the child had just written. Now:
 
 * A worker that runs N noop jobs one after the other, in a steady state, issues at most
-  ``MAX_STATEMENTS_PER_JOB`` SQL statements per job in total (parent and child together, as
-  seen by a connection-level execute hook; savepoints included), and on PostgreSQL commits at
-  most ``MAX_COMMITS_PER_JOB`` transactions per job (``pg_stat_database.xact_commit``).
-  Measured after the change: about 24 statements and 7 commits per job on PostgreSQL, about
-  24.5 statements on SQLite. Before: about 35 and 15 (PostgreSQL), 37.4 (SQLite). The test's
-  own polling is not counted among the commits (they are counted exactly and subtracted).
+  ``MAX_STATEMENTS_PER_JOB`` SQL statements for a job (parent and child together, as seen by a
+  connection-level execute hook; savepoints included), and on PostgreSQL commits at most
+  ``MAX_COMMITS_PER_JOB`` transactions per job (``pg_stat_database.xact_commit``).
+  Measured after the change: 23 statements and 7 commits on PostgreSQL, 24 statements on
+  SQLite. Before: about 35 and 15 (PostgreSQL), 37 (SQLite). The atomic queue lock of
+  ``allow_parallel=False`` (f6db70c) then added 3: two lock-row reads and a second look at the
+  queue under the lock.
+  The test's own polling is not counted among the commits (counted exactly and subtracted).
+* What the worker sends on a timer (heartbeat, lease renewal, next-due and pause reads) has a
+  budget per second, not per job: a slow machine runs fewer jobs per second, so its share per
+  job grows although no job costs more (#76).
 * None of it costs a guarantee. Every job still ends in ``sqlery_job_history`` as ``success``
   (or ``failed`` for a task that raises), its attempt is closed with that outcome and no
   attempt stays open (attempt fencing, #138), the history row records the worker, the
@@ -24,9 +29,11 @@ a real database, counting in the worker processes themselves. The PostgreSQL tes
 SQLERY_TEST_PG_URL (a superuser that may CREATE DATABASE).
 """
 
+import itertools
 import os
 import signal
 import sqlite3
+import statistics
 import subprocess
 import sys
 import time
@@ -42,11 +49,14 @@ on_pg = pytest.mark.skipif(not PG_URL, reason="SQLERY_TEST_PG_URL not set")
 
 JOBS = 100
 WARMUP_JOBS = 5  # the first jobs pay for the child's start and cold caches
-MAX_STATEMENTS_PER_JOB = 28  # measured ~24 (PostgreSQL) / ~24.5 (SQLite); was ~35 / ~37
+# Old: 28, compared with an average that included the timers' statements (27.8 to 30; #76)
+MAX_STATEMENTS_PER_JOB = {"pg": 26, "sqlite": 27}  # exactly what one job sends; was ~35 / ~37
+MAX_TIMER_STATEMENTS_PER_SECOND = 60  # measured about 35, whatever the load
 MAX_COMMITS_PER_JOB = 10  # measured ~7; was ~15
 
 _SETUP = """
 import os
+import time
 from urllib.parse import urlparse
 import django
 from django.conf import settings
@@ -73,7 +83,9 @@ if os.environ.get("H172_LOG"):
 
     def _count(execute, sql, params, many, context):
         with open(os.environ["H172_LOG"], "a") as f:
-            f.write(f"{os.getpid()}\\n")
+            # The one statement that ends a job is marked: it separates the jobs in the log.
+            ends_job = sql.startswith("INSERT INTO sqlery_job_history")
+            f.write(f"{os.getpid()} {time.time()} {int(ends_job)}\\n")
         return execute(sql, params, many, context)
 
     connection.execute_wrappers.append(_count)
@@ -202,7 +214,9 @@ class _Db:
         )
 
     def statements(self):
-        return len(self.log.read_text().splitlines())
+        """``(time, ends_job)`` of every statement so far, in the order they were sent."""
+        rows = [line.split() for line in self.log.read_text().splitlines()]
+        return [(float(at), ends == "1") for _pid, at, ends in rows]
 
     def close(self):
         if self.kind == "pg":
@@ -255,22 +269,24 @@ def test_noop_jobs_cost_few_statements_and_commits(db):
     """#172: a steady stream of noop jobs stays under the statement and commit budget."""
     db.run(_ENQUEUE, H172_JOBS=str(JOBS), H172_TASK="tests.test_hot_path_statements_172.noop")
     commits0 = db.commits() if db.kind == "pg" else None
+    before = len(db.statements())  # the migrations write to the history table too
     with _Worker(db.env):
-        _wait_finished(db, WARMUP_JOBS)
-        statements0 = db.statements()
-        done0 = db.finished()
         _wait_finished(db, JOBS)
-        jobs = db.finished() - done0
-        statements = db.statements() - statements0
+        statements = db.statements()[before:]
     # Commits are read once the worker has exited (its statistics are then all reported) and
     # cover its whole life, start-up and shutdown included, spread over all the jobs.
     commits = db.commits() - commits0 if db.kind == "pg" else None
-    # #37: a faster worker has done more than WARMUP_JOBS by the time the warm-up poll reads the
-    # count, so the measured window shrinks. The average is still valid; require half the stream.
-    # Old: assert jobs >= JOBS - WARMUP_JOBS - 5  (failed when the worker got faster)
-    assert jobs >= JOBS // 2
-    per_job = statements / jobs
-    assert per_job <= MAX_STATEMENTS_PER_JOB, f"{per_job:.1f} statements per job"
+    # From the end of one job to the end of the next: that is one job's statements, plus a
+    # timer's now and then. The median job has none of those.
+    # Old: per_job = statements / jobs  (an average with the timers in it; #76)
+    ends = [i for i, (_at, ends_job) in enumerate(statements) if ends_job][WARMUP_JOBS:]
+    assert len(ends) == JOBS - WARMUP_JOBS, "one history insert per job"
+    costs = [b - a for a, b in itertools.pairwise(ends)]
+    per_job = statistics.median(costs)
+    assert per_job <= MAX_STATEMENTS_PER_JOB[db.kind], f"{per_job} statements per job: {costs}"
+    seconds = statements[ends[-1]][0] - statements[ends[0]][0]
+    extra = sum(costs) - per_job * len(costs)
+    assert extra <= MAX_TIMER_STATEMENTS_PER_SECOND * max(seconds, 1), (extra, seconds, costs)
     if commits is not None:
         assert commits / JOBS <= MAX_COMMITS_PER_JOB, f"{commits / JOBS:.1f} commits per job"
 
