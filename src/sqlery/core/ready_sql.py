@@ -25,7 +25,7 @@ from .models import (
     QueuedJob,
     _generate_job_id_from_uuid7,
 )
-from . import rotation
+from . import lean, rotation
 from .ready import SLOT_CURRENT, SLOTS, dependency_ids
 
 _EDITABLE = ("queue_name", "priority", "scheduled_at")
@@ -88,14 +88,16 @@ def write_ready(target, dialect_name: str, jobs, fresh: bool = False) -> None:
         return
     run = target.exec if hasattr(target, "exec") else target.execute
     if not fresh:
-        running = _scalar_ids(run(open_attempt_job_ids_stmt(j.id for j in jobs)))
+        running = {
+            i for (i,) in lean.rows(target, "attempt.running_ids", job_ids=[j.id for j in jobs])
+        }
         jobs = [j for j in jobs if j.id not in running]
         if not jobs:
             return
     slot = rotation.writer_slot(
         lambda sql: run(text(sql)).scalar(), _rotation_enabled(), dialect_name
     )
-    run(insert_ready_stmt(dialect_name, [ready_values(j, slot) for j in jobs]))
+    lean.execute(target, "ready.add", rows=[ready_values(j, slot) for j in jobs])
 
 
 async def awrite_ready(session, dialect_name: str, jobs, fresh: bool = False) -> None:
@@ -256,22 +258,20 @@ def next_due_stmt(queues, now: datetime):
 def _drop_entries(conn, job_ids) -> None:
     ids = [i for i in job_ids if i is not None]
     if ids:
-        conn.execute(delete_ready_stmt(ids))
-        conn.execute(delete_blocked_stmt(ids))
+        lean.execute(conn, "ready.delete_jobs", job_ids=ids)
+        lean.execute(conn, "blocked.delete_jobs", job_ids=ids)
 
 
 def _ensure_entry(conn, job, fresh: bool = False) -> None:
     dialect = conn.dialect.name
     write_ready(conn, dialect, [job], fresh=fresh)
-    conn.execute(
-        update_ready_stmt(
-            job.id,
-            {
-                "queue_name": job.queue_name,
-                "priority": job.priority or 0,
-                "scheduled_at": job.scheduled_at,
-            },
-        )
+    _edit_entry(conn, job)
+
+
+def _edit_entry(conn, job) -> None:
+    lean.execute(
+        conn, "ready.edit", job_id=job.id, queue_name=job.queue_name,
+        priority=job.priority or 0, scheduled_at=job.scheduled_at,
     )
 
 
@@ -306,14 +306,5 @@ def _sync_ready_with_jobs(session, flush_context, instances):
         elif job.status == "queued" and any(
             state.attrs[k].history.has_changes() for k in _EDITABLE
         ):
-            conn.execute(
-                update_ready_stmt(
-                    job.id,
-                    {
-                        "queue_name": job.queue_name,
-                        "priority": job.priority or 0,
-                        "scheduled_at": job.scheduled_at,
-                    },
-                )
-            )
+            _edit_entry(conn, job)
     _drop_entries(conn, [o.id for o in gone])

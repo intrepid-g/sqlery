@@ -57,34 +57,10 @@ def _expr(column: str) -> str:
     return f"CAST(%s AS {field.db_type(connection)})"
 
 
-def move(
-    job_id: int,
-    created_at,
-    status: str,
-    values: dict | None = None,
-    *,
-    expected_version: int | None = None,
-    require_status=None,
-    require_idle: bool = False,
-    close_attempts: bool = True,
-) -> bool:
-    """Move one live job into history with the final ``status``; True iff it moved.
-
-    ``require_idle`` additionally demands that no attempt is open for the job (it is not
-    running): the claim no longer changes the job row, so a caller that failed a *waiting* job
-    (cancel, expiry, dependency failure) uses it to lose the race against a claim.
-
-    ``values`` are the columns that differ from the live row at the moment of the
-    transition (``output``, ``error``, ``runs``, ``termination_reason`` ...). The history row's
-    version is the live version plus one, and its ``finished_at`` is the given value, else
-    the row's own, else now. Nothing is written when the job is not (or no longer) in the
-    state the fences demand.
-
-    ``close_attempts=False`` skips closing the job's open attempts afterwards: the caller
-    closed its own attempt in the same transaction (a fenced completion). This relies on a job
-    having at most one open attempt; the code maintains that, but no database constraint
-    enforces it (a partial unique index on open attempts would).
-    """
+def _move_statements(
+    job_id, created_at, status, values, expected_version, require_status, require_idle
+):
+    """``(lock, insert, delete)``, each ``(sql, params)``, that move one live job to history."""
     values = dict(values or {})
     overrides: dict[str, str] = {}
     override_params: dict[str, list] = {}
@@ -132,24 +108,58 @@ def move(
             f"WHERE a.job_id = {history_core.LIVE_TABLE}.id AND a.finished_at IS NULL)"
         )
     where_sql = " AND ".join(where)
+    return (
+        (f"SELECT 1 FROM {history_core.LIVE_TABLE} WHERE {where_sql} FOR UPDATE", where_params),
+        (
+            history_core.insert_select_sql(columns, overrides, where_sql),
+            select_params + where_params,
+        ),
+        (history_core.delete_live_sql(where_sql), where_params),
+    )
 
+
+def move(
+    job_id: int,
+    created_at,
+    status: str,
+    values: dict | None = None,
+    *,
+    expected_version: int | None = None,
+    require_status=None,
+    require_idle: bool = False,
+    close_attempts: bool = True,
+) -> bool:
+    """Move one live job into history with the final ``status``; True iff it moved.
+
+    ``require_idle`` additionally demands that no attempt is open for the job (it is not
+    running): the claim no longer changes the job row, so a caller that failed a *waiting* job
+    (cancel, expiry, dependency failure) uses it to lose the race against a claim.
+
+    ``values`` are the columns that differ from the live row at the moment of the
+    transition (``output``, ``error``, ``runs``, ``termination_reason`` ...). The history row's
+    version is the live version plus one, and its ``finished_at`` is the given value, else
+    the row's own, else now. Nothing is written when the job is not (or no longer) in the
+    state the fences demand.
+
+    ``close_attempts=False`` skips closing the job's open attempts afterwards: the caller
+    closed its own attempt in the same transaction (a fenced completion). This relies on a job
+    having at most one open attempt; the code maintains that, but no database constraint
+    enforces it (a partial unique index on open attempts would).
+    """
+    (lock, lock_params), (insert, insert_params), (delete, delete_params) = _move_statements(
+        job_id, created_at, status, values, expected_version, require_status, require_idle
+    )
     with connection.cursor() as cur:
         if connection.vendor == "postgresql":
             # Row lock first: a concurrent writer of the same job finishes or is waited for,
             # and the two statements below then see the same row.
-            cur.execute(
-                f"SELECT 1 FROM {history_core.LIVE_TABLE} WHERE {where_sql} FOR UPDATE",
-                where_params,
-            )
+            cur.execute(lock, lock_params)
             if cur.fetchone() is None:
                 return False
-        cur.execute(
-            history_core.insert_select_sql(columns, overrides, where_sql),
-            select_params + where_params,
-        )
+        cur.execute(insert, insert_params)
         if cur.rowcount != 1:
             return False
-        cur.execute(history_core.delete_live_sql(where_sql), where_params)
+        cur.execute(delete, delete_params)
         if cur.rowcount != 1:
             # Cannot happen after the row lock (SQLite has a single writer); never leave a
             # half move behind.
