@@ -29,6 +29,7 @@ The last version before the first one with the Blood engine. The package itself 
 - **Django on SQLite and libSQL: a dependent job no longer stays blocked after its parent succeeds (#89).** sqlery's transactions now take the write lock before they read, so they no longer fail with "database is locked" when another process has just written. *They wait instead, up to the database timeout.*
 - **Standalone on SQLite: several workers together keep to tag concurrency and rate limits (#90).**
 - **Django on PostgreSQL: partition cleanup skips a partition that is locked and tries it again later (#91).** One locked partition stopped the whole cleanup. *Check for old partitions that were never removed.*
+- **Django: `job.then(...)` works (#95).** It always failed with `ModuleNotFoundError`. It also takes the options of `enqueue()`, such as `max_retries` and `allow_parallel`.
 - **Django on SQLite: two workers of the legacy pool no longer run jobs of one serial queue at the same time (#85).**
 
 ## [0.36.0] - 2026-12-31

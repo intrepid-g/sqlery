@@ -130,6 +130,63 @@ class Queue:
         return f"Queue('{self.name}')"
 
 
+def create_immediate_job(
+    task_path: str,
+    kwargs: dict,
+    *,
+    queue: str | None = None,
+    priority: int | None = None,
+    max_retries: int | None = None,
+    retry_backoff: float | None = None,
+    allow_parallel: bool | None = None,
+    timeout_seconds: int | None = None,
+    _tags: list[str] | None = None,
+    dependencies: list | None = None,
+):
+    """Create a job with the configured defaults; behind ``enqueue()`` and ``QueuedJob.then()``.
+
+    ``kwargs`` are the arguments of the task. The job waits for the ``dependencies`` (job ids).
+    """
+    # from ..compat import get_backend, get_config  # moved to top-level
+
+    # Get defaults from config
+    if queue is None:
+        queue = get_config("DEFAULT_QUEUE", "default")
+
+    if priority is None:
+        priority = get_config("DEFAULT_PRIORITY", 0)
+
+    if max_retries is None:
+        max_retries = get_config("DEFAULT_MAX_RETRIES", 0)
+
+    if retry_backoff is None:
+        retry_backoff = get_config("DEFAULT_RETRY_BACKOFF", 1.0)
+
+    if allow_parallel is None:
+        allow_parallel = bool(get_config("DEFAULT_ALLOW_PARALLEL", False))
+
+    # Use backend to create job
+    backend = get_backend()
+    job = backend.create_job(
+        task_path=task_path,
+        kwargs=kwargs,
+        queue_name=queue,
+        priority=priority,
+        scheduled_at=None,  # Run immediately
+        max_retries=max_retries,
+        retry_backoff=retry_backoff,
+        allow_parallel=allow_parallel,
+        timeout_seconds=timeout_seconds,
+        **({"tags": list(_tags)} if _tags else {}),
+        **({"dependencies": dependencies} if dependencies else {}),
+    )
+
+    # Trigger worker if configured
+    _trigger_worker_if_needed()
+
+    return job
+
+
 def enqueue(
     task_path: str,
     queue: str | None = None,
@@ -178,43 +235,17 @@ def enqueue(
         >>> job.status
         'queued'
     """
-    # from ..compat import get_backend, get_config  # moved to top-level
-
-    # Get defaults from config
-    if queue is None:
-        queue = get_config("DEFAULT_QUEUE", "default")
-
-    if priority is None:
-        priority = get_config("DEFAULT_PRIORITY", 0)
-
-    if max_retries is None:
-        max_retries = get_config("DEFAULT_MAX_RETRIES", 0)
-
-    if retry_backoff is None:
-        retry_backoff = get_config("DEFAULT_RETRY_BACKOFF", 1.0)
-
-    if allow_parallel is None:
-        allow_parallel = bool(get_config("DEFAULT_ALLOW_PARALLEL", False))
-
-    # Use backend to create job
-    backend = get_backend()
-    job = backend.create_job(
-        task_path=task_path,
-        kwargs=kwargs,
-        queue_name=queue,
+    return create_immediate_job(
+        task_path,
+        kwargs,
+        queue=queue,
         priority=priority,
-        scheduled_at=None,  # Run immediately
         max_retries=max_retries,
         retry_backoff=retry_backoff,
         allow_parallel=allow_parallel,
         timeout_seconds=timeout_seconds,
-        **({"tags": list(_tags)} if _tags else {}),
+        _tags=_tags,
     )
-
-    # Trigger worker if configured
-    _trigger_worker_if_needed()
-
-    return job
 
 
 def enqueue_at(
