@@ -12,7 +12,8 @@ import pytest
 PROBE = os.environ.get("SQLERY_DB_PROBE", str(Path(__file__).parent / "probe.bin"))
 PREFIX = "blooddb_test"
 IMAGES = {"pg15": "postgres:15", "pg18": "postgres:18-alpine"}
-PORTS = {"pg15": 55915, "pg18": 55918}
+# Below 32768, where the kernel starts to hand out ports for outgoing connections.
+PORTS = {"pg15": 15915, "pg18": 15918}
 PASSWORD = "s3cret/p@ss word"
 
 SETUP = """
