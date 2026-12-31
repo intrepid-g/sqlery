@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.37.0-python] - 2026-12-31
+
+The last version before the first one with the Blood engine. The package itself reports `0.37.0+python`, because Python packaging does not accept the suffix with a hyphen.
+
 ### Changed
 
 - **Workers spend less CPU per job (#77).** The queries a worker runs for every job and while idle no longer go through the ORM; their SQL lives in one file, `sqlery/sql/catalogue.json`. Claiming a no-op job takes about 2 to 4 times less client CPU, depending on the mode and database. The statements, the stored rows, the settings and the public API are unchanged. **Check this if you hook into sqlery's own queries:** SQLAlchemy `do_orm_execute` and `before_execute` listeners no longer see these statements (cursor events still do), and custom managers patched onto sqlery's Django models no longer affect them. Django signals still fire.

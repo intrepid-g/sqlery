@@ -911,7 +911,7 @@ wheels = [
 
 [[package]]
 name = "sqlery"
-version = "0.36.0"
+version = "0.37.0+python"
 source = { editable = "." }
 dependencies = [
     { name = "uuid6" },
