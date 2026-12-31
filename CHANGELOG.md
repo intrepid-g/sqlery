@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Queue wait of the last 24 hours on the Django dashboard (#73).** For each task with priority above 0: job count, average wait and longest wait. An average above 30 s suggests more workers. API: `GET admin/api/sqlery/queue-health/`.
+
 ## [0.35.0] - 2026-12-31
 
 ### Fixed
