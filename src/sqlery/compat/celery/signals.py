@@ -10,7 +10,8 @@ Receivers run in the process that runs the job, so connect them in a module the 
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlery.compat.noop import warn_noop
 from sqlery.core import signals as core
@@ -87,7 +88,7 @@ class Signal:
             try:
                 response = fn(signal=self, sender=sender, **named)
             except Exception as exc:
-                logger.exception(f"Signal handler {fn!r} raised: {exc!r}")
+                logger.exception(f"Signal handler {fn!r} raised")
                 response = exc
             responses.append((fn, response))
         return responses
@@ -113,14 +114,21 @@ def _on_postrun(sender, job, args, kwargs, state, retval, **_):
     if not task_postrun.receivers:
         return
     for kind, name in (
-        (_CoreRetry, states.RETRY), (Reject, states.REJECTED), (Ignore, states.IGNORED),
+        (_CoreRetry, states.RETRY),
+        (Reject, states.REJECTED),
+        (Ignore, states.IGNORED),
     ):
         if isinstance(retval, kind):
             state = name
     task, (args, kwargs) = task_at(sender), split_args(args, kwargs)
     task_postrun.send(
-        task, task_id=Context(job).id, task=task, args=args, kwargs=kwargs,
-        retval=retval, state=state,
+        task,
+        task_id=Context(job).id,
+        task=task,
+        args=args,
+        kwargs=kwargs,
+        retval=retval,
+        state=state,
     )
 
 
@@ -134,8 +142,13 @@ def _on_failure(sender, job, exc, **_):
     if task_failure.receivers and not isinstance(exc, (_CoreRetry, Ignore, Reject)):
         args, kwargs = call_args(job)
         task_failure.send(
-            task_at(sender), task_id=Context(job).id, exception=exc, args=args, kwargs=kwargs,
-            traceback=exc.__traceback__, einfo=ExceptionInfo(exc),
+            task_at(sender),
+            task_id=Context(job).id,
+            exception=exc,
+            args=args,
+            kwargs=kwargs,
+            traceback=exc.__traceback__,
+            einfo=ExceptionInfo(exc),
         )
 
 
@@ -143,7 +156,9 @@ def _on_retry(sender, job, exc, **_):
     if task_retry.receivers and exc is not None:
         args, kwargs = call_args(job)
         task_retry.send(
-            task_at(sender), request=Context(job, args, kwargs), reason=exc,
+            task_at(sender),
+            request=Context(job, args, kwargs),
+            reason=exc,
             einfo=ExceptionInfo(exc),
         )
 
@@ -196,7 +211,13 @@ NEVER_SENT = {
 }
 globals().update({name: Signal(name, instead) for name, instead in NEVER_SENT.items()})
 
-__all__ = [
-    "NEVER_SENT", "Signal", "task_failure", "task_postrun", "task_prerun", "task_retry",
-    "task_success", *NEVER_SENT,
+__all__ = [  # noqa: PLE0604 - NEVER_SENT holds strings
+    "NEVER_SENT",
+    "Signal",
+    "task_failure",
+    "task_postrun",
+    "task_prerun",
+    "task_retry",
+    "task_success",
+    *NEVER_SENT,
 ]

@@ -13,7 +13,8 @@ from typing import Any
 
 from sqlery.compat.noop import CompatNotSupportedError, CompatWarning
 from sqlery.core.execution import SoftTimeLimitExceeded
-from sqlery.core.result import TaskFailedError, TaskRevokedError as _CoreRevoked
+from sqlery.core.result import TaskFailedError
+from sqlery.core.result import TaskRevokedError as _CoreRevoked
 from sqlery.core.retry import Retry as _CoreRetry
 
 
@@ -128,7 +129,7 @@ class IncompleteStream(TaskError):
     """Never raised by sqlery."""
 
 
-class TimeoutError(TaskError, builtins.TimeoutError):  # noqa: A001 - Celery's name
+class TimeoutError(TaskError, builtins.TimeoutError):
     """``result.get(timeout=...)`` gave up. Also the built-in ``TimeoutError``."""
 
 
@@ -183,11 +184,35 @@ class ExceptionInfo:
 
 
 __all__ = [
-    "AlreadyRegistered", "AlwaysEagerIgnored", "BackendError", "CeleryError", "CeleryWarning",
-    "ChordError", "CompatNotSupportedError", "CompatWarning", "ExceptionInfo", "Ignore",
-    "ImproperlyConfigured", "IncompleteStream", "InvalidTaskError", "MaxRetriesExceededError",
-    "NotConfigured", "NotRegistered", "OperationalError", "QueueNotFound", "Reject", "Retry",
-    "SecurityError", "SecurityWarning", "SoftTimeLimitExceeded", "TaskError", "TaskFailedError",
-    "TaskPredicate", "TaskRevokedError", "Terminated", "TimeLimitExceeded", "TimeoutError",
+    "AlreadyRegistered",
+    "AlwaysEagerIgnored",
+    "BackendError",
+    "CeleryError",
+    "CeleryWarning",
+    "ChordError",
+    "CompatNotSupportedError",
+    "CompatWarning",
+    "ExceptionInfo",
+    "Ignore",
+    "ImproperlyConfigured",
+    "IncompleteStream",
+    "InvalidTaskError",
+    "MaxRetriesExceededError",
+    "NotConfigured",
+    "NotRegistered",
+    "OperationalError",
+    "QueueNotFound",
+    "Reject",
+    "Retry",
+    "SecurityError",
+    "SecurityWarning",
+    "SoftTimeLimitExceeded",
+    "TaskError",
+    "TaskFailedError",
+    "TaskPredicate",
+    "TaskRevokedError",
+    "Terminated",
+    "TimeLimitExceeded",
+    "TimeoutError",
     "WorkerLostError",
 ]

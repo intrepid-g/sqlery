@@ -6,16 +6,29 @@ sqlery's scheduler works in UTC.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from sqlery.compat.noop import unsupported, warn_noop
 from sqlery.crontab import InvalidExpression, _expression_to_list, next_cron_occurrence
-from sqlery.solar import SchedState as schedstate, SolarSchedule
+from sqlery.solar import SchedState as schedstate
+from sqlery.solar import SolarSchedule
 
 _DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 _MONTHS = (
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
 )
 _CRON_COLUMN = 100  # ScheduledTask.cron_expression
 
@@ -117,7 +130,7 @@ class schedule(_Schedule):
         """Time left until the next run."""
         return last_run_at + self.run_every - self.now()
 
-    def __eq__(self, other: Any) -> bool:
+    def __eq__(self, other: object) -> bool:
         return isinstance(other, schedule) and self.run_every == other.run_every
 
     __hash__ = object.__hash__
@@ -177,7 +190,9 @@ class crontab(_Schedule):
 
     def _every_day(self) -> bool:
         return (len(self.day_of_week), len(self.day_of_month), len(self.month_of_year)) == (
-            7, 31, 12,
+            7,
+            31,
+            12,
         )
 
     def _check_zone(self) -> None:
@@ -186,9 +201,7 @@ class crontab(_Schedule):
         from ._app import get_current_app
 
         zone = (self.app or get_current_app()).timezone
-        winter, summer = (
-            datetime(2025, month, 1, tzinfo=zone).utcoffset() for month in (1, 7)
-        )
+        winter, summer = (datetime(2025, month, 1, tzinfo=zone).utcoffset() for month in (1, 7))
         if not winter and not summer:
             return
         whole_hours = not (winter % timedelta(hours=1) or summer % timedelta(hours=1))
@@ -210,7 +223,11 @@ class crontab(_Schedule):
                 "Celery runs when both match, cron when either does: check one in the task.",
             )
         expanded = (
-            self.minute, self.hour, self.day_of_month, self.month_of_year, self.day_of_week,
+            self.minute,
+            self.hour,
+            self.day_of_month,
+            self.month_of_year,
+            self.day_of_week,
         )
         ranges = ((59, 0), (23, 0), (31, 1), (12, 1), (6, 0))
         fields = [
@@ -238,7 +255,7 @@ class crontab(_Schedule):
         """Time left until the next run after ``last_run_at``."""
         return next_cron_occurrence(self.to_cron(), last_run_at.astimezone(UTC)) - self.now()
 
-    def __eq__(self, other: Any) -> bool:
+    def __eq__(self, other: object) -> bool:
         return isinstance(other, crontab) and all(
             getattr(self, name) == getattr(other, name)
             for name in ("minute", "hour", "day_of_week", "day_of_month", "month_of_year")
@@ -269,6 +286,11 @@ def maybe_schedule(s: Any, relative: bool = False, app: Any = None) -> Any:
 
 
 __all__ = [
-    "ParseException", "crontab", "crontab_parser", "maybe_schedule", "schedstate", "schedule",
+    "ParseException",
+    "crontab",
+    "crontab_parser",
+    "maybe_schedule",
+    "schedstate",
+    "schedule",
     "solar",
 ]

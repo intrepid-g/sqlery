@@ -2,7 +2,7 @@
 
 The programs in ``tests/celery_programs`` are written for Celery. They are copied, ``from celery``
 becomes ``from sqlery.compat.celery``, and a real ``sqlery`` worker process runs their tasks.
-``standalone/expected.json`` was recorded by running that program with Celery 5.5.3 itself.
+Each ``expected.json`` was recorded by running that program with Celery 5.5.3 itself.
 
 SQLite by default; PostgreSQL when ``SQLERY_TEST_PG_URL`` is set.
 """
@@ -52,7 +52,7 @@ def port(program, target):
     changed = 0
     for path in target.rglob("*.py"):
         text, count = re.subn(
-            r"^from celery\b", "from sqlery.compat.celery", path.read_text(), flags=re.M
+            r"^from celery\b", "from sqlery.compat.celery", path.read_text(), flags=re.MULTILINE
         )
         path.write_text(text)
         changed += count
@@ -61,8 +61,13 @@ def port(program, target):
 
 def run(code, env, cwd):
     out = subprocess.run(
-        [sys.executable, "-c", code], env=env, cwd=cwd, capture_output=True, text=True,
-        check=False, timeout=WAIT,
+        [sys.executable, "-c", code],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=WAIT,
     )
     assert out.returncode == 0, out.stderr[-3000:]
     lines = [line for line in out.stdout.splitlines() if line.startswith("OUT")]
@@ -76,7 +81,9 @@ def worker(queues, env, cwd):
         process = subprocess.Popen(
             [sys.executable, "-m", "sqlery.core.worker_runner"],
             env={**env, "SQLERY_WORKER_QUEUES": json.dumps(queues)},
-            cwd=cwd, stdout=log, stderr=log,
+            cwd=cwd,
+            stdout=log,
+            stderr=log,
         )
         try:
             yield process
@@ -113,6 +120,12 @@ def standalone(tmp_path):
         execute("")
         execute.env, execute.cwd = env, tmp_path
         yield execute
+
+
+def worker_output(cwd):
+    """What the worker wrote to its stderr and to sqlery's log file."""
+    [log] = (cwd / "tmp").glob("sqlery_worker_*.log")
+    return (cwd / "worker.log").read_text(), log.read_text()
 
 
 def test_standalone_program(standalone):
@@ -173,7 +186,10 @@ app.conf.beat_schedule = {
     },
     "b": {"task": "tasks.glob_routed", "schedule": 3600.0},
 }
+from sqlery.compat.celery._beat import not_synced
+out["before"] = not_synced(app) is not None
 out["synced"] = sorted(app.sync_beat_schedule())
+out["after"] = not_synced(app)
 del app.conf.beat_schedule["b"]
 app.sync_beat_schedule()
 from sqlery.core.scheduler import Scheduler
@@ -202,7 +218,9 @@ print("OUT" + json.dumps(out))
         "other": None,
         "timeout": True,
         "terminated": "REVOKED",
+        "before": True,
         "synced": ["a", "b"],
+        "after": None,
         "rows": [
             ["celery:a", "*/5 * * * *", "default", True],
             ["celery:b", "0 * * * *", "mail", False],
@@ -218,8 +236,12 @@ def project(tmp_path):
         if PG_URL:
             u = urlparse(url)
             config = {
-                "ENGINE": "django.db.backends.postgresql", "NAME": u.path[1:], "PORT": u.port,
-                "USER": u.username, "PASSWORD": unquote(u.password or ""), "HOST": u.hostname,
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": u.path[1:],
+                "PORT": u.port,
+                "USER": u.username,
+                "PASSWORD": unquote(u.password or ""),
+                "HOST": u.hostname,
             }
         else:
             config = {"ENGINE": "django.db.backends.sqlite3", "NAME": str(tmp_path / "jobs.db")}
@@ -245,23 +267,19 @@ def project(tmp_path):
 
 def test_django_project(project):
     with worker(["default", "mail"], project.env, project.cwd):
-        out = project("""
-from sqlery.compat.celery import chain
+        out = project("from shop.main import run\nprint('OUT' + json.dumps(run()))")
+        [mail] = project("""
 from sqlery.django_sqlery.models import JobAll
-from shop import tasks
-
-pk = tasks.create_user.delay("ann").get(timeout=120, interval=0.05)
-renamed = chain(tasks.rename_user.s(pk, "bea"), tasks.send_mail.s())()
-out = {"chain": renamed.get(timeout=120, interval=0.05)}
-tasks.signup("cat")
-mail = JobAll.objects.filter(task_path="shop.tasks.send_mail").latest("created_at")
-out["on_commit"] = tasks.send_mail.AsyncResult(mail.id).get(timeout=120, interval=0.05)
-out["queue"], out["time_limit"] = mail.queue_name, mail.timeout_seconds
-print("OUT" + json.dumps(out))
+jobs = JobAll.objects.filter(task_path="shop.tasks.send_mail")
+print("OUT" + json.dumps(sorted({(j.queue_name, j.timeout_seconds) for j in jobs})))
 """)
-    assert out == {
-        "chain": "mailed bea", "on_commit": "mailed cat", "queue": "mail", "time_limit": 50,
-    }
+    assert out == json.loads((project.cwd / "expected.json").read_text())["out"]
+    assert mail == ["mail", 50]  # CELERY_TASK_ROUTES, CELERY_TASK_TIME_LIMIT
+    # proj/celery.py has a beat schedule, and nobody has called app.sync_beat_schedule().
+    # The worker says so where it starts, and in its log.
+    entries = "for: pears, report-monday-morning, restock-every-30s. Call app.sync_beat_schedule()"
+    for text in worker_output(project.cwd):
+        assert text.count(entries) == 1
 
 
 def test_django_beat_schedule(project):
@@ -277,12 +295,33 @@ print("OUT" + json.dumps([
     assert synced == [
         ["pears", "report-monday-morning", "restock-every-30s"],
         [
-            ["celery:pears", "shop.tasks.restock", "cron", "*/10 * * * *", None, "default",
-             {"_args": ["pear"]}],
-            ["celery:report-monday-morning", "shop.tasks.weekly_report", "cron", "30 7 * * 1",
-             None, "default", {}],
-            ["celery:restock-every-30s", "shop.tasks.restock", "interval", None, 30, "beat",
-             {"_args": ["apple"], "count": 3}],
+            [
+                "celery:pears",
+                "shop.tasks.restock",
+                "cron",
+                "*/10 * * * *",
+                None,
+                "default",
+                {"_args": ["pear"]},
+            ],
+            [
+                "celery:report-monday-morning",
+                "shop.tasks.weekly_report",
+                "cron",
+                "30 7 * * 1",
+                None,
+                "default",
+                {},
+            ],
+            [
+                "celery:restock-every-30s",
+                "shop.tasks.restock",
+                "interval",
+                None,
+                30,
+                "beat",
+                {"_args": ["apple"], "count": 3},
+            ],
         ],
     ]
     # Make two entries due, whatever the clock says, and let the worker's scheduler run them.
@@ -308,3 +347,6 @@ while len(done) < 2 and time.monotonic() < end:
 print("OUT" + json.dumps(done))
 """)
     assert out == {"shop.tasks.restock": "3 apple", "shop.tasks.retried_from_beat": "2"}
+    # The test has changed one of the rows, so that one is reported and the others are not.
+    for text in worker_output(project.cwd):
+        assert text.count("or an old one, for: report-monday-morning. Call") == 1

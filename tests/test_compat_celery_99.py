@@ -13,12 +13,25 @@ import pytest
 
 from sqlery.compat import celery as compat
 from sqlery.compat import noop
-from sqlery.compat.celery import _app, _beat, _task
 from sqlery.compat.celery import (
-    Celery, CompatNotSupportedError, CompatWarning, chain, chord, group, shared_task, signature,
+    Celery,
+    CompatNotSupportedError,
+    CompatWarning,
+    _app,
+    _beat,
+    _task,
+    chain,
+    chord,
+    group,
+    shared_task,
+    signature,
 )
 from sqlery.compat.celery.exceptions import (
-    Ignore, MaxRetriesExceededError, NotRegistered, QueueNotFound, Reject,
+    Ignore,
+    MaxRetriesExceededError,
+    NotRegistered,
+    QueueNotFound,
+    Reject,
 )
 from sqlery.compat.celery.result import AsyncResult, EagerResult, GroupResult
 from sqlery.compat.celery.schedules import crontab, crontab_parser, maybe_schedule, schedule
@@ -100,7 +113,9 @@ def test_warns_once_per_feature_and_place():
             app.conf.broker_url = "redis://"
         app.conf.broker_url = "redis://"
     assert [str(w.message).split()[0] for w in caught] == [
-        "worker_prefetch_multiplier", "broker_url", "broker_url",
+        "worker_prefetch_multiplier",
+        "broker_url",
+        "broker_url",
     ]
     assert {w.filename for w in caught} == {__file__}
     assert all(w.category is CompatWarning for w in caught)
@@ -120,8 +135,13 @@ def test_what_sqlery_does_anyway_is_silent():
         warnings.simplefilter("error")
         app = Celery("t")
         app.conf.update(
-            task_serializer="json", accept_content=["json"], enable_utc=True, timezone="UTC",
-            task_track_started=True, task_default_queue="q", my_own_key=1,
+            task_serializer="json",
+            accept_content=["json"],
+            enable_utc=True,
+            timezone="UTC",
+            task_track_started=True,
+            task_default_queue="q",
+            my_own_key=1,
         )
         task(app, queue="x", max_retries=5, serializer="json", ignore_result=False)
     assert app.conf.my_own_key == 1
@@ -144,8 +164,16 @@ def test_no_op_task_option_warns_at_definition():
 
 @pytest.mark.parametrize(
     "command",
-    ["autoscale", "disable_events", "enable_events", "heartbeat", "pool_grow", "pool_shrink",
-     "rate_limit", "time_limit"],
+    [
+        "autoscale",
+        "disable_events",
+        "enable_events",
+        "heartbeat",
+        "pool_grow",
+        "pool_shrink",
+        "rate_limit",
+        "time_limit",
+    ],
 )
 def test_tuning_commands_warn_and_refuse_to_reply(command):
     control = Celery("t").control
@@ -286,8 +314,11 @@ def route_task(name, args, kwargs, options, task=None, **kw):
 @pytest.mark.parametrize(
     ("name", "queue"),
     [
-        ("exact.name", "exact"), ("glob.anything", "glob"), ("re12", "regex"),
-        ("fn.x", "from-function"), ("unrouted", "fallback"),
+        ("exact.name", "exact"),
+        ("glob.anything", "glob"),
+        ("re12", "regex"),
+        ("fn.x", "from-function"),
+        ("unrouted", "fallback"),
     ],
 )
 def test_task_routes(jobs, name, queue):
@@ -332,7 +363,9 @@ def test_routing_key_finds_its_queue_or_is_refused(jobs):
 def test_config_from_object_is_lazy_and_warns_at_its_line():
     app = Celery("t")
     source = SimpleNamespace(
-        CELERY_BROKER_URL="redis://", CELERY_TASK_DEFAULT_QUEUE="q", OTHER=1,
+        CELERY_BROKER_URL="redis://",
+        CELERY_TASK_DEFAULT_QUEUE="q",
+        OTHER=1,
     )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -344,15 +377,93 @@ def test_config_from_object_is_lazy_and_warns_at_its_line():
 
 def test_old_setting_names():
     app = Celery("t")
-    app.config_from_object(SimpleNamespace(CELERY_DEFAULT_QUEUE="q", CELERYD_TASK_TIME_LIMIT=9,
-                                           DEBUG=True))
+    app.config_from_object(
+        SimpleNamespace(CELERY_DEFAULT_QUEUE="q", CELERYD_TASK_TIME_LIMIT=9, DEBUG=True)
+    )
     assert (app.conf.task_default_queue, app.conf.task_time_limit) == ("q", 9)
     assert "DEBUG" not in app.conf and "debug" not in app.conf
 
 
-def test_setting_a_beat_schedule_says_it_must_be_synced():
-    with pytest.warns(CompatWarning, match="sync_beat_schedule"):
-        Celery("t").conf.beat_schedule = {"x": {"task": "a.b", "schedule": 60}}
+# --- a beat schedule that was never synced ----------------------------------
+
+
+def beat_app():
+    app = Celery("t")
+    task(app, name="add")
+    app.conf.beat_schedule = {"nightly": {"task": "add", "schedule": crontab(0, 3), "args": (1,)}}
+    return app
+
+
+def compat_warnings(call):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        call()
+    return [(str(w.message), w.filename) for w in caught if w.category is CompatWarning]
+
+
+@pytest.mark.django_db
+def test_unsynced_beat_schedule_warns_on_the_first_call(jobs):
+    app = beat_app()
+    [(message, filename)] = compat_warnings(lambda: app.tasks["add"].delay(1))
+    assert "nightly" in message and "sync_beat_schedule()" in message
+    assert filename == __file__
+    assert compat_warnings(lambda: app.tasks["add"].delay(1)) == []
+    assert len(jobs) == 2
+
+
+@pytest.mark.django_db
+def test_synced_beat_schedule_is_silent_until_it_changes(jobs):
+    assert compat_warnings(lambda: beat_app().sync_beat_schedule()) == []
+    # The next process, with the same schedule.
+    assert compat_warnings(lambda: beat_app().tasks["add"].delay()) == []
+
+    changed = beat_app()
+    changed.conf.beat_schedule["nightly"]["schedule"] = crontab(0, 4)
+    changed.conf.beat_schedule["new"] = {"task": "add", "schedule": 60}
+    [(message, _)] = compat_warnings(lambda: changed.tasks["add"].delay())
+    assert "new, nightly" in message
+
+
+@pytest.mark.django_db
+def test_unsynced_on_after_configure_handler_warns(jobs):
+    app = Celery("t")
+    add = task(app, name="add")
+
+    @app.on_after_configure.connect
+    def setup(sender, **kwargs):
+        sender.add_periodic_task(60, add.s(), name="often")
+
+    [(message, _)] = compat_warnings(add.delay)
+    assert "often" in message
+
+
+@pytest.mark.django_db
+def test_schedule_that_cannot_be_synced_warns_and_the_call_goes_through(jobs):
+    app = beat_app()
+    app.conf.beat_schedule["nightly"]["schedule"] = 0.5
+    [(message, _)] = compat_warnings(lambda: app.tasks["add"].delay())
+    assert "cannot be synced" in message and len(jobs) == 1
+
+
+@pytest.mark.django_db
+def test_scheduler_logs_an_unsynced_schedule_once(caplog):
+    from sqlery.core.scheduler import Scheduler
+
+    app = beat_app()
+    scheduler = Scheduler()
+    scheduler.run_due_tasks()
+    scheduler.run_due_tasks()
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and "nightly" in errors[0] and "sync_beat_schedule()" in errors[0]
+    app.sync_beat_schedule()
+    caplog.clear()
+    beat_app()
+    scheduler.run_due_tasks()
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+def test_app_without_a_schedule_costs_no_query(jobs):
+    task(Celery("t"), name="add").delay()  # no database in this test: a query would fail
 
 
 # --- eager mode ------------------------------------------------------------
@@ -524,7 +635,11 @@ def test_beat_entries_that_would_run_wrongly_are_refused(monkeypatch):
         warnings.simplefilter("ignore")
         assert rows(schedule=60)[0]["cron_expression"] == "* * * * *"
         assert rows(schedule=7200)[0]["cron_expression"] == "0 */2 * * *"
-        for bad in ({"schedule": 45}, {"schedule": 0.5}, {"schedule": "daily"},
-                    {"schedule": 60, "args": (1,)}):
+        for bad in (
+            {"schedule": 45},
+            {"schedule": 0.5},
+            {"schedule": "daily"},
+            {"schedule": 60, "args": (1,)},
+        ):
             with pytest.raises(CompatNotSupportedError):
                 rows(**bad)

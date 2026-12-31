@@ -30,7 +30,7 @@ class BaseDeathPenalty:
     def __enter__(self) -> None:
         self.setup_death_penalty()
 
-    def __exit__(self, type: Any, value: Any, traceback: Any) -> bool:
+    def __exit__(self, *exc_info: object) -> bool:
         self.cancel_death_penalty()
         return False
 

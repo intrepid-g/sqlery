@@ -64,7 +64,7 @@ def _walk(setup, env, skip, cwd):
     )
     lines = [line for line in out.stdout.splitlines() if line.startswith("RESULT")]
     assert lines, out.stderr[-2000:]
-    return json.loads(lines[-1][len("RESULT"):])
+    return json.loads(lines[-1][len("RESULT") :])
 
 
 def test_every_module_imports_in_django_mode(tmp_path):

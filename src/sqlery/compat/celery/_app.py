@@ -6,15 +6,16 @@ import fnmatch
 import importlib
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Any, Callable, Iterable
+from typing import Any, Self
 from zoneinfo import ZoneInfo
 
 from sqlery.compat.noop import caller, unsupported, warn_noop
+from sqlery.core.checkpoint import _current_job
 
 from . import _task
-from ._conf import BEAT_HINT, Settings, load_object
+from ._conf import Settings, load_object
 from ._control import Control
 from ._task import Proxy, Task, make_task, register_instance, registry
 from .canvas import Signature, signature
@@ -61,14 +62,12 @@ class _AppSignal:
     def __init__(self, name: str):
         self.name = name
         self.receivers: list[Callable] = []
+        self.place: tuple[str, int] | None = None  # where the first handler was connected
 
     def connect(self, receiver: Callable | None = None, *args: Any, **kwargs: Any) -> Callable:
         if receiver is None:
             return self.connect
-        warn_noop(
-            f"app.{self.name} by itself",
-            "Its handlers run when you call app.sync_beat_schedule(). " + BEAT_HINT,
-        )
+        self.place = self.place or caller()
         self.receivers.append(receiver)
         return receiver
 
@@ -112,12 +111,17 @@ class Celery:
         self._sources: list[tuple[Any, str | None, tuple[str, int]]] = []
         self._autodiscover: list[tuple[Any, str | None]] = []
         self._hooks_ran = False
+        self._beat_checked = False
         for name, value in (("broker_url", broker), ("result_backend", backend)):
             if value is not None:
                 self._conf[name] = value
         for name, value in (
-            ("loader", loader), ("amqp", amqp), ("events", events), ("log", log),
-            ("control", control), ("fixups", fixups),
+            ("loader", loader),
+            ("amqp", amqp),
+            ("events", events),
+            ("log", log),
+            ("control", control),
+            ("fixups", fixups),
         ):
             if value is not None:
                 warn_noop(f"Celery({name}=)", "sqlery has no such component.")
@@ -185,10 +189,10 @@ class Celery:
     def close(self) -> None:
         """Nothing to do: the app holds no connection."""
 
-    def __enter__(self) -> Celery:
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc_info: Any) -> None:
+    def __exit__(self, *exc_info: object) -> None:
         self.close()
 
     # --- tasks -------------------------------------------------------------
@@ -347,18 +351,27 @@ class Celery:
     # --- periodic tasks ----------------------------------------------------
 
     def add_periodic_task(
-        self, schedule: Any, sig: Any, args: Any = (), kwargs: Any = (), name: str | None = None,
+        self,
+        schedule: Any,
+        sig: Any,
+        args: Any = (),
+        kwargs: Any = (),
+        name: str | None = None,
         **opts: Any,
     ) -> str:
         """Add an entry to ``beat_schedule``; returns its name. See ``sync_beat_schedule``."""
         sig = (
-            sig.clone(args, dict(kwargs)) if isinstance(sig, Signature)
+            sig.clone(args, dict(kwargs))
+            if isinstance(sig, Signature)
             else signature(sig, args, dict(kwargs))
         )
         options = {k: v for k, v in {**sig.options, **opts}.items() if v not in (None, [])}
         key = name or repr(sig)
         self.conf.beat_schedule[key] = {
-            "schedule": schedule, "task": sig.task, "args": sig.args, "kwargs": sig.kwargs,
+            "schedule": schedule,
+            "task": sig.task,
+            "args": sig.args,
+            "kwargs": sig.kwargs,
             "options": options,
         }
         return key
@@ -370,6 +383,25 @@ class Celery:
                 for receiver in hook.receivers:
                     receiver(self)
 
+    def _check_beat(self) -> str | None:
+        """Warn, once per process, if the database does not have this app's beat schedule;
+        returns the problem."""
+        if self._beat_checked:
+            return None
+        self._beat_checked = True  # first: the handlers that are run may enqueue
+        from ._beat import not_synced
+
+        problem = not_synced(self)
+        if problem:
+            place = self.conf.beat_place or self.on_after_configure.place
+            warn_noop("beat_schedule by itself", problem, place or self.on_after_finalize.place)
+        return problem
+
+    def _check_beat_on_enqueue(self) -> None:
+        """The check on the first enqueue of a process. Not in a job: its worker has its own."""
+        if _current_job.get() is None:
+            self._check_beat()
+
     def sync_beat_schedule(self) -> list[str]:
         """Not in Celery: write ``beat_schedule`` to sqlery's ``ScheduledTask`` table.
 
@@ -377,7 +409,9 @@ class Celery:
         """
         from ._beat import sync_beat_schedule
 
-        return sync_beat_schedule(self)
+        names = sync_beat_schedule(self)
+        self._beat_checked = True
+        return names
 
     # --- not supported -----------------------------------------------------
 
@@ -420,6 +454,11 @@ def shared_task(*args: Any, **kwargs: Any) -> Any:
     if len(args) == 1 and callable(args[0]) and not kwargs:
         return decorate(args[0])
     return decorate
+
+
+def scheduler_problem() -> str | None:
+    """For sqlery's scheduler, which also logs it: see :meth:`Celery._check_beat`."""
+    return _current._check_beat() if _current is not None else None
 
 
 current_app = Proxy(get_current_app, "current_app")

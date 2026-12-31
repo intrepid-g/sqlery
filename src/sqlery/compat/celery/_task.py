@@ -16,9 +16,10 @@ import math
 import random
 import sys
 import types
+from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any, ClassVar
 
 from sqlery.compat.noop import unsupported, warn_noop
 from sqlery.core.checkpoint import _current_job, checkpoint
@@ -44,7 +45,7 @@ logger = logging.getLogger(__name__)
 _FOREVER = 2**31 - 1
 
 # Tasks by name, shared by all apps.
-registry: dict[str, "Task"] = {}
+registry: dict[str, Task] = {}
 
 # Running tasks of this context, innermost last: ((task, request), ...).
 _running: ContextVar[tuple] = ContextVar("sqlery_celery_running", default=())
@@ -99,12 +100,27 @@ UNSUPPORTED_OPTIONS = {
 }
 # Those of the above that Celery reads from the task: ``@task(ignore_result=True)``.
 _TASK_ATTRIBUTES = (
-    "acks_on_failure_or_timeout", "compression", "delivery_mode", "ignore_result", "immediate",
-    "mandatory", "pydantic", "rate_limit", "request_stack", "resultrepr_maxsize", "send_events",
-    "serializer", "store_eager_result", "store_errors_even_if_ignored", "throws", "trail",
+    "acks_on_failure_or_timeout",
+    "compression",
+    "delivery_mode",
+    "ignore_result",
+    "immediate",
+    "mandatory",
+    "pydantic",
+    "rate_limit",
+    "request_stack",
+    "resultrepr_maxsize",
+    "send_events",
+    "serializer",
+    "store_eager_result",
+    "store_errors_even_if_ignored",
+    "throws",
+    "trail",
 )
 _SILENT_VALUES = {
-    "serializer": ("json",), "exchange_type": ("direct",), "send_events": (True,),
+    "serializer": ("json",),
+    "exchange_type": ("direct",),
+    "send_events": (True,),
     "trail": (True,),
 }
 _ENQUEUE_OPTIONS = ("queue", "priority", "countdown", "eta", "expires", "time_limit")
@@ -246,7 +262,7 @@ class Proxy:
     def __bool__(self) -> bool:
         return self._get() is not None
 
-    def __eq__(self, other: Any) -> bool:
+    def __eq__(self, other: object) -> bool:
         return self._get() == (other._get() if isinstance(other, Proxy) else other)
 
     def __hash__(self) -> int:
@@ -290,7 +306,7 @@ class Task:
 
     _app: Any = None
     # Options that come from the app's configuration when the task does not set them.
-    _FROM_CONFIG = {
+    _FROM_CONFIG: ClassVar[dict[str, str]] = {
         "acks_late": "task_acks_late",
         "reject_on_worker_lost": "task_reject_on_worker_lost",
         "priority": "task_default_priority",
@@ -567,8 +583,14 @@ class Task:
         args, kwargs = tuple(args or ()), dict(kwargs or {})
         throw = self.app.conf.task_eager_propagates if throw is None else throw
         job = types.SimpleNamespace(
-            id=task_id or uuid(), task_path=self.task_path, kwargs=kwargs, meta=None,
-            retry_count=retries or 0, max_retries=0, is_eager=True, queue_name=None,
+            id=task_id or uuid(),
+            task_path=self.task_path,
+            kwargs=kwargs,
+            meta=None,
+            retry_count=retries or 0,
+            max_retries=0,
+            is_eager=True,
+            queue_name=None,
         )
 
         def body(*a: Any, **k: Any) -> Any:  # no soft limit: Celery has none here either
@@ -656,7 +678,7 @@ class Task:
     def send_event(self, type_: str, retry: bool = True, **fields: Any) -> None:
         warn_noop("Task.send_event", "Use update_state(), or log the event.")
 
-    def AsyncResult(self, task_id: Any, **kwargs: Any) -> Any:  # noqa: N802 - Celery's name
+    def AsyncResult(self, task_id: Any, **kwargs: Any) -> Any:
         """The result of the call with this id."""
         from .result import AsyncResult
 
@@ -715,7 +737,8 @@ def enqueue(
     if known:
         own = {key: getattr(task, key, None) for key in (*_ENQUEUE_OPTIONS[:2], "expires")}
         own["routing_key"], own["exchange"] = (
-            getattr(task, "routing_key", None), getattr(task, "exchange", None),
+            getattr(task, "routing_key", None),
+            getattr(task, "exchange", None),
         )
         own["time_limit"] = task.time_limit
         options = {
@@ -734,6 +757,7 @@ def enqueue(
     if args:
         payload["_args"] = list(args)
     _dumps(payload)
+    app._check_beat_on_enqueue()
     if spec["countdown"]:
         spec["eta"] = None  # Celery: the countdown wins
     max_retries = task.max_retries if known else Task.max_retries

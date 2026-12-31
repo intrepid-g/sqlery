@@ -48,9 +48,11 @@ def test_death_penalty_interrupts_the_block():
     class TooLong(Exception):
         pass
 
-    with pytest.raises(TooLong, match="0.01 seconds"):
-        with timeouts.UnixSignalDeathPenalty(0.01, TooLong):
-            signal.pause()
+    with (
+        pytest.raises(TooLong, match="0.01 seconds"),
+        timeouts.UnixSignalDeathPenalty(0.01, TooLong),
+    ):
+        signal.pause()
     assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
 
 

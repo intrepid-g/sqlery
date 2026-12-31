@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import importlib
-from collections.abc import Mapping, MutableMapping
-from typing import Any, Iterator
+from collections.abc import Iterator, Mapping, MutableMapping
+from typing import Any
 
-from sqlery.compat.noop import warn_noop
+from sqlery.compat.noop import caller, warn_noop
 
 # Settings that work, and their values when not set. ``None`` leaves it to sqlery's own setting.
 DEFAULTS: dict[str, Any] = {
@@ -71,10 +71,6 @@ _INSTEAD_BY_PREFIX = {
     "task_": "See docs/CELERY_PARITY.md for the task options that work.",
     "worker_": "Configure the worker with sqlery's own settings (docs/CONFIGURATION.md).",
 }
-BEAT_HINT = (
-    "Its entries are written to the database only when you call app.sync_beat_schedule(): "
-    "do it at each deploy, or they never run."
-)
 
 # Names from before Celery 4, for the settings that work.
 _OLD_NAMES = {
@@ -126,6 +122,7 @@ class Settings(MutableMapping):
 
     def __init__(self) -> None:
         object.__setattr__(self, "_values", {})
+        object.__setattr__(self, "beat_place", None)  # where the beat schedule was last set
 
     def __setitem__(self, name: str, value: Any) -> None:
         self.assign(name, value)
@@ -134,8 +131,8 @@ class Settings(MutableMapping):
         """Set ``name``; ``place`` is the line a warning points to."""
         name = _OLD_NAMES.get(name.lower(), name)
         self._values[name] = value
-        if name == "beat_schedule" and value:
-            warn_noop("Setting beat_schedule by itself", BEAT_HINT, place)
+        if name == "beat_schedule":
+            object.__setattr__(self, "beat_place", place or caller())
         elif name in DEFAULTS or value is None or value in _ALREADY_SO.get(name, ()):
             pass
         elif _is_celery_setting(name):
@@ -154,7 +151,7 @@ class Settings(MutableMapping):
             if namespace:
                 if not name.startswith(prefix):
                     continue
-                name = name[len(prefix):].lower()
+                name = name[len(prefix) :].lower()
             else:
                 name = _OLD_NAMES.get(name.lower(), name)
                 if name != name.lower():

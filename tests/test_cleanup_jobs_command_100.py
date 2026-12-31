@@ -36,9 +36,7 @@ def add_entry(registry_type, days, job_id=0, exited=False):
     entry = JobRegistry.objects.create(
         job_id=job_id, registry_type=registry_type, exited_at=timezone.now() if exited else None
     )
-    JobRegistry.objects.filter(id=entry.id).update(
-        entered_at=timezone.now() - timedelta(days=days)
-    )
+    JobRegistry.objects.filter(id=entry.id).update(entered_at=timezone.now() - timedelta(days=days))
     return entry.id
 
 
@@ -46,9 +44,14 @@ def add_entry(registry_type, days, job_id=0, exited=False):
 def rows(settings):
     settings.DJANGO_SQL_JOBS = {**getattr(settings, "DJANGO_SQL_JOBS", {}), **RETENTION}
     for name, status, days in (
-        ("success-5", "success", 5), ("success-10", "success", 10), ("success-40", "success", 40),
-        ("failed-10", "failed", 10), ("failed-40", "failed", 40), ("failed-100", "failed", 100),
-        ("queued-900", "queued", 900), ("running-900", "running", 900),
+        ("success-5", "success", 5),
+        ("success-10", "success", 10),
+        ("success-40", "success", 40),
+        ("failed-10", "failed", 10),
+        ("failed-40", "failed", 40),
+        ("failed-100", "failed", 100),
+        ("queued-900", "queued", 900),
+        ("running-900", "running", 900),
     ):
         add_job(name, status, days)
 
@@ -70,23 +73,41 @@ def names():
 @pytest.mark.parametrize(
     ("args", "deleted", "says"),
     [
-        (["jobs", "--days", "30"], {"success-40", "failed-40", "failed-100"},
-         "3 jobs older than 30 days"),
-        (["jobs", "--status", "success", "--days", "7"], {"success-10", "success-40"},
-         "2 success jobs older than 7 days"),
-        (["jobs", "--status", "failed", "--days", "90"], {"failed-100"},
-         "1 failed jobs older than 90 days"),
+        (
+            ["jobs", "--days", "30"],
+            {"success-40", "failed-40", "failed-100"},
+            "3 jobs older than 30 days",
+        ),
+        (
+            ["jobs", "--status", "success", "--days", "7"],
+            {"success-10", "success-40"},
+            "2 success jobs older than 7 days",
+        ),
+        (
+            ["jobs", "--status", "failed", "--days", "90"],
+            {"failed-100"},
+            "1 failed jobs older than 90 days",
+        ),
         (["jobs", "--days", "0"], FINISHED, "6 jobs older than 0 days"),
-        (["jobs", "--count", "3"], {"success-40", "failed-40", "failed-100"},
-         "3 jobs (kept 3 most recent)"),
-        (["jobs", "--status", "success", "--count", "1"], {"success-10", "success-40"},
-         "2 success jobs (kept 1 most recent)"),
+        (
+            ["jobs", "--count", "3"],
+            {"success-40", "failed-40", "failed-100"},
+            "3 jobs (kept 3 most recent)",
+        ),
+        (
+            ["jobs", "--status", "success", "--count", "1"],
+            {"success-10", "success-40"},
+            "2 success jobs (kept 1 most recent)",
+        ),
         (["jobs", "--count", "0"], FINISHED, "6 jobs (kept 0 most recent)"),
         (["jobs", "--status", "running", "--days", "0"], set(), "No jobs to clean up"),
         (["jobs", "--status", "running", "--count", "0"], set(), "No jobs to clean up"),
         (["jobs", "--count", "10000"], set(), "No jobs to clean up"),
-        (["auto"], {"success-10", "success-40", "failed-40", "failed-100"},
-         "2 success jobs older than 7 days"),
+        (
+            ["auto"],
+            {"success-10", "success-40", "failed-40", "failed-100"},
+            "2 success jobs older than 7 days",
+        ),
     ],
 )
 def test_jobs(args, deleted, says):
@@ -103,12 +124,13 @@ def test_jobs(args, deleted, says):
 
 def test_auto_applies_count_and_per_job_ttl(settings):
     settings.DJANGO_SQL_JOBS = {
-        **settings.DJANGO_SQL_JOBS, "JOB_RETENTION": {"success_max_count": 1},
+        **settings.DJANGO_SQL_JOBS,
+        "JOB_RETENTION": {"success_max_count": 1},
     }
     JobHistory.objects.filter(job_name="failed-10").update(failure_ttl=60)
-    out = cleanup("auto", "--dry-run")
+    preview = cleanup("auto", "--dry-run")
     assert names() == FINISHED | UNFINISHED
-    for out, verb in ((out, "Would delete"), (cleanup("auto"), "Deleted")):
+    for out, verb in ((preview, "Would delete"), (cleanup("auto"), "Deleted")):
         assert f"{verb} 2 success jobs (kept 1 most recent)" in out
         assert f"{verb} 1 jobs past their own result_ttl or failure_ttl" in out
     assert names() == {"success-5", "failed-40", "failed-100"} | UNFINISHED
@@ -122,20 +144,23 @@ def test_auto_with_nothing_to_do(settings):
 def test_registries():
     running = QueuedJob.objects.get(status="running").id
     kept = {
-        add_entry("finished", 5), add_entry("failed", 20),
+        add_entry("finished", 5),
+        add_entry("failed", 20),
         add_entry("started", 900, job_id=running),  # it is still running
     }
     old = {
-        add_entry("finished", 10), add_entry("failed", 40), add_entry("started", 2),
+        add_entry("finished", 10),
+        add_entry("failed", 40),
+        add_entry("started", 2),
         add_entry("started", 900, job_id=running, exited=True),
     }
 
     def entries():
         return set(JobRegistry.objects.values_list("id", flat=True))
 
-    out = cleanup("registries", "--dry-run")
+    preview = cleanup("registries", "--dry-run")
     assert entries() == kept | old
-    for out, verb in ((out, "Would delete"), (cleanup("registries"), "Deleted")):
+    for out, verb in ((preview, "Would delete"), (cleanup("registries"), "Deleted")):
         assert f"{verb} 1 finished registry entries" in out
         assert f"{verb} 1 failed registry entries" in out  # 30 days in the settings, not 7
         assert f"{verb} 2 started registry entries" in out
@@ -168,8 +193,15 @@ def test_stats():
     add_entry("finished", 1)
     add_entry("finished", 2)
     out = cleanup("stats")
-    for line in ("success: 3", "failed: 3", "queued: 1", "running: 1", "Total: 8", "finished: 2",
-                 "Total: 2"):
+    for line in (
+        "success: 3",
+        "failed: 3",
+        "queued: 1",
+        "running: 1",
+        "Total: 8",
+        "finished: 2",
+        "Total: 2",
+    ):
         assert line in out
     assert ("Table sizes" in out) == (connection.vendor == "postgresql")
 
@@ -186,9 +218,15 @@ def test_vacuum():
 
 @pytest.mark.parametrize(
     "args",
-    [["jobs"], ["jobs", "--days", "1", "--count", "1"], ["jobs", "--days", "-1"],
-     ["jobs", "--count", "-1"], ["registries", "--days", "-1"],
-     ["registries", "--registry-type", "nope"], ["nope"]],
+    [
+        ["jobs"],
+        ["jobs", "--days", "1", "--count", "1"],
+        ["jobs", "--days", "-1"],
+        ["jobs", "--count", "-1"],
+        ["registries", "--days", "-1"],
+        ["registries", "--registry-type", "nope"],
+        ["nope"],
+    ],
 )
 def test_wrong_use_is_an_error_and_deletes_nothing(args):
     with pytest.raises(CommandError):

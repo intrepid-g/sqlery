@@ -20,8 +20,9 @@ import socket
 import sys
 import time
 import uuid
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from sqlery.compat.noop import unsupported
 from sqlery.crontab import next_cron_occurrence
@@ -239,7 +240,12 @@ def register(
 ) -> dict:
     """Register a job from a config module, for ``load_config_from_file`` or ``create_cron``."""
     data = dict(
-        func=func, queue_name=queue_name, args=args, kwargs=kwargs, interval=interval, cron=cron,
+        func=func,
+        queue_name=queue_name,
+        args=args,
+        kwargs=kwargs,
+        interval=interval,
+        cron=cron,
         **options,
     )
     _job_data_registry.append(data)

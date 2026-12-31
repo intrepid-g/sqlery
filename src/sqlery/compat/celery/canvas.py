@@ -95,7 +95,10 @@ class Signature(_Step, core.Signature):
     ):
         self._type = task if isinstance(task, Task) else type
         super().__init__(
-            getattr(task, "name", task), tuple(args or ()), kwargs, {**(options or {}), **ex},
+            getattr(task, "name", task),
+            tuple(args or ()),
+            kwargs,
+            {**(options or {}), **ex},
             immutable,
         )
 
@@ -123,8 +126,11 @@ class Signature(_Step, core.Signature):
         if self.immutable:
             args = kwargs = None
         copy = Signature(
-            self.task, (*(args or ()), *self.args), {**self.kwargs, **(kwargs or {})},
-            {**self.options, **options}, immutable=self.immutable,
+            self.task,
+            (*(args or ()), *self.args),
+            {**self.kwargs, **(kwargs or {})},
+            {**self.options, **options},
+            immutable=self.immutable,
         )
         copy.options["link"] = maybe_list(copy.options.get("link"))
         copy._type = self._type
@@ -141,11 +147,15 @@ class Signature(_Step, core.Signature):
 
     def _enqueue(self, depends_on: Any = None, pass_result: str | None = None) -> Any:
         return enqueue(
-            self.type, self.args, self.kwargs, dict(self.options), depends_on,
+            self.type,
+            self.args,
+            self.kwargs,
+            dict(self.options),
+            depends_on,
             None if self.immutable else pass_result,
         )
 
-    def __eq__(self, other: Any) -> bool:
+    def __eq__(self, other: object) -> bool:
         return isinstance(other, Signature) and (
             (self.task, self.args, self.kwargs, self.options, self.immutable)
             == (other.task, other.args, other.kwargs, other.options, other.immutable)
@@ -164,8 +174,10 @@ class group(_Step, core.group):
     def __init__(self, *tasks: Any, app: Any = None, **options: Any):
         if len(tasks) == 1:
             only = tasks[0]
-            tasks = only.tasks if isinstance(only, group) else (
-                [only] if isinstance(only, _Step) else only
+            tasks = (
+                only.tasks
+                if isinstance(only, group)
+                else ([only] if isinstance(only, _Step) else only)
             )
         self.tasks: list[Any] = []
         for task in tasks:  # a group in a group is one group, as in Celery
@@ -269,8 +281,10 @@ class chord(_Step, core.chord):
     """A group, then ``body`` with the list of its results: ``chord(header)(body)``."""
 
     def __init__(self, header: Any, body: Any = None, app: Any = None, **options: Any):
-        self.header = header if isinstance(header, group) else group(
-            [header] if isinstance(header, _Step) else header
+        self.header = (
+            header
+            if isinstance(header, group)
+            else group([header] if isinstance(header, _Step) else header)
         )
         self.body = None if body is None else maybe_signature(body)
         self.options = options
@@ -345,6 +359,14 @@ def _no_batches(*args: Any, **kwargs: Any) -> Any:
 xmap = xstarmap = chunks = _no_batches
 
 __all__ = [
-    "Signature", "chain", "chord", "chunks", "group", "maybe_signature",
-    "signature", "subtask", "xmap", "xstarmap",
+    "Signature",
+    "chain",
+    "chord",
+    "chunks",
+    "group",
+    "maybe_signature",
+    "signature",
+    "subtask",
+    "xmap",
+    "xstarmap",
 ]

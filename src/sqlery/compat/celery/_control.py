@@ -6,7 +6,8 @@ something false (a purge that did not happen, an empty list of waiting tasks) ra
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlery.compat.noop import unsupported, warn_noop
 
@@ -65,8 +66,14 @@ class Inspect:
     """``app.control.inspect()``: ``ping`` and ``active`` work, the rest raises."""
 
     def __init__(
-        self, destination: Any = None, timeout: float = 1.0, callback: Any = None,
-        connection: Any = None, app: Any = None, limit: int | None = None, **kwargs: Any,
+        self,
+        destination: Any = None,
+        timeout: float = 1.0,
+        callback: Any = None,
+        connection: Any = None,
+        app: Any = None,
+        limit: int | None = None,
+        **kwargs: Any,
     ):
         if callback is not None:
             raise unsupported("inspect(callback=)", "Use the return value.")
@@ -74,7 +81,8 @@ class Inspect:
 
     def _names(self) -> dict[str, str]:
         return {
-            key: name for key, name in _workers().items()
+            key: name
+            for key, name in _workers().items()
             if not self.destination or name in self.destination
         }
 
@@ -99,13 +107,20 @@ class Inspect:
             args, kwargs = call_args(job)
             context = Context(job, args, kwargs)
             started = getattr(job, "started_at", None)
-            found[worker].append({
-                "id": context.id, "name": context.task, "type": context.task,
-                "args": context.args, "kwargs": context.kwargs, "hostname": worker,
-                "time_start": started.timestamp() if started else None,
-                "acknowledged": True, "delivery_info": context.delivery_info,
-                "worker_pid": getattr(job, "child_pid", None),
-            })
+            found[worker].append(
+                {
+                    "id": context.id,
+                    "name": context.task,
+                    "type": context.task,
+                    "args": context.args,
+                    "kwargs": context.kwargs,
+                    "hostname": worker,
+                    "time_start": started.timestamp() if started else None,
+                    "acknowledged": True,
+                    "delivery_info": context.delivery_info,
+                    "worker_pid": getattr(job, "child_pid", None),
+                }
+            )
         return found or None
 
     def __getattr__(self, name: str) -> Any:
@@ -128,8 +143,12 @@ class Control:
         return [{name: answer} for name, answer in (Inspect(destination).ping() or {}).items()]
 
     def revoke(
-        self, task_id: Any, destination: Any = None, terminate: bool = False,
-        signal: str = "SIGTERM", **kwargs: Any,
+        self,
+        task_id: Any,
+        destination: Any = None,
+        terminate: bool = False,
+        signal: str = "SIGTERM",
+        **kwargs: Any,
     ) -> None:
         """Revoke one task or a list of them; running ones only with ``terminate=True``."""
         from .result import AsyncResult
@@ -146,6 +165,7 @@ class Control:
 
     def __getattr__(self, name: str) -> Callable:
         if name in _NOOP:
+
             def command(*args: Any, **kwargs: Any) -> None:
                 if kwargs.get("reply"):
                     raise unsupported(f"control.{name}(reply=True)", _NOOP[name])

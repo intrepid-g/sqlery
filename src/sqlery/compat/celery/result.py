@@ -8,13 +8,15 @@ from __future__ import annotations
 import builtins
 import contextlib
 import time
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from sqlery.compat.noop import unsupported, warn_noop
 from sqlery.core.canvas import GroupResult as _CoreGroupResult
 from sqlery.core.checkpoint import CHECKPOINT_META_KEY
-from sqlery.core.result import AsyncResult as _CoreResult, TaskFailedError, deserialize_result
+from sqlery.core.result import AsyncResult as _CoreResult
+from sqlery.core.result import TaskFailedError, deserialize_result
 from sqlery.core.result import TaskRevokedError as _CoreRevoked
 
 from . import states
@@ -38,7 +40,9 @@ def _check_not_in_task(disable_sync_subtasks: bool) -> None:
 
     task = get_current_task()
     if (
-        disable_sync_subtasks and task is not None and not _join_allowed.get()
+        disable_sync_subtasks
+        and task is not None
+        and not _join_allowed.get()
         and not task.request.called_directly
     ):
         raise RuntimeError("Never call result.get() within a task!")
@@ -59,7 +63,11 @@ class AsyncResult(_CoreResult):
     """Handle on a task by its id (an integer, or its text)."""
 
     def __init__(
-        self, id: Any, backend: Any = None, task_name: str | None = None, app: Any = None,
+        self,
+        id: Any,
+        backend: Any = None,
+        task_name: str | None = None,
+        app: Any = None,
         parent: Any = None,
     ):
         super().__init__(job_id(id), backend=backend)
@@ -180,7 +188,11 @@ class EagerResult:
     """Result of ``Task.apply()``: the task has already run."""
 
     def __init__(
-        self, id: Any, ret_value: Any, state: str, traceback: str | None = None,
+        self,
+        id: Any,
+        ret_value: Any,
+        state: str,
+        traceback: str | None = None,
         name: str | None = None,
     ):
         self.id = self.task_id = id
@@ -251,8 +263,12 @@ class ResultSet(_CoreGroupResult):
             left = None if deadline is None else max(deadline - time.monotonic(), 0)
             values.append(
                 result.get(
-                    timeout=left, propagate=propagate, interval=interval, callback=callback,
-                    on_message=on_message, on_interval=on_interval,
+                    timeout=left,
+                    propagate=propagate,
+                    interval=interval,
+                    callback=callback,
+                    on_message=on_message,
+                    on_interval=on_interval,
                     disable_sync_subtasks=disable_sync_subtasks,
                 )
             )
@@ -284,8 +300,10 @@ class GroupResult(ResultSet):
         return self.results
 
     def _no_id(self, *args: Any, **kwargs: Any) -> Any:
-        raise unsupported("The id, save() and restore() of a GroupResult",
-                          "Keep [r.id for r in result] and build GroupResult(results=[...]).")
+        raise unsupported(
+            "The id, save() and restore() of a GroupResult",
+            "Keep [r.id for r in result] and build GroupResult(results=[...]).",
+        )
 
     id = property(_no_id)
     save = delete = _no_id
