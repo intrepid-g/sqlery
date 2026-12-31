@@ -423,6 +423,24 @@ def dies_without_database():
 
 
 @mutant
+def slow_after_restart():
+    """Waits three seconds more before it stores the outcome of the job the restart hit."""
+    import functools
+    import time
+
+    def late(real):
+        @functools.wraps(real)
+        def mark(self, job_id, *args, **kwargs):
+            if self.get_job_by_id(job_id).task_path == "parity_tasks.gated":
+                time.sleep(3)
+            return real(self, job_id, *args, **kwargs)
+
+        return mark
+
+    _wrap(_backend(), "mark_job_success", late)
+
+
+@mutant
 def ignores_pause():
     """Claims while paused."""
     from sqlery.core.worker import WorkerProcess

@@ -50,6 +50,7 @@ class Names:
     fired: dict[int, Any] = field(default_factory=dict)  # scheduled task -> its last job's creation
     violations: list[str] = field(default_factory=list)
     away: list[tuple[float, float]] = field(default_factory=list)  # the server's restarts
+    away_busy: float = 0.0  # how much of that fell into jobs
 
 
 #: The zone of a naive time: UTC, or TIME_ZONE of a project with USE_TZ=False.
@@ -200,9 +201,10 @@ class Normalizer:
     def k_seconds(self, v, row, where):
         """A duration without the time a restart of the server took: that is not the engine's."""
         seconds = float(v)
-        if self.n.away and row.get("started_at") and row.get("finished_at"):
-            start, end = (as_time(row[k]).timestamp() for k in ("started_at", "finished_at"))
-            seconds -= sum(max(0.0, min(end, b) - max(start, a)) for a, b in self.n.away)
+        if "total_busy_seconds" in row:  # a worker: the sum over its jobs
+            seconds -= self.n.away_busy
+        else:
+            seconds -= away_during(row, self.n.away)
         return Approx(seconds, self.n.time_tol)
 
     def k_token(self, v, row, where):
@@ -316,6 +318,14 @@ class Normalizer:
         return out
 
 
+def away_during(row: dict, away: list[tuple[float, float]]) -> float:
+    """Seconds of ``away`` between the start and the end of a job, a run or a registry entry."""
+    if not (away and row.get("started_at") and row.get("finished_at")):
+        return 0.0
+    start, end = (as_time(row[k]).timestamp() for k in ("started_at", "finished_at"))
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in away)
+
+
 def label_jobs(rows: list[dict], names: Names) -> None:
     """Name the jobs the engine created: retries after their parent, others after their task."""
     todo = sorted(
@@ -355,6 +365,7 @@ def take(db: Database, names: Names) -> dict[str, list[dict]]:
 
     jobs = raw["sqlery_queued_job"] + raw["sqlery_job_history"]
     label_jobs(jobs, names)
+    names.away_busy = sum(away_during(job, names.away) for job in jobs)
     for job in sorted(jobs, key=lambda j: j["id"]):
         if job["scheduled_task_id"] is not None:
             names.fired[job["scheduled_task_id"]] = job["created_at"]

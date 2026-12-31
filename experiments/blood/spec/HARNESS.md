@@ -46,7 +46,7 @@ It must register a worker row with the PID of the started process, stop on SIGTE
 
 Scenarios with several workers run three times for a candidate: candidate only, candidate first with the reference second, and the reverse.
 
-A failing cell prints when each job was made, due, run and finished, for both engines, and keeps its directories: `rows.json` (every final row as it is), events and logs. `database_restart` compares durations without the time the server was away.
+A failing cell prints when each job was made, due, run and finished, for both engines, and keeps its directories: `rows.json` (every final row as it is), events and logs. `database_restart` compares durations without the time the server was away, and by itself, within 2 s, the time from the end of the body to the stored outcome: a wait of the engine shows there. The mutant `slow_after_restart` waits 3 s.
 
 `ERROR` means the *reference* misbehaved: the run says nothing about the candidate.
 
