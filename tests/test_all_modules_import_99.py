@@ -11,15 +11,9 @@ import sys
 
 import pytest
 
-# Modules that cannot be imported today, found when this test was written. They are listed, not
-# hidden: the test also fails when one of them starts to import (or is deleted), so that the list
-# only ever shrinks. Do not add to it; fix or delete the module instead.
-KNOWN_DEAD = {
-    "sqlery.django_sqlery.management.commands.cleanup_jobs",
-    "sqlery.management.commands.cleanup_jobs",
-    "sqlery.management.commands.daemon",
-    "sqlery.management.commands.workers",
-}
+# Modules that cannot be imported. The four found when this test was written are repaired (#100).
+# Do not add to it; fix or delete the module instead.
+KNOWN_DEAD: set[str] = set()
 
 # Scripts, and a module behind an optional dependency.
 NOT_IMPORTABLE_BY_DESIGN = {

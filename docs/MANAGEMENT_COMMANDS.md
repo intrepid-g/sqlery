@@ -255,7 +255,9 @@ python manage.py daemon restart
 
 ### cleanup_jobs
 
-Manage database retention and cleanup.
+Manage database retention and cleanup. Only finished jobs are ever deleted: queued and running
+ones stay, whatever their age. `--dry-run` shows what would be deleted and deletes nothing. Wrong
+options, and `vacuum` on SQLite, end with an error and a non-zero exit code.
 
 #### Auto Cleanup
 
@@ -330,6 +332,10 @@ python manage.py cleanup_jobs registries --dry-run
 # ✓ Deleted 123 finished registry entries
 ```
 
+Without `--registry-type` and `--days`, each type is cleaned with its own `REGISTRY_RETENTION`. With
+only `--days`, that age applies to all of them. The entry of a job that is still queued or running
+is kept.
+
 **Registry types:**
 - `finished` - Completed jobs
 - `failed` - Failed jobs
@@ -351,10 +357,9 @@ python manage.py cleanup_jobs stats
 # Jobs by status:
 #   success: 12,345
 #   failed: 1,234
-#   pending: 56
+#   queued: 56
 #   running: 3
-#   canceled: 12
-#   Total: 13,650
+#   Total: 13,638
 #
 # Registries by type:
 #   finished: 8,765
