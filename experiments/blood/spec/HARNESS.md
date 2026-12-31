@@ -57,8 +57,8 @@ Inventory ids without a scenario:
 
 | Id | Why |
 |---|---|
-| START-8 | log files are not compared |
-| CONF-5 | the pragmas are only felt indirectly, in the SQLite lock scenarios |
+| START-8 | log files are not compared; `tests/native/test_forked_host.py` and `test_host.py` check the file, its records and its level |
+| CONF-5 | the pragmas are only felt indirectly, in the SQLite lock scenarios; `tests/native/test_forked_host.py` reads them in a job (Django) |
 | LOOP-2, LOOP-5 | a failing step in the shared transaction, and an unexpected error in the loop, cannot be provoked one by one from outside; `file_lock_outlasts_busy_timeout` hits the first in passing |
 | LOOP-3 | `max_jobs` has no command-line form |
 | CLAIM-9 | the worker always registers itself first |
@@ -71,8 +71,8 @@ Covered behavior with a hole in it:
 - **Connection options.** The contract asks for every DSN libpq accepts. The harness uses one: host, port and user. Sockets, `service`, `sslmode`, several hosts, IPv6, passwords and PgBouncer are untested.
 - **Standalone on libSQL** does not exist. `crowd` does not run on libSQL, where today's workers die of write conflicts (B16). Elsewhere a run in which *today's* worker panicked that way is repeated up to twice and announced as `RERUN`.
 - **Kill points.** Four stages after the claim (import, body, commit, callback), one inside it, and the gap between "failed" and "retry created". On SQLite and libSQL the kill during the commit is timed, not observed.
-- **Settings.** Those a scenario needs. `KEEP_PG_CONNECTION_ACROSS_FORK`, `WORKER_DB_REUSE_MAX`, `LOG_TASK_ARGUMENTS`, the retry settings of DBCON-5 and the SQLAlchemy pool sizes are never changed from their defaults.
-- **Webhooks**: only refused addresses; a delivered one needs a public address.
+- **Settings.** Those a scenario needs. `KEEP_PG_CONNECTION_ACROSS_FORK` (its refusal is in `tests/native/test_launch.py`), `WORKER_DB_REUSE_MAX`, `LOG_TASK_ARGUMENTS`, the retry settings of DBCON-5 and the SQLAlchemy pool sizes are never changed from their defaults.
+- **Webhooks**: only refused addresses; a delivered one needs a public address. `tests/native/test_forked_host.py` delivers one with the address check patched.
 - **Default partition and retention**: creating partitions is covered, dropping them is not.
 
 ## Can it fail?
