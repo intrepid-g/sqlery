@@ -297,7 +297,7 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
         } catch {
             e => {
                 w.collect()
-                if !e.is_connection_lost() { return rejection(e, w.set.django) }
+                if !e.is_connection_lost() { return rejection(e, w.set.django, w.db.refused()) }
                 if !kept { w.log(WARNING, "Job $id: DB connection lost while recording its outcome (${e.message}); the worker keeps it") }
                 kept = true
                 w.again(mut attempt, e, "persisting job $id")?
@@ -374,7 +374,7 @@ priv fn Worker.make_retry(mut w: Worker, r: Running, delay: f64) -> db.Json need
     } catch {
         e => {
             w.noted(e)
-            rejection(e, w.set.django)
+            rejection(e, w.set.django, w.db.refused())
         }
     }
     w.collect()
@@ -393,7 +393,9 @@ priv fn Worker.cascade(mut w: Worker, id: i64) needs { World } {
 }
 
 /// `rejected`: the exception Python would have raised, by its name in a traceback.
-priv fn rejection(e: db.Error, django: bool) -> db.Json {
+/// Standalone, SQLAlchemy's text quotes the statement. Its line of parameters, each as Python's
+/// `repr`, is left out.
+priv fn rejection(e: db.Error, django: bool, sql: str) -> db.Json {
     let name = match e.kind {
         .Constraint(_) => "IntegrityError"
         .Value => "DataError"
@@ -403,9 +405,16 @@ priv fn rejection(e: db.Error, django: bool) -> db.Json {
         .RolledBack => "InternalError"
         _ => "OperationalError"
     }
+    let help = match name {
+        "IntegrityError" => "gkpj"
+        "DataError" => "9h9h"
+        "ProgrammingError" => "f405"
+        "InternalError" => "2j85"
+        _ => "e3q8"
+    }
     let driver = if e.engine is .Postgres { "psycopg" } else { "sqlite3" }
     let cause = entry("cause", .Object([entry("type", text("$driver.$name")), entry("text", text(e.message))]))
-    let shown = if django { e.message.clone() } else { "($driver.$name) ${e.message}" }
+    let shown = if django { e.message.clone() } else { "($driver.$name) ${e.message}\n[SQL: $sql]\n(Background on this error at: https://sqlalche.me/e/20/$help)" }
     .Object([
         entry("result", text("rejected")), entry("error", text(shown)),
         entry("error_type", text("${if django { "django.db.utils" } else { "sqlalchemy.exc" }}.$name")), move cause,

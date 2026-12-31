@@ -52,6 +52,9 @@ pub fn open(move target: db.Target, move options: db.Options, move config: Confi
     Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None, sweep_error: .None }
 }
 
+/// The statement the database refused last.
+pub fn Store.refused(s: Store) -> str { s.conn.refused() }
+
 pub fn Store.close(move s: Store) needs { db.Native } {
     let Store { conn, .. } = move s
     conn.close()
