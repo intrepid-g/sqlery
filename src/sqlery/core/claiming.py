@@ -88,20 +88,22 @@ def _locked_queue_kwargs(queue_locks: dict, fn) -> dict:
 def queue_locked(job, holders_of, cache: dict | None = None) -> bool:
     """True if ``job`` must wait for a live holder of its queue's lock (clause QL-2).
 
-    ``holders_of(queue_name)`` returns the queue's ``Holder`` rows; ``cache`` keeps one
-    answer per queue for one claim scan (most jobs are non-parallel: one query per queue,
-    not per candidate).
+    ``holders_of(queue_name)`` returns the queue's ``Holder`` rows; ``cache`` remembers the
+    locked queues for one claim scan (most jobs are non-parallel: one query per queue, not
+    per candidate). A free queue is not remembered: once this candidate's transaction ends,
+    another worker can take the queue (#72).
     """
     from sqlery.contract.queue_lock import must_wait
 
     if getattr(job, "allow_parallel", True):
         return False
     queue = job.queue_name
-    if cache is not None and queue in cache:
-        return cache[queue]
+    # Old: if cache is not None and queue in cache: return cache[queue]
+    if cache is not None and cache.get(queue):
+        return True
     locked = must_wait(False, holders_of(queue), datetime.now(timezone.utc), _alive_timeout())
-    if cache is not None:
-        cache[queue] = locked
+    if cache is not None and locked:
+        cache[queue] = True
     return locked
 
 
@@ -412,8 +414,8 @@ def _claim_from_candidates(
 
         # Non-parallel job: skip it (it stays ready) while its queue has a live holder.
         # The queue's tag lock serializes this check with the claim on PostgreSQL.
-        # ponytail: SQLite takes no lock here (as with tag limits), so two workers can claim
-        # two non-parallel jobs of one queue at once; a per-queue CAS row would close it.
+        # ponytail: SQLite takes no lock here (as with tag limits). The standalone backend has
+        # its own claim, which checks again under SQLite's write lock (#72); this one does not.
         if not getattr(job, "allow_parallel", True):
             if backend.acquire_tag_locks([QUEUE_LOCK_PREFIX + job.queue_name]) is False:
                 # Another worker is claiming from this queue: it stays locked for this scan.

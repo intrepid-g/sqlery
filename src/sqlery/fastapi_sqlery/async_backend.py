@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from sqlalchemy import case, delete, select, text, update
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, Session, SQLModel
 
 from sqlery.compat import AsyncDatabaseBackend, JobFencingError
 from sqlery.core.attempts import (
@@ -59,6 +59,7 @@ from sqlery.core.sqltypes import UTCDateTime
 from sqlery.core.utils import reject_unawaited_coroutine
 
 from . import attempt_sql, history_sql
+from .backend import SQLAlchemyBackend
 from .database import get_async_session_factory
 
 # Partition maintenance helpers — guarded against psycopg absence (SQLite installs).
@@ -93,6 +94,17 @@ class Lease(SQLModel, table=True):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+class _ClaimOnAsyncEngine(SQLAlchemyBackend):
+    """The sync claim over an async engine; use it only inside ``AsyncSession.run_sync``."""
+
+    def __init__(self, engine):
+        super().__init__()
+        self._get_session = lambda: Session(engine)
+
+    def _attempt_worker_id(self, worker_id):
+        return worker_id  # already resolved: a registered worker's id, or None
 
 
 class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
@@ -204,56 +216,18 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
     async def aclaim_job(self, queues: list[str], worker_id: str):
         """Atomically claim the next claimable job from the ready queue (#139).
 
-        Postgres reads the entry with ``with_for_update(skip_locked=True)``; on both
-        databases deleting the entry (rowcount 1) is the claim. Like the sync claim it moves
-        on past stale entries; unlike it, it applies no dependency / tag checks (as before).
+        Runs the sync claim (``SQLAlchemyBackend.claim_job``) on the async engine, so both
+        follow the same rules: ``allow_parallel=False``, dependencies, tag limits and TTL
+        (#72). Its database calls are awaited; the event loop is not blocked.
         Returns the claimed ``QueuedJob`` (shown as running; its row is untouched) or ``None``.
         """
-        factory = get_async_session_factory()
-        now = _utcnow()  # captured BEFORE await
-        async with factory() as session:
-            session.sync_session.expire_on_commit = False
-            dialect = session.bind.dialect.name if session.bind is not None else ""
+        # Old: a loop of its own, which applied none of those rules.
+        async with get_async_session_factory()() as session:
             owner_id = await self._registered_worker_id(session, worker_id)
-            # Who claimed and when is recorded on the attempt; the job row is not written (#157).
-            cursor = None
-            while True:
-                result = await session.execute(
-                    ready_sql.next_entry_stmt(
-                        list(queues), now, cursor, lock=dialect == "postgresql"
-                    )
-                )
-                entry = result.scalars().first()
-                if entry is None:
-                    await session.commit()
-                    return None
-                slot, job_id, created_at = entry.slot, entry.job_id, entry.created_at
-                cursor = (entry.priority, created_at, job_id)
-                job = (await session.execute(ready_sql.job_of_entry_stmt(entry))).scalars().first()
-                if job is None or job.status != "queued" or await self._ais_running(
-                    session, job_id
-                ):
-                    # Stale entry: the job is gone, not queued, or running (open attempt).
-                    await session.execute(ready_sql.delete_entry_stmt(slot, job_id))
-                    await session.commit()
-                    continue
-                deleted = await session.execute(ready_sql.delete_entry_stmt(slot, job_id))
-                if deleted.rowcount != 1:
-                    await session.commit()
-                    continue
-                # Deleting the entry is the mutex. The job row is then only read (and locked),
-                # never written: the attempt is the claim.
-                handle, outcome = await self._astart_attempt(
-                    session, dialect, job, owner_id, now
-                )
-                if handle is None:
-                    if outcome == "restore":
-                        await session.rollback()  # the job moved under the entry: keep it
-                    else:
-                        await session.commit()  # stale entry (gone / not queued / running)
-                    continue
-                await session.commit()
-                return self._as_running(job, handle)
+            await session.commit()  # hand the connection back before the claim takes one
+            return await session.run_sync(
+                lambda s: _ClaimOnAsyncEngine(s.get_bind()).claim_job(list(queues), owner_id)
+            )
 
     @staticmethod
     async def _ais_running(session, job_id) -> bool:

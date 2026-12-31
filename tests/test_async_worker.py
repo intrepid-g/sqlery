@@ -301,7 +301,9 @@ async def test_jobs_run_concurrently(backend, make_job, session_factory):
     import time
 
     for _ in range(4):
-        await make_job(task_path=f"{__name__}._async_nap", kwargs={"seconds": 0.3})
+        await make_job(
+            task_path=f"{__name__}._async_nap", kwargs={"seconds": 0.3}, allow_parallel=True
+        )
     worker = AsyncWorker(backend=backend, queues=["default"], poll_interval=0.01)
     started = time.monotonic()
     await asyncio.wait_for(worker.run(max_jobs=4), timeout=10)
@@ -326,7 +328,9 @@ async def test_concurrency_limit_is_respected(backend, make_job):
             current -= 1
 
     for _ in range(6):
-        await make_job(task_path=f"{__name__}._async_nap", kwargs={"seconds": 0})
+        await make_job(
+            task_path=f"{__name__}._async_nap", kwargs={"seconds": 0}, allow_parallel=True
+        )
     worker = Probe(backend=backend, queues=["default"], poll_interval=0.01, concurrency=2)
     await asyncio.wait_for(worker.run(max_jobs=6), timeout=10)
     assert peak == 2
@@ -511,7 +515,7 @@ async def test_sweep_spares_long_running_job_of_live_worker(backend, make_job, s
         worker_id=live.id,
     )
     # A second job claimed by a live async worker through the real claim path, then aged.
-    claimed_job = await make_job()
+    claimed_job = await make_job(allow_parallel=True)
     me = AsyncWorker(backend=backend, queues=["default"], poll_interval=0.01)
     await backend.aregister_worker(me.worker_id, {"node_id": "n", "pid": 1, "queues": []})
     claimed = await backend.aclaim_job(["default"], str(me.worker_id))
