@@ -926,10 +926,13 @@ def acks_late_worker_loss(run: Run):
 
 
 @scenario(
-    "MAINT-1", "MAINT-2", "QLOCK-3", multi=True, config={"WORKER_ALIVE_TIMEOUT": 1}, time_tol=3
+    "MAINT-1", "MAINT-2", "QLOCK-3", multi=True, config={"WORKER_ALIVE_TIMEOUT": 1}, time_tol=6
 )
 def remote_worker_lost(run: Run):
-    """A worker of another node goes silent: its job fails once the beat is 3 x the timeout old."""
+    """A worker of another node goes silent: its job fails once the beat is 3 x the timeout old.
+
+    The job's duration contains the start of the second worker's process, hence the tolerance.
+    """
     run.job("hit", "gated", allow_parallel=False)
     first = run.worker("w1", env={"NODE_ID": "another-node"})
     run.wait_event("start", "hit")
@@ -1142,11 +1145,12 @@ def unstorable_results(run: Run):
     run.job("nul_made", "odd_text", kwargs={"kind": "nul"}, max_retries=1)
     run.job("surrogate", "odd_text", kwargs={"kind": "surrogate"}, max_retries=1)
     run.job("bad_error", "odd_text", kwargs={"kind": "error"})
-    run.job("after", "ok", priority=-1)
     run.worker()
-    run.wait_done("after")
-    time.sleep(3)
+    run.wait_event("start", "bad_error")
+    time.sleep(5)  # a retry of any of them comes first, so that the order below is not a race
     run.wait_idle()
+    run.job("after", "ok")
+    run.wait_done("after")
     run.note("statuses", {k: run.row(k)["status"] for k in run.jobs})
 
 
