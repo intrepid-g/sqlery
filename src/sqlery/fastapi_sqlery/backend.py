@@ -639,6 +639,11 @@ class SQLAlchemyBackend(DatabaseBackend):
                 if session.exec(ready_sql.delete_entry_stmt(slot, job_id)).rowcount != 1:
                     session.commit()
                     continue
+                if dialect != "postgresql" and self._queue_locked(session, job, queue_locks):
+                    # The delete took SQLite's write lock, so this answer cannot change before
+                    # the commit: another worker took the queue since the check above (#72).
+                    session.rollback()  # the job stays ready
+                    continue
                 handle, outcome = self._start_attempt(session, dialect, job, attempt_worker, now)
                 if handle is None:
                     if outcome == "restore":
@@ -784,7 +789,7 @@ class SQLAlchemyBackend(DatabaseBackend):
         if session.bind is not None and session.bind.dialect.name == "postgresql":
             # Serialize the check with the claim per queue until this transaction ends; a busy
             # lock means another worker is claiming from this queue: skip, never wait.
-            # ponytail: SQLite takes no lock (as with tag limits); see core/claiming.py.
+            # SQLite has no such lock: the claim asks again once it holds the write lock.
             key = QUEUE_LOCK_PREFIX + job.queue_name
             got = session.exec(
                 text("SELECT pg_try_advisory_xact_lock(hashtext(:t))").bindparams(t=key)

@@ -771,7 +771,12 @@ def test_concurrent_claimers_get_distinct_jobs(mode):
 
 
 # ---- async claim paths ---------------------------------------------------------------------
-@pytest.fixture(params=["standalone-sqlite", pytest.param("standalone-pg", marks=needs_pg)])
+@pytest.fixture(
+    params=[
+        "standalone-sqlite",
+        pytest.param("standalone-pg", marks=[needs_pg, pytest.mark.postgres]),  # CI's PG rail
+    ]
+)
 def async_mode(request, tmp_path, monkeypatch):
     from sqlalchemy import text
 
