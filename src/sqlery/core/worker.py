@@ -396,13 +396,9 @@ class JobExecutor:
             # instead of clobbering the reclaiming worker's outcome.
             try:
                 output = serialize_result(result)
-                job = self.backend.mark_job_success(
-                    job.id,
-                    output=output,
-                    expected_version=expected_version,
-                    **attempt_kwargs(attempt, self.backend.mark_job_success),
-                    **job_kwargs(job, self.backend.mark_job_success),
-                )
+                # Old: one try only; a lost connection went straight to the parent, which
+                # stores the outcome but never runs on_success (#107)
+                job = self._mark_success(job, output, expected_version, attempt)
                 self.recorded = (True, output)
             except JobFencingError as e:
                 logger.warning(
@@ -500,6 +496,29 @@ class JobExecutor:
             return 1
         finally:
             _disarm_alarm()
+
+    def _mark_success(self, job, output, expected_version, attempt):
+        """Child: record a success; if the connection was lost, once more on a new one (#107).
+
+        A failure is recorded on a new connection too. Both tries carry the same fence, so
+        the outcome is stored once, and the caller runs ``on_success`` only when this returns.
+        """
+        mark = self.backend.mark_job_success
+        fences = {"expected_version": expected_version, **attempt_kwargs(attempt, mark)}
+        try:
+            return mark(job.id, output=output, **fences, **job_kwargs(job, mark))
+        except JobFencingError:
+            raise
+        except Exception as e:
+            if not is_connection_lost(e):
+                raise
+            logger.warning(
+                f"Job {job.id}: DB connection lost while recording its success ({e}); "
+                f"trying once more on a new connection"
+            )
+        discard_connections()
+        # Without ``job``: the failed try may have changed the object, so the row is read.
+        return mark(job.id, output=output, **fences)
 
     def _hand_over(self, outcome: "UnpersistedOutcome", error: BaseException) -> None:
         """Child: the connection is gone, so leave ``outcome`` for the supervisor to persist."""
