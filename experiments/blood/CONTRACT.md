@@ -35,3 +35,21 @@ Both cover the Django and standalone modes, on PostgreSQL and SQLite, and libSQL
 - The machine has 8 cores and is shared: timings taken while others run are noise. Do not report a speedup unless both sides did identical work, interleaved, with the spread shown.
 - Known failures on unmodified `main` on this machine: `test_hot_path_statements_172[pg]`, `test_prefork_wait_wakeup_170[pg-fork]`, and `test_r4_back_pressure_today_partition_not_dropped` while the local and UTC dates differ. Confirm against `main` before blaming either side.
 - Report what you ran and what it said. Say plainly what you did not run.
+
+## The engine (second phase)
+
+Three parts, built in parallel in separate worktrees, all following `spec/INVENTORY.md` (behavior) and `spec/BOUNDARY.md` (processes and protocol version 1):
+
+| Part | Where | Owns |
+|---|---|---|
+| Store | `experiments/blood/store/` | Every database operation of the native parent, as functions over `db.Conn`, named after the methods of `DatabaseBackend` and the modules they come from. Its queries are generated from `src/sqlery/sql/catalogue.json`; queries the catalogue lacks are added there, with their drift test, never written in Blood only |
+| Host | `src/sqlery/native/` | The Python host and job child: configuration frame, import, forking, user code, callbacks, the fallback that stores an outcome when the parent is gone, and the launcher that picks the engine |
+| Supervisor | `experiments/blood/engine/` | The native process: event loop, pipes, children, timeouts, revoke, pause, signals, waits, and the calls into the store at the right moments. It also owns the final integration |
+
+Decisions:
+
+- **Opt-in.** Without the setting (`WORKER_ENGINE`, environment `SQLERY_WORKER_ENGINE`, default `python`), nothing changes.
+- **No silent difference.** Where a project uses something the native engine cannot honor (receivers on sqlery's own Django models, a `WorkerProcess` subclass, database routers for sqlery's tables, a custom pool, and whatever else BOUNDARY.md lists), it is not run at half parity: the launcher logs why and uses the Python worker.
+- **Logs.** The native parent's log records go through the host into Python `logging`, under the same logger names and levels, so the project's handlers see them.
+- **Bugs.** `spec/BUGS.md` lists bugs of today's worker. Parity copies them for now. Keep each one in a single, named place that cites its id, since some will be fixed in Python and then here.
+- **The gate** is `python -m tests.engine_parity run --slow --candidate ...` in full, on every database, plus sqlery's own worker tests run against the native engine where they drive a worker process.
