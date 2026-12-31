@@ -189,7 +189,7 @@ priv fn Worker.shared(mut w: Worker, mut pending: Pending) -> (Option<store.Job>
         }
         w.look_idle()
     }
-    w.recover_retries()
+    w.recover_retries()?
     let job: Option<store.Job> = .None
     let trouble: Option<db.Error> = .None
     if w.may_claim() {
@@ -277,13 +277,23 @@ priv fn Worker.schedule(mut w: Worker, owned: Vec<str>) -> f64 needs { World } f
     wait
 }
 
-/// RETRY-8: retries whose worker died before it could make them.
-priv fn Worker.recover_retries(mut w: Worker) needs { World } {
+/// RETRY-8: retries whose worker died before it could make them. All in one savepoint, as in Python:
+/// an error that is only logged has still ended it, and then the whole pass fails.
+priv fn Worker.recover_retries(mut w: Worker) needs { World } fails { db.Error } {
     let now = monotonic()
     if w.set.recovery <= 0.0 { return }
     if w.last_recovery is .Some(t) { if now - t < w.set.recovery { return } }
     w.last_recovery = .Some(now)
-    let lost: Vec<store.Job> = try { w.lost_retries()? } catch {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    w.recover_each()
+    w.connected()?
+    w.db.leave()?
+}
+
+priv fn Worker.recover_each(mut w: Worker) needs { World } {
+    let lost: Vec<store.Job> = try { store.get_jobs_pending_retry(mut w.db, 60.0, 100)? } catch {
         e => {
             w.noted(e)
             w.log(WARNING, "Could not look for lost retries: ${e.message}")
@@ -294,8 +304,11 @@ priv fn Worker.recover_retries(mut w: Worker) needs { World } {
         let budget = store.retry_budget_left(job)
         let (_, shape) = if budget { w.policy(job.task_path) } else { (store.CrashPolicy { acks_late: false, reject_on_worker_lost: false, max_crash_requeues: 0 }, store.RetryShape {}) }
         try {
-            w.recover(job, budget, shape)?
-            if budget { w.log(WARNING, "Recovered lost retry for failed job ${job.id}") }
+            w.connected()?
+            if budget {
+                let _ = store.retry_job(mut w.db, job, shape)?
+                w.log(WARNING, "Recovered lost retry for failed job ${job.id}")
+            } else { store.settle_retry_pending(mut w.db, job.id)? }
         } catch {
             e => {
                 w.noted(e)
@@ -360,23 +373,6 @@ priv fn Worker.pause_read(mut w: Worker) -> Option<db.Timestamp> needs { World }
     let until = store.get_worker_paused_until(mut w.db, id)?
     w.db.leave()?
     until
-}
-
-priv fn Worker.lost_retries(mut w: Worker) -> Vec<store.Job> needs { World } fails { db.Error } {
-    w.connected()?
-    w.db.enter()?
-    errdefer w.db.abort()
-    let jobs = store.get_jobs_pending_retry(mut w.db, 60.0, 100)?
-    w.db.leave()?
-    jobs
-}
-
-priv fn Worker.recover(mut w: Worker, job: store.Job, budget: bool, shape: store.RetryShape) needs { World } fails { db.Error } {
-    w.connected()?
-    w.db.enter()?
-    errdefer w.db.abort()
-    if budget { let _ = store.retry_job(mut w.db, job, shape)? } else { store.settle_retry_pending(mut w.db, job.id)? }
-    w.db.leave()?
 }
 
 priv fn Worker.sweep_ready(mut w: Worker, owned: Vec<str>) needs { World } fails { db.Error } {
