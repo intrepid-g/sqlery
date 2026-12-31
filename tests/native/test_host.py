@@ -78,8 +78,42 @@ def test_refusal(start):
     rig = start(opened=False, **refuse("patch"))
     rig.expect(wire.HELLO)
     rig.send(wire.WELCOME, {"protocol": [1, 0], "pid": 1})
-    assert "WorkerProcess._heartbeat is patched" in rig.expect(wire.REFUSE)["reason"]
+    assert (
+        "replaces sqlery.core.worker.WorkerProcess._heartbeat" in rig.expect(wire.REFUSE)["reason"]
+    )
     assert rig.process.wait(10) == 3
+
+
+@pytest.mark.parametrize(
+    "given, expected",
+    [
+        ({}, ("prefork", None, None, 100)),
+        (
+            {
+                "SQLERY_WORKER_POOL": " Fork ",
+                "SQLERY_WORKER_MAX_TASKS_PER_CHILD": "7",
+                "SQLERY_WORKER_MAX_MEMORY_PER_CHILD": "1000",
+                "SQLERY_WORKER_DB_REUSE_MAX": "0",
+            },
+            ("fork", 7, 1000, None),
+        ),
+        ({"SQLERY_WORKER_MAX_TASKS_PER_CHILD": "7"}, ("prefork", 7, None, 7)),
+        (
+            {
+                "SQLERY_WORKER_POOL": "threads",
+                "SQLERY_WORKER_MAX_TASKS_PER_CHILD": "often",
+                "SQLERY_WORKER_MAX_MEMORY_PER_CHILD": "-1",
+                "SQLERY_WORKER_DB_REUSE_MAX": "x",
+            },
+            ("prefork", None, None, 100),
+        ),
+    ],
+)
+def test_pool_options(start, given, expected):
+    """CONF-3: from the environment, and a value that cannot be used falls back."""
+    settings = start(**given).config["settings"]
+    names = ("POOL", "MAX_TASKS_PER_CHILD", "MAX_MEMORY_PER_CHILD", "DB_REUSE_MAX")
+    assert tuple(settings[f"WORKER_{name}"] for name in names) == expected
 
 
 def test_an_invalid_frame_ends_the_host(rig):
