@@ -21,7 +21,8 @@
     }
 
     function time(iso) {
-        return new Date(iso).toLocaleString();
+        // With the zone: the lists beside the banner are in UTC.
+        return new Date(iso).toLocaleString(undefined, { timeZoneName: 'short' });
     }
 
     // A live region has to be in the page before its text changes.
@@ -143,7 +144,7 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const report = await response.json();
             failures = 0;
-            engines = new Map(report.workers.map((w) => [w.id, w]));
+            engines = new Map([...report.ended_workers, ...report.workers].map((w) => [w.id, w]));
             render(report);
             fill();
         } catch (error) {

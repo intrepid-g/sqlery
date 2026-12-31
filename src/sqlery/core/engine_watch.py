@@ -985,6 +985,7 @@ def build_report() -> dict:
         "crash_limit": crash_limit(),
         "crash_window_hours": crash_window_hours(),
         "workers": [],
+        "ended_workers": [],
         "alarms": [],
         "recent": [],
     }
@@ -996,10 +997,13 @@ def build_report() -> dict:
     for run in store.runs(since, MAX_RUNS):
         address = store.address(run.node_id, run.pid)
         row = rows.get(address)
-        if run.ended_at or row is None or address in seen:
+        if row is None or address in seen:
             continue
+        if run.ended_at and row.last_heartbeat and row.last_heartbeat > run.ended_at:
+            continue  # another process has the PID now
         seen.add(address)
-        out["workers"].append(
+        # A crashed worker's row stays in the worker lists: they must not call it Python.
+        out["ended_workers" if run.ended_at else "workers"].append(
             {
                 "id": str(row.id),
                 "name": worker_name(run),

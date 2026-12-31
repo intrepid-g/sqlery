@@ -448,6 +448,17 @@ def test_alembic_adds_what_the_models_say(server, tmp_path, monkeypatch):
             base.dispose()
 
 
+def test_a_crashed_native_worker_is_not_shown_as_python(watched):
+    """Its row stays in the worker lists, which call a worker without a record "Python"."""
+    run, reused = watched.worker(11), watched.worker(12)
+    for number, at in ((run, ew.utcnow()), (reused, watched.start - timedelta(hours=1))):
+        watched.store.update_run(number, ended_at=at, ended="crashed", exit_code=-9)
+    report = ew.build_report()  # worker 12 has beaten since: another process with that PID
+    assert report["workers"] == []
+    (shown,) = report["ended_workers"]
+    assert (shown["pid"], shown["engine"], shown["version"]) == (11, "native", "v1")
+
+
 # --- dashboards ---
 
 HOSTILE = "<img src=x onerror=alert(1)>"
@@ -519,6 +530,41 @@ def test_the_script_never_writes_html():
 
     script = ENGINE_SCRIPT.read_text()
     assert "innerHTML" not in script and "insertAdjacentHTML" not in script
+
+
+def test_the_script_shows_ended_workers_and_the_time_zone():
+    """The worker lists beside the banner are in UTC, the banner is in the reader's time."""
+    import shutil
+    import subprocess
+
+    from sqlery.fastapi_sqlery.app import ENGINE_SCRIPT
+
+    if not (node := shutil.which("node")):
+        pytest.skip("node is not installed")
+    page = """
+    const made = [];
+    const make = () => { const e = {style: {}, dataset: {}, textContent: '', kids: [],
+        setAttribute() {}, addEventListener() {}, querySelector() {},
+        append(...k) { e.kids.push(...k); }, prepend() {}, replaceChildren() {}};
+        made.push(e); return e; };
+    const box = make(); box.dataset.url = '/api';
+    global.window = {location: {origin: 'http://x'}}; global.setInterval = () => {};
+    global.document = {createElement: make, getElementById: () => box, querySelectorAll: () => [],
+        addEventListener() {}};
+    const alarm = {id: 1, title: 'T', message: 'm', advice: 'a', node: 'n', workers: ['w'],
+        started_at: '2026-12-31T20:25:13+00:00'};
+    const worker = {id: '7', engine: 'native', version: 'v1', reason: ''};
+    global.fetch = async () => ({ok: true, json: async () => (
+        {workers: [], ended_workers: [worker], alarms: [alarm], recent: []})});
+    require(process.argv[1]);
+    setTimeout(() => console.log(JSON.stringify([window.sqleryEngineLabel('7'),
+        made.map((e) => e.textContent).find((t) => t.startsWith('Since'))])), 50);
+    """
+    out = subprocess.run([node, "-e", page, str(ENGINE_SCRIPT)], capture_output=True, text=True,
+                         timeout=30, env={"TZ": "America/New_York", "LANG": "en_US.UTF-8"})
+    label, since = json.loads(out.stdout)
+    assert label == "Native v1"
+    assert "3:25:13" in since and "EST" in since
 
 
 def test_standalone_dashboard(tmp_path, monkeypatch):
