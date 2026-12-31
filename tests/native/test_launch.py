@@ -130,6 +130,7 @@ COMMON = {
     "signal_handler": "the project handles the signal SIGHUP",
     "timer": "a timer is running",
     "backend": "a custom backend",
+    "backend_object": "Backend.claim_job on the backend object",
     "bad_setting": "setting WORKER_POLL_INTERVAL is str 'often'",
     "bad_limits": "setting TAG_CONCURRENCY_LIMITS",
     "bad_crash_cap": "checking the project failed (ValueError",
@@ -143,7 +144,7 @@ DJANGO = {
     "any_model_receiver": "a pre_delete receiver of",
     "connection_receiver": "a connection_created receiver, native_refuse._noop",
     "wrapper": "execute_wrapper",
-    "column": "columns added to QueuedJob",
+    "column": "replaces sqlery.django_sqlery.models.QueuedJob (its table)",
 }
 
 
@@ -243,17 +244,11 @@ def test_every_replacement_is_noticed(project):
 
 def test_every_module_beside_a_worker_is_classified(project):
     """A new module of sqlery is either reproduced by the engine or called by it."""
-    code = (
-        "import json, sys\n"
-        "from sqlery.core import worker_runner as w; w.setup_project()\n"
-        "from sqlery.native import child, host, originals, refusals\n"
-        "refusals.first(['default'])\n"
-        "print(json.dumps([[m for m in sys.modules if m.partition('.')[0] == 'sqlery'],"
-        " sorted(originals.imported_later(sys.argv[1]))]))"
-    )
     known = {*originals.REPRODUCED["django"], *originals.REPRODUCED["standalone"]}
     assert not known & set(originals.CALLED)
-    loaded, later = json.loads(run(project, "-c", code, project[0]).stdout)
+    done = run(project, str(PROJECT / "native_modules.py"))
+    assert done.returncode == 0, done.stderr
+    loaded, later = json.loads(done.stdout.rsplit("=>", 1)[1])
     for modules in (loaded, later):
         new = set(modules) - known - set(originals.CALLED)
         assert [m for m in sorted(new) if not m.startswith("sqlery.native")] == []
@@ -327,9 +322,9 @@ def test_workers_of_the_daemon(project, method):
         "from sqlery.core import worker_runner, worker_pool; worker_runner.setup_project()\n"
         "from sqlery.compat import get_backend\n"
         "from pathlib import Path\n"
-        f"worker_pool.WorkerPoolManager._get_log_dir = lambda self: Path({str(log)!r})\n"
         f"os.makedirs({str(log)!r})\n"
         "pool = worker_pool.WorkerPoolManager(1, ['default'], get_backend())\n"
+        f"pool._get_log_dir = lambda: Path({str(log)!r})\n"
         "print('PID', pool.spawn_worker().pid); time.sleep(8); pool.reap_children()\n"
         "print('LEFT', len(pool._child_processes))"
     )

@@ -47,9 +47,7 @@ class Project:
             env["SQLERY_WORKER_BOOTSTRAP"] = "native_refuse:apply"
         with open(self.folder / "err", "a") as err:
             command = [sys.executable, "-m", "sqlery.native", *options]
-            worker = subprocess.Popen(
-                command, env=env, stderr=err, start_new_session=True, **popen
-            )
+            worker = subprocess.Popen(command, env=env, stderr=err, start_new_session=True, **popen)
         self.workers.append(worker)
         return worker
 

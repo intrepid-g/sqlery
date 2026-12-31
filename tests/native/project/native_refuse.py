@@ -45,6 +45,12 @@ def backend():
     compat._backend = Mine()
 
 
+def backend_object():
+    from sqlery.compat import get_backend
+
+    get_backend().claim_job = _noop
+
+
 def bad_setting():
     _set("WORKER_POLL_INTERVAL", "often")
 
@@ -204,6 +210,14 @@ def wrapper():
     from django.db import connection
 
     connection.execute_wrappers.append(_noop)
+
+
+def session():
+    """A session set up for good, as a lock that only one worker may hold."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1")
 
 
 def column():

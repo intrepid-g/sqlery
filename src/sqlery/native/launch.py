@@ -114,7 +114,7 @@ def _not_reproducible(environment: dict[str, str]) -> str | None:
     return None
 
 
-def _why_python(queues: list[str], max_jobs: int, environment: dict[str, str]) -> str | None:
+def _why_python(queues: list[str], max_jobs: int, given: dict[str, str]) -> str | None:
     """The first reason to keep the Python worker."""
     if max_jobs:
         return "max_jobs"
@@ -124,9 +124,10 @@ def _why_python(queues: list[str], max_jobs: int, environment: dict[str, str]) -
     try:
         for reason in _process():
             return reason
-        if not is_django_mode() and (reason := _not_reproducible(environment)):
+        if not is_django_mode() and (reason := _not_reproducible({**os.environ, **given})):
             return reason
-        return refusals.first(queues)
+        with given_variables(given):
+            return refusals.first(queues)
     except Exception as e:  # whatever a reader stumbles over, the Python worker judges it
         return f"checking the project failed ({type(e).__name__}: {e})"
 
@@ -260,8 +261,7 @@ def run_native_engine(
         return None
     given = environment or {}
     path, reason = _binary()
-    with given_variables(given):
-        reason = reason or _why_python(queues, max_jobs, {**os.environ})
+    reason = reason or _why_python(queues, max_jobs, given)
     if reason is None:
         logger.info(f"Worker engine: native, {path}")
         reason = _become_engine(path, queues, configured_logging, given)

@@ -299,9 +299,9 @@ def _time(value, times: dict) -> str | None:
 
 def read_row(job_id: int, config: dict) -> dict | None:
     """The job's row, from the live table or else from history, in the protocol's types."""
-    from sqlery.core.models import QueuedJob
+    from sqlery.sql import catalogue
 
-    columns = [c.name for c in QueuedJob.__table__.columns if c.name not in _WEBHOOK]
+    columns = list(catalogue()["columns"]["standalone"]["queued_job"])
     if config["mode"] == "django":
         columns += _WEBHOOK
     pg = config["database"]["engine"] == "postgresql"
@@ -592,7 +592,14 @@ def check_database(database: dict) -> None:
 
 
 def set_up_project() -> None:
-    """The ordinary Python backend needs the project too. The native parent does not."""
+    """The ordinary Python backend needs the project too. The native parent does not.
+
+    So its start-up is shorter by this import. Leave out what Django mode has no use for, to come
+    closer: the scenarios measure the time from the start of the process to the first claim.
+    """
+    if "DJANGO_SETTINGS_MODULE" in os.environ:
+        for package in ("sqlalchemy", "sqlmodel", "fastapi", "boto3"):
+            sys.modules[package] = None  # as if it were not installed
     from sqlery.core import worker_runner
     from sqlery.native.host import run_bootstrap
 

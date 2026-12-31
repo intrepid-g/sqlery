@@ -37,6 +37,9 @@ def _code() -> Iterator[str]:
         from ..fastapi_sqlery.backend import SQLAlchemyBackend as own
     if backend is not own:
         yield f"a custom backend, {backend.__module__}.{backend.__qualname__}"
+    for name, value in vars(get_backend()).items():
+        if callable(value) and hasattr(own, name):
+            yield f"the project replaces {own.__qualname__}.{name} on the backend object"
     found = list(originals.replaced("django" if is_django_mode() else "standalone"))
     if found:
         more = f" and {len(found) - 5} more" if len(found) > 5 else ""

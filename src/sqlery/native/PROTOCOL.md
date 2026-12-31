@@ -6,24 +6,65 @@ Examples that both sides test against are in `tests/native/frames/`: one JSON fi
 
 ## 1. Starting
 
-**The parent** is started by sqlery's launcher with `exec`, so its PID is the PID of the process the user, the pool or systemd started. It has no arguments. Its environment is the user's, plus:
+The project is imported once. sqlery's launcher, a Python process that has it imported and has checked it, forks: the **fork becomes the host**, and the **process itself becomes the parent** with `execve`, so its PID is the PID of the process the user, the pool or systemd started, and the host is its child.
+
+```
+launcher (PID n) --fork--> host (PID m, child of n), waits for `welcome`
+        |
+        +--execve(binary)--> parent (PID n), one end of the socket pair on an inherited descriptor
+```
+
+### What the binary receives
+
+**Arguments**: none (`argv[0]` is its path).
+
+**Environment**: the user's, plus:
 
 | Variable | Content |
 |---|---|
+| `SQLERY_ENGINE_HOST` | `<fd>,<pid>`, two decimal numbers: the descriptor (above 2) of the parent's end of an `AF_UNIX` `SOCK_STREAM` socket pair, and the PID of the host that holds the other end |
 | `SQLERY_WORKER_QUEUES` | JSON list of the queues to serve. The `queues` setting of the `config` frame is the resolved value; use that |
-| `SQLERY_ENGINE_HOST_ARGV` | JSON list: the command that starts the host, for example `["/venv/bin/python", "-m", "sqlery.native.host"]`. Without it: `["python3", "-m", "sqlery.native.host"]` |
-| `SQLERY_ENGINE_SYS_PATH`, `SQLERY_ENGINE_LOGGING`, `SQLERY_WORKER_BOOTSTRAP` | For the host. Pass them on as they are |
+| `SQLERY_ENGINE_HOST_ARGV` | JSON list: the command that starts a **fresh** host, for example `["/venv/bin/python", "-m", "sqlery.native.host"]`. Without it: `["python3", "-m", "sqlery.native.host"]` |
+| `SQLERY_ENGINE_SYS_PATH`, `SQLERY_ENGINE_LOGGING`, `SQLERY_WORKER_BOOTSTRAP` | For a fresh host. Pass them on as they are |
 
-The launcher is a Python process: SIGPIPE arrives **ignored** (Python does that and `exec` keeps it), other dispositions are the default and the signal mask is empty. Ignore SIGPIPE yourself anyway: `EPIPE` is part of this protocol. stderr is the user's; the stderr markers go there.
+**First things to do**, before anything can fork:
 
-**The host** is started by the parent with exactly that command, the parent's own environment and working directory, and
+1. Read `SQLERY_ENGINE_HOST`, remove it from the environment, set `FD_CLOEXEC` and `O_NONBLOCK` on the descriptor. It is the only descriptor the launcher adds; it arrives **without** close-on-exec and blocking.
+2. Read `hello` and go on as in section 3. `hello` is usually there already. `hello.pid` equals `<pid>`.
+3. If the variable is missing (the binary was started by hand), start a fresh host, below.
 
-- `SQLERY_ENGINE_FDS=<read>,<write>`: decimal descriptors above 2. For the host both numbers are the **same** descriptor, one end of an `AF_UNIX` `SOCK_STREAM` socket pair;
-- stdin `/dev/null`; stdout and stderr are the parent's own;
-- an empty signal mask and default signal dispositions (a parent that uses `signalfd` must reset the mask of what it starts);
+**Descriptors**: 0, 1 and 2 are the worker's. Python opens everything close-on-exec, so nothing else of the launcher arrives. What a caller of the worker had left open for it, or C code of the project has opened without close-on-exec, is still open, in the host as well, as today. Leave it alone.
+
+**Signals**: Python ignores SIGPIPE and SIGXFSZ, and `execve` keeps that. SIGINT, SIGTERM, SIGUSR1 and SIGCHLD are at their default. The mask is the one the worker was started with, normally empty; the launcher blocks all signals only from just before the fork until just before `execve`. A signal that arrived in between is delivered then and ends the process, as it ends the Python worker at that point; the host sees the channel close and ends. Install your handlers early. Ignore SIGPIPE yourself anyway: `EPIPE` is part of this protocol.
+
+**Group and session**: those of the worker, for the parent and the host alike. Do not call `setsid` or `setpgid`. Children have groups of their own.
+
+**Children of the process** (`waitpid`): the host is one. A process may have others that it did not start: `exec worker` in a shell script keeps the script's background jobs, and the project may have started a program at import. Wait for the host's PID and not for any process, or ignore PIDs you do not know.
+
+**Database**: no connection is open in either process.
+
+### The host
+
+**The forked host** ignores SIGINT, SIGTERM and SIGUSR1 from its first instruction (they stay blocked until it does): a Ctrl-C reaches the whole foreground group, and only the parent decides what it means. It has closed the parent's end of the pair. Its standard input, output and error are the worker's. It has the launcher's `sys.argv`, environment and logging, and none of the variables above, so user code sees what it sees in a Python worker.
+
+**A fresh host** is started by the parent, only when the host has died, has broken the protocol, or was never there. It imports the project again. It gets exactly the command in `SQLERY_ENGINE_HOST_ARGV`, the parent's environment and working directory, and
+
+- `SQLERY_ENGINE_FDS=<read>,<write>`: decimal descriptors above 2. For the host both numbers are the **same** descriptor, one end of a socket pair;
+- standard input, output and error of the parent, **not** `/dev/null`;
+- the parent's process group, the signal mask the parent was started with, and default signal dispositions (a parent that uses `signalfd` must reset the mask of what it starts);
 - no other inherited descriptor above 2: open everything close-on-exec.
 
-The host sets close-on-exec on its descriptor and removes `SQLERY_ENGINE_FDS`, `_HOST_ARGV`, `_SYS_PATH` and `_LOGGING` from its environment, so user code never sees them. It ignores SIGINT, SIGTERM and SIGUSR1: a Ctrl-C reaches the whole foreground group, and only the parent decides what it means. It lives until its socket closes.
+It sets close-on-exec on its descriptor, ignores the same signals and removes `SQLERY_ENGINE_FDS`, `_HOST`, `_HOST_ARGV`, `_SYS_PATH` and `_LOGGING` from its environment.
+
+Either host lives until its socket closes. If the parent has closed it and waits, the host returns to the start point, and the project's exit handlers (`atexit`) run, once, as at the end of a Python worker. If the parent has died, they do not run, as today.
+
+### When the engine does not start
+
+- The launcher's checks find a reason: no fork happens, one log line says why, the Python worker runs.
+- `fork` fails, `execve` fails, or a thread is running that Python does not know and that its library does not stop for a fork: the launcher closes the channel, waits up to 2 s for the host to end (then SIGKILL) and reaps it, restores the signal mask, logs the reason, and the Python worker runs in the same process. The project's exit handlers do not run in that host.
+- The binary starts and then ends by itself: that is the end of the worker, whatever its status. The host sees the channel close and ends.
+
+### Children
 
 **Children** are forked by the host on request. Each has two pipes of its own, created by the parent, whose child ends travel to the host with the `spawn` frame. The parent closes its copies of the child ends as soon as `spawn` is sent.
 
@@ -70,7 +111,7 @@ The parent's descriptors are non-blocking; those of host and child are blocking.
 
 ## 3. Host channel
 
-**Opening.** The host sends `hello` before it imports the project, waits for `welcome`, then prepares (section 7), then sends `config` or `refuse`. The parent sends nothing but `welcome` and `log` before `config`. Importing a project may take long: the parent puts no limit on it, but answers signals meanwhile.
+**Opening.** The host sends `hello` first, waits for `welcome`, then sends `config` or `refuse`. A fresh host imports the project between `welcome` and `config` (section 7); the forked one has it and answers at once. The parent sends nothing but `welcome` and `log` before `config`. Importing a project may take long: the parent puts no limit on it, but answers signals meanwhile.
 
 `hello`
 
@@ -91,7 +132,7 @@ A parent that does not speak the host's major closes the socket, writes `sqlery 
 
 `config`: section 6. Sent exactly once per host. A host started later (section 8) sends it again; the parent keeps the values of the first.
 
-`refuse`: `reason` (string). The project uses something the native engine cannot honor. The launcher has checked the same list before, so this is a change in between. The host exits 3; the parent logs `sqlery.native: <reason>` to stderr and exits 1.
+`refuse`: `reason` (string). Only a fresh host sends it: the project uses something the native engine cannot honor. The launcher has checked the same list before, so this is a change in between. The host exits 3; the parent logs `sqlery.native: <reason>` to stderr and exits 1.
 
 **Children.**
 
@@ -152,7 +193,7 @@ A task that cannot be imported gives the global values, as today. Never an error
 
 The host makes a `LogRecord` with that logger, level, time and the parent's PID, and hands it to the logger if it is enabled for the level. A handler that raises is `logging`'s business and never ends the host. Records that cannot be delivered (no host) go to the parent's stderr, warnings and above. The parent may skip records below the level `config.log_levels` gives for the logger. The stderr markers (LOOP-6) are not log records; the parent writes them itself.
 
-**Closing.** The parent stops its children first (section 5), then closes the socket. The host then exits 0; the parent waits up to 2 s for it, then SIGKILL.
+**Closing.** The parent stops its children first (section 5), then closes the socket. The host then runs the project's exit handlers and exits; its status does not matter. The parent stays alive and waits for it, up to 2 s, then SIGKILL. (The host tells a clean stop from the parent's death by the parent still being there.)
 
 ## 4. Child channel
 
@@ -329,10 +370,12 @@ It holds the database password. It exists only on the socket: never in arguments
 
 Settings that only Python reads (`LOG_TASK_ARGUMENTS`, `WEBHOOK_*`, `TASK_ACKS_LATE` and its two companions, which arrive through `policy`) are not sent. `PG_*_TIMEOUT_MS` and `SQLITE_*` are inside `database.setup`. `DB_RETRY_MAX_ATTEMPTS` and `DB_RETRY_BACKOFF_BASE` have no reader today: the decorator uses 3 and 0.1 whatever they say, so they are constants.
 
-## 7. What the host does at start
+## 7. What a fresh host does at start
+
+The forked host does only step 5: the launcher has done the others.
 
 1. `sys.path` as the launcher had it.
-2. Django: `django.setup()`. Standalone: the function of `SQLERY_WORKER_BOOTSTRAP=package.module:function`, if set, then `initialize(SQLERY_DATABASE_URL, enable_daemon=False)` when that variable is set (START-1, B8). The schema is **not** created or upgraded here: the launcher has done it in the same way as today, just before.
+2. Django: `django.setup()`. Standalone: the function of `SQLERY_WORKER_BOOTSTRAP=package.module:function`, if set, then `initialize(SQLERY_DATABASE_URL, enable_daemon=False)` when that variable is set (START-1, B8). The schema is **not** created or upgraded here: the launcher has done it in the same way as today.
 3. Logging as the start point does it today (START-8), with the parent's PID in the file name.
 4. The refusal list, then `config`.
 5. All database connections the import left open are dropped. From here on the host has none.
@@ -359,10 +402,12 @@ Settings that only Python reads (`LOG_TASK_ARGUMENTS`, `WEBHOOK_*`, `TASK_ACKS_L
 | Host and parent end | | as "parent ends" |
 | Database unreachable | keep the outcome, reconnect, then `stored` with `callbacks: false` | waits. A revoke or the safety net may still end it |
 
-A host that ends before `config` is a start-up failure: the parent exits 1. If a later host ends before `config`, wait as after a lost database (`DB_RECONNECT_BACKOFF_*`) and start another.
+If the forked host ends before `config`, that is a start-up failure: the parent exits 1. If a fresh host ends before `config`, wait as after a lost database (`DB_RECONNECT_BACKOFF_*`) and start another.
 
 ## Changes from BOUNDARY.md
 
+- The host is a fork of the launcher; the parent starts one itself only to replace it. This keeps the project's import at one, as today.
+- The host's standard input is the worker's, not `/dev/null`: a job reads the same input as today.
 - The host's channel is one socket pair instead of two pipes: it must carry the children's descriptors.
 - `hello` comes before the import and before `config`: the versions are agreed before the password is sent. `mode` moved to `config`.
 - `welcome` has no `worker_id`, `node_id` or limits: the host does not use the first two, and the limits are part of the version.
@@ -375,8 +420,24 @@ A host that ends before `config` is a start-up failure: the parent exits 1. If a
 
 ## Visible differences from the Python worker
 
-They follow from the split itself, so the parity harness reports them for any parent that speaks this protocol:
+They follow from the split itself. The parity harness reports only the first:
 
 - `crash_commit_child`: a child killed while its outcome waits for the database. Today the outcome dies with the child and the job is failed or requeued. Here the parent already has it and stores it, without callbacks (section 8, "after `outcome`, before `done`").
-- `crash_import_child`, `crash_import_both`: after a crash the task's policy is read by importing its module, today in the worker process, here in the host. A module that records its PID at import shows another one.
-- The project is imported twice before the first claim: by the launcher, which checks it, and by the host. Start-up is longer by one import.
+- After a crash the task's policy is read by importing its module, today in the worker process, here in the host. Both are the process that forks the children, but a module first imported then sees the host's PID and not the worker's.
+- `os.getppid()` in a job is the host's PID and not the worker's.
+- After a host has died, the project is imported once more, in the fresh host. `sys.argv` there is the host's own, and its environment has `SQLERY_WORKER_QUEUES` and what the worker command was told by its arguments (`SQLERY_WORKER_POOL` and its like, `SQLERY_DATABASE_URL`).
+- Functions registered with `os.register_at_fork` run once more, for the host.
+- A program that the project started at import stays a child of the worker and not of the host. (`multiprocessing` children, which complain about that, make the launcher refuse.)
+- `KEEP_PG_CONNECTION_ACROSS_FORK` decides whether today's Django worker opens a new PostgreSQL session after each fork. The native parent always keeps its session. A job sees no difference, since a child has its own session either way; the server's log shows fewer connections. What can be seen is a session that the project opened at import and that the setting keeps alive (an advisory lock, `SET ROLE`): the launcher refuses then. Without the setting that session ends at the first fork today and at the start of the engine here.
+
+## Replaced code and constants
+
+The parent contains the logic of the modules listed in `originals.py` (`REPRODUCED`) and does not call them. After the project is set up, the launcher compares every function, method, class, constant, argument default, decorator and import of those modules with the original, and keeps the Python worker, with one log line naming what differs, if the project has replaced any. `originals.json` holds the constants and defaults **the binary must have built in**, such as `sqlery.core.worker` `WorkerProcess.WAIT_TICK_MAX`; a test fails when a constant changes and the file does not. Functions of the standard library, Django, SQLAlchemy and psycopg that the reproduced code calls by name are checked too.
+
+Not detected:
+
+- a replacement made after the check: at run time in the host, or in a job;
+- a method replaced on a class of Django, SQLAlchemy or psycopg (as Sentry does with Django's cursor) and not in sqlery;
+- a function of a third-party package replaced by a class or function that claims, by its `__module__`, to belong to the package, if it is not a plain Python function;
+- the variables in `originals.STATE`, which change while sqlery runs;
+- a method replaced on an object instead of a class, except on the backend.

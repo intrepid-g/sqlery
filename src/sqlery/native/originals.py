@@ -40,6 +40,7 @@ _SHARED = (
     "sqlery.contract.database",
     "sqlery.contract.dead_worker_reaper",
     "sqlery.contract.lease_holder",
+    "sqlery.contract.queue_lock",
     "sqlery.contract.retry_policy",
     "sqlery.contract.tag_limits",
     "sqlery.contract.worker",
@@ -126,6 +127,7 @@ CALLED = {
     "sqlery.dashboard.router": "dashboard",
     "sqlery.dashboard.throughput": "dashboard",
     "sqlery.django_sqlery": "names of the public API",
+    "sqlery.django_sqlery._executor_impl": "nobody but old imports",
     "sqlery.django_sqlery.apps": "django.setup() has run it",
     "sqlery.django_sqlery.decorators": "the project's code",
     "sqlery.django_sqlery.friendly_name": "admin",
@@ -225,31 +227,6 @@ class Definition:
             elif op.opname == "POP_TOP" and not whole:
                 module = None
         return stored - set(self.imports)
-
-
-def imported_later(mode: str) -> set[str]:
-    """The modules of sqlery that the reproduced ones import, also inside their functions."""
-    out = set()
-    for name in REPRODUCED[mode]:
-        module = importlib.import_module(name)
-        package = name if hasattr(module, "__path__") else name.rpartition(".")[0]
-        for code in _codes(definition(name).code):
-            consts: list = []
-            for op in dis.get_instructions(code):
-                if op.opname in ("LOAD_CONST", "LOAD_SMALL_INT"):
-                    consts.append(op.argval)
-                elif op.opname == "IMPORT_NAME":
-                    origin = _absolute(op.argval, consts[-2], package)
-                    if origin.partition(".")[0] == "sqlery":
-                        out |= {origin, *(f"{origin}.{name}" for name in consts[-1] or ())}
-    return {name for name in out if _is_module(name)}
-
-
-def _is_module(name: str) -> bool:
-    try:
-        return importlib.util.find_spec(name) is not None
-    except ModuleNotFoundError:  # its parent is a module, not a package
-        return False
 
 
 def _codes(code: types.CodeType) -> Iterator[types.CodeType]:
@@ -433,7 +410,9 @@ def _table(cls: Any) -> str | None:
         managers = [_named(type(manager)) for manager in options.managers]
         return encode((options.db_table, columns, list(options.ordering), managers))
     table = getattr(cls, "__table__", None)
-    return None if table is None else encode((table.name, [column.name for column in table.columns]))
+    return (
+        None if table is None else encode((table.name, [column.name for column in table.columns]))
+    )
 
 
 def _retryable(module: Any) -> tuple:
@@ -548,7 +527,9 @@ def replaced(mode: str) -> Iterator[str]:
 #: manifest, so another value is a replaced one.
 _FOLLOWS = {
     "sqlery.core.db_resilience": {"_RETRYABLE_EXC": _retryable},
-    "sqlery.core.scheduler": {"_PSYCOPG_AVAILABLE": lambda module: bool(sys.modules.get("psycopg"))},
+    "sqlery.core.scheduler": {
+        "_PSYCOPG_AVAILABLE": lambda module: bool(sys.modules.get("psycopg"))
+    },
     "sqlery.core.worker": {"_psycopg_available": lambda module: module._psycopg is not None},
 }
 

@@ -116,14 +116,18 @@ def main():
             if kind == "value" and type(value).__module__ in KNOWN:
                 continue
             for new in replacements(kind, value):
-                type.__setattr__(owner, last, new) if isinstance(owner, type) else setattr(
-                    owner, last, new
+                (
+                    type.__setattr__(owner, last, new)
+                    if isinstance(owner, type)
+                    else setattr(owner, last, new)
                 )
                 tried += 1
                 if not noticed(module, path):
                     missed.append(f"{module_name}.{path} ({kind})")
-                type.__setattr__(owner, last, value) if isinstance(owner, type) else setattr(
-                    owner, last, value
+                (
+                    type.__setattr__(owner, last, value)
+                    if isinstance(owner, type)
+                    else setattr(owner, last, value)
                 )
         known = {*own.functions, *own.classes, *own.data, *own.imports}
         for name in vars(module):

@@ -51,6 +51,8 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "makes_no_partitions": ("partitions_premade",),
     "never_repairs_ready_queue": ("ready_queue_repair", "stranded_finished_job"),
     "fires_cron_twice": ("cron_fires_once",),
+    "reads_policy_in_helper": ("crash_import_child", "crash_import_both"),
+    "imports_before_fork": ("crash_import_child",),
 }
 
 

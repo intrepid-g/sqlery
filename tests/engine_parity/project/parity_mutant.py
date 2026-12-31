@@ -478,6 +478,48 @@ def fires_cron_twice():
     _wrap(Scheduler, "_enqueue_for_scheduled_task", twice)
 
 
+@mutant
+def reads_policy_in_helper():
+    """After a crash, imports the task in a process that only does that."""
+    import json
+    import os
+
+    from sqlery.core import liveness
+
+    def elsewhere(resolve):
+        def policy(task_path=None):
+            read_end, write_end = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.write(write_end, json.dumps(resolve(task_path)).encode())
+                os._exit(0)
+            os.close(write_end)
+            with os.fdopen(read_end) as answer:
+                result = tuple(json.load(answer))
+            os.waitpid(pid, 0)
+            return result
+
+        return policy
+
+    _wrap(liveness, "resolve_crash_policy", elsewhere)
+
+
+@mutant
+def imports_before_fork():
+    """Imports the task in the worker process before it starts the child."""
+    from sqlery.core.utils import import_task
+    from sqlery.core.worker import WorkerProcess
+
+    def early(execute):
+        def wrapped(self, job):
+            import_task(job.task_path)
+            return execute(self, job)
+
+        return wrapped
+
+    _wrap(WorkerProcess, "_execute_claimed", early)
+
+
 def main() -> None:
     name = sys.argv[1]
     from sqlery.core import worker_runner

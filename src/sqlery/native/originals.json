@@ -484,6 +484,9 @@
   "MAINTENANCE_INTERVAL_DEFAULT_MINUTES": "5",
   "SWEEP_STEPS": "tuple('zombies_failed', 'dead_workers', 'partitions')"
  },
+ "sqlery.contract.queue_lock": {
+  "UNREGISTERED_HOLDER_GRACE_SECONDS": "60"
+ },
  "sqlery.contract.retry_policy": {
   "BACKOFF_BASE": "2",
   "RETRY_PENDING_PREFIX": "'retry_pending'",
