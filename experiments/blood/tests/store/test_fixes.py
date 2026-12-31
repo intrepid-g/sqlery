@@ -18,7 +18,7 @@ CLAIM = {"queues": ["q"], "worker_id": ME}
 @pytest.mark.parametrize("end", ["success", "failed"])
 def test_dependents_wait_for_the_retry(cell, waiting, end):
     p = cell.begin()
-    p.job(1, max_retries=1)
+    p.job(1, max_retries=1, retry_backoff=3600)  # its retry is not due until the test says so
     p.do("claim", **CLAIM)
     child = p.job(2, dependencies=[1], ready=waiting == "ready")
     if waiting == "blocked":
