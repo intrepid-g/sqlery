@@ -35,7 +35,7 @@ from sqlery.core.retry import (
     shape_retry_delay,
 )
 from sqlery.contract.zombie_sweep import pid_probe_applies
-from sqlery.core.claiming import get_node_id
+from sqlery.core.claiming import QUEUE_LOCK_PREFIX, get_node_id
 from sqlery.core.ready import SLOTS
 from sqlery.core.signals import task_retry
 from sqlery.core.utils import describe_task_args
@@ -306,6 +306,20 @@ class TaskExecutor:
             job, lambda q: backend.queue_lock_holders(q, exclude_job_id=job.id)
         )
 
+    def _may_claim(self, job):
+        """``can_execute_job`` for a caller that claims the job in the same transaction (#85).
+
+        For a serial job it first takes its queue's lock, as every other claim does: on
+        PostgreSQL two processes would else both find the queue free and run a job each.
+        False also if another process holds that lock, that is, is claiming from the queue.
+        """
+        from sqlery.compat import get_backend
+
+        if not job.allow_parallel:
+            if get_backend().acquire_tag_locks([QUEUE_LOCK_PREFIX + job.queue_name]) is False:
+                return False
+        return self.can_execute_job(job)
+
     def execute_job(self, job):
         """Execute a single queued job.
 
@@ -323,14 +337,16 @@ class TaskExecutor:
             logger.info(f"Job {job.id} already marked as running, proceeding with execution")
         else:
             # Check concurrency (for direct execute_job calls outside run_queue_workers)
-            if not self.can_execute_job(job):
-                logger.info(
-                    f"Job {job.id} ({job.task_path}) already running elsewhere, skipping"
-                )
-                return job
+            # Old: check and mark_running() each in a transaction of its own (#85)
+            with write_atomic():
+                if not self._may_claim(job):
+                    logger.info(
+                        f"Job {job.id} ({job.task_path}) already running elsewhere, skipping"
+                    )
+                    return job
 
-            # Mark as running (for non-atomic direct calls)
-            job.mark_running()
+                # Mark as running (for non-atomic direct calls)
+                job.mark_running()
 
         try:
             # Set up timeout if specified
@@ -597,7 +613,7 @@ class TaskExecutor:
                 job = queued_jobs.first() if queued_jobs.exists() else None
 
                 # Check concurrency BEFORE marking as running
-                if job is not None and not self.can_execute_job(job):
+                if job is not None and not self._may_claim(job):
                     logger.info(
                         f"Job {job.id} in queue '{job.queue_name}' blocked by running job "
                         f"(allow_parallel={job.allow_parallel}) - leaving queued, worker exiting"
@@ -933,7 +949,7 @@ class TaskExecutor:
             job = queued_jobs.first()
 
             # Check concurrency BEFORE marking as running
-            if not self.can_execute_job(job):
+            if not self._may_claim(job):
                 logger.info(
                     f"Job {job.id} in queue '{job.queue_name}' blocked by running job "
                     f"(allow_parallel={job.allow_parallel}) - leaving queued"
