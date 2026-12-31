@@ -1,0 +1,15 @@
+{
+  "type": "stored",
+  "code": 34,
+  "from": "parent",
+  "to": "child",
+  "body": {
+    "result": "rejected",
+    "error_type": "django.db.utils.DataError",
+    "error": "PostgreSQL text fields cannot contain NUL (0x00) bytes",
+    "cause": {
+      "type": "psycopg.DataError",
+      "text": "PostgreSQL text fields cannot contain NUL (0x00) bytes"
+    }
+  }
+}

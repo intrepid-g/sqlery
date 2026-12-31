@@ -1,0 +1,10 @@
+{
+  "type": "spawned",
+  "code": 6,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "id": 1,
+    "pid": 4250
+  }
+}

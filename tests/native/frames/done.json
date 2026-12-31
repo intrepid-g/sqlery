@@ -1,0 +1,11 @@
+{
+  "type": "done",
+  "code": 36,
+  "from": "child",
+  "to": "parent",
+  "body": {
+    "exit": 1,
+    "recycle": false,
+    "peak_kib": null
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "type": "returned",
+  "code": 12,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "id": 2,
+    "error": null
+  }
+}

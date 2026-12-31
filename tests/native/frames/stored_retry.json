@@ -1,0 +1,13 @@
+{
+  "type": "stored",
+  "code": 34,
+  "from": "parent",
+  "to": "child",
+  "body": {
+    "result": "stored",
+    "retry_id": 814692263582544999,
+    "created_at": "2026-03-01T09:30:00.700000+00:00",
+    "existed": false,
+    "staged": false
+  }
+}

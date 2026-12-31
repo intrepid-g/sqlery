@@ -1,0 +1,11 @@
+{
+  "type": "exited",
+  "code": 7,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "pid": 4250,
+    "status": 9,
+    "code": 1
+  }
+}
