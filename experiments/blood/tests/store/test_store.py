@@ -516,3 +516,12 @@ def test_rotation(cell):
     finished_with_retry(p, 20)
     p.do("retry", job_id=20)
     claim_all(p)
+
+
+@pytest.mark.parametrize("count", [40, 2000])
+def test_a_delay_beyond_the_calendar(cell, count):
+    p = cell.begin()
+    finished_with_retry(p, 1, retry_count=count, max_retries=9999)
+    answers = [s.send({"op": "retry", "job_id": 1})["result"] for s in p.sides]
+    assert all("error" in a for a in answers), answers
+    p.do("pending_retry")

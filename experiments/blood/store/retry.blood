@@ -277,7 +277,7 @@ pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.N
     }
     let delay = retry_delay(s.config, job, shape)
     let next = job.retry_count + 1
-    let due = later(db.Timestamp.now(), delay)
+    let due = later_within(db.Timestamp.now(), delay)?
     // B10: the ttl is lost.
     let spec = Spec {
         task_path: job.task_path.clone(), kwargs: dict_json(job.kwargs),

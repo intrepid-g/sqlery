@@ -82,7 +82,7 @@ priv fn enqueue_for(mut s: Store, t: Task) -> Option<Made> needs { db.Native, st
         }
         let made = create_job(mut s, spec_of(t))?
         if t.kind == "interval" && t.interval > 0 {
-            let _ = q(mut s, "schedule.set_next_run", [("next_run_at", .Time(later(db.Timestamp.now(), t.interval.to_f64()))), ("task_id", .Int(t.id))])?
+            let _ = q(mut s, "schedule.set_next_run", [("next_run_at", .Time(later_within(db.Timestamp.now(), t.interval.to_f64())?)), ("task_id", .Int(t.id))])?
         } else if t.kind == "once" {
             let _ = q(mut s, "schedule.finish", [("task_id", .Int(t.id))])?
         }

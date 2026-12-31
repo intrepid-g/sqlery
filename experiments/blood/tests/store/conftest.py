@@ -31,6 +31,9 @@ JSON_COLUMNS = {"kwargs", "tags", "retry_intervals", "meta", "dependencies", "ru
 RANDOM = re.compile(r"\d{16,}")  # the id of a job the store made
 
 
+INJECTED = re.compile(r"[^:]*\bboom\b.*")  # a failure a test injects, as each driver words it
+
+
 class Side:
     """One database and the process that works on it."""
 
@@ -92,7 +95,7 @@ class Side:
     def connect(self):
         if self.engine == "postgres":
             return psycopg.connect(self.where, autocommit=True, options="-c timezone=UTC")
-        return sqlite3.connect(self.where, timeout=20, isolation_level=None)
+        return sqlite3.connect(self.where, timeout=20, isolation_level=None, check_same_thread=False)
 
     def tables(self):
         with_partitions = "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition"
@@ -254,7 +257,7 @@ class Pair:
         python, blood = (s.send(request) for s in self.sides)
         if op in ("success", "failed"):  # the worker sends these itself
             python["webhooks"] = [w for w in python["webhooks"] if w[0] != args["job_id"]]
-        assert ("error" in python["result"]) == fails, f"{request}: {python['result']}"
+        assert fails is None or ("error" in python["result"]) == fails, f"{request}: {python['result']}"
         wrong = self.compare(python, blood)
         assert not wrong, f"{request}\n" + "\n".join(wrong) + f"\npython: {python}\nblood: {blood}"
         return python["result"].get("ok")
@@ -264,7 +267,7 @@ class Pair:
         if "error" in python["result"] and "error" in blood["result"]:  # the texts of two drivers differ
             python["result"] = blood["result"] = {}
         for answer in (python, blood):  # of a logged error only the first line is the same text
-            answer["log"] = [[n, level, m.split("\n")[0]] for n, level, m in answer["log"]]
+            answer["log"] = [[n, level, INJECTED.sub("boom", m.split("\n")[0])] for n, level, m in answer["log"]]
         rows = same(self.sides[0].dump(), self.sides[1].dump(), "rows")
         python, blood = named_all(python, self.sides[0]), named_all(blood, self.sides[1])
         return wrong + same(python, blood, "answer") + rows

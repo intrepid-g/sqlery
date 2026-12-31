@@ -211,4 +211,17 @@ priv fn seconds(s: Store, a: db.Timestamp, b: db.Timestamp) -> f64 needs { db.Na
 priv fn iso(s: Store, t: db.Timestamp, now: bool) -> str needs { db.Native } { (try s.times.isoformat(t, now)) .ok() ?? t.isoformat() }
 
 /// A moment `seconds` later, as `timedelta(seconds=...)` rounds it.
-priv fn later(t: db.Timestamp, seconds: f64) -> db.Timestamp { db.Timestamp { us: t.us + std.f64.round_ties_even(seconds * 1_000_000.0).to_i64() } }
+priv fn later(t: db.Timestamp, seconds: f64) -> db.Timestamp {
+    // As `timedelta(seconds=…)`: whole seconds exactly, only the fraction is rounded.
+    let whole = std.f64.trunc(seconds)
+    db.Timestamp { us: t.us + whole.to_i64() * 1_000_000 + std.f64.round_ties_even((seconds - whole) * 1_000_000.0).to_i64() }
+}
+
+/// `later`, refusing what Python's datetime cannot hold.
+priv fn later_within(t: db.Timestamp, seconds: f64) -> db.Timestamp fails { db.Error } {
+    if !(seconds < 300_000_000_000.0 && seconds > -60_000_000_000.0) { fail wrong("date value out of range") }
+    let out = later(t, seconds)
+    // 9999-12-31T23:59:59.999999
+    if out.us > 253_402_300_799_999_999 { fail wrong("date value out of range") }
+    out
+}
