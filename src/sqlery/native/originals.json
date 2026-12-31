@@ -1125,6 +1125,8 @@
  },
  "sqlery.core.models": {
   "DaemonLease (its table)": "tuple(<sqlalchemy.sql.elements.quoted_name>, list('queue_name', 'daemon_id', 'node_id', 'pid', 'acquired_at', 'expires_at', 'version'))",
+  "EngineAlarm (its table)": "tuple(<sqlalchemy.sql.elements.quoted_name>, list('id', 'kind', 'key', 'node_id', 'details', 'started_at', 'ended_at'))",
+  "EngineRun (its table)": "tuple(<sqlalchemy.sql.elements.quoted_name>, list('id', 'node_id', 'pid', 'process_start', 'pid_space', 'queues', 'engine', 'version', 'reason', 'started_at', 'told_at', 'ended_at', 'ended', 'exit_code'))",
   "JOB_ALL_TABLE": "<sqlalchemy.sql.schema.Table>",
   "JOB_COLUMNS": "list('id', 'task_path', 'kwargs', 'queue_name', 'priority', 'status', 'parent_job_id', 'retry_count', 'max_retries', 'retry_backoff', 'allow_parallel', 'timeout_seconds', 'worker_pid', 'child_pid', 'job_name', <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, 'on_success_path', 'on_failure_path', 'ttl', 'result_ttl', 'failure_ttl', 'version', 'runs', 'scheduled_task_id', 'worker_id', 'created_at', 'scheduled_at', 'started_at', 'finished_at', 'duration_seconds', 'output', 'error', 'traceback', 'termination_reason')",
   "JobAll (its table)": "tuple(<sqlalchemy.sql.elements.quoted_name>, list(<sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>))",
@@ -2207,6 +2209,18 @@
     ]
    ]
   ],
+  "WorkerPoolManager._note_end": [
+   [
+    [
+     "",
+     [
+      "False"
+     ],
+     {},
+     {}
+    ]
+   ]
+  ],
   "WorkerPoolManager.stop_all_workers": [
    [
     [
@@ -3053,6 +3067,13 @@
   "DaemonLease (its table)": "tuple('sqlery_daemon_lease', list('queue_name', 'daemon_id', 'node_id', 'pid', 'acquired_at', 'expires_at'), list(), list('django.db.models.manager.Manager'))",
   "DaemonLease.acquired_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "DaemonLease.expires_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "EngineAlarm (its table)": "tuple('sqlery_engine_alarm', list('id', 'kind', 'key', 'node_id', 'details', 'started_at', 'ended_at'), list(), list('django.db.models.manager.Manager'))",
+  "EngineAlarm.ended_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "EngineAlarm.started_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "EngineRun (its table)": "tuple('sqlery_engine_run', list('id', 'node_id', 'pid', 'process_start', 'pid_space', 'queues', 'engine', 'version', 'reason', 'started_at', 'told_at', 'ended_at', 'ended', 'exit_code'), list(), list('django.db.models.manager.Manager'))",
+  "EngineRun.ended_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "EngineRun.started_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
+  "EngineRun.told_at": "<sqlery.django_sqlery.timezone._AwareAttribute>",
   "INTERVAL_UNIT_CHOICES": "list(tuple('seconds', 'Seconds'), tuple('minutes', 'Minutes'), tuple('hours', 'Hours'), tuple('days', 'Days'), tuple('weeks', 'Weeks'))",
   "JobAll": "sqlery.django_sqlery.models.JobAll",
   "JobAttempt (its table)": "tuple('sqlery_job_attempt', list('id', 'job_id', 'token', 'worker_id', 'worker_pid', 'child_pid', 'claimed_at', 'finished_at', 'outcome', 'node_id'), list(), list('django.db.models.manager.Manager'))",
@@ -3522,7 +3543,7 @@
   ]
  },
  "sqlery.django_sqlery.settings": {
-  "DEFAULTS": "dict('ENABLE_MIDDLEWARE_TRIGGER': True, 'CHECK_INTERVAL_SECONDS': 60, 'SCHEDULER_JITTER_SECONDS': 0, 'SCHEDULER_RECHECK_INTERVAL': 10, 'KEEP_PG_CONNECTION_ACROSS_FORK': False, 'DEFAULT_QUEUE': 'default', 'DEFAULT_PRIORITY': 0, 'AUTO_TRIGGER_WORKER': False, 'USE_DJANGO_TASKS': True, 'EXECUTION_MODE': 'auto', 'MAX_JOBS_PER_RUN': 100, 'TRIGGER_MODE': 'middleware', 'SUBPROCESS_TRIGGER_LOG': None, 'SUBPROCESS_JOBS_PER_PROCESS': 1, 'SUBPROCESS_IDLE_LINGER_S': 0, 'MAX_SUBPROCESS_WORKERS': 2, 'SUBPROCESS_SLOT_DIR': None, 'INTERNAL_BASE_URL': None, 'INTERNAL_SECRET': None, 'SIGNATURE_MAX_AGE': 5, 'INTERNAL_ALLOWED_IPS': list('127.0.0.1', '::1'), 'EVENTBRIDGE_LAMBDA_ARN': None, 'EVENTBRIDGE_BUS_NAME': 'default', 'AWS_REGION': None, 'ENABLE_DAEMON': False, 'DAEMON_CHECK_INTERVAL': 10, 'MAX_WORKERS_PER_NODE': None, 'WORKER_HEARTBEAT_INTERVAL': 5, 'WORKER_POLL_INTERVAL': 5, 'WORKER_ALIVE_TIMEOUT': 30, 'WORKER_QUEUES': list('high', 'default', 'low'), 'WORKER_POOL': 'prefork', 'WORKER_MAX_TASKS_PER_CHILD': None, 'WORKER_MAX_MEMORY_PER_CHILD': None, 'WORKER_DB_REUSE_MAX': None, 'WORKER_ENGINE': 'python', 'WORKER_START_METHOD': 'fork', 'WORKER_PRELOAD_MODULES': None, 'TASK_ACKS_LATE': False, 'TASK_REJECT_ON_WORKER_LOST': False, 'MAX_CRASH_REQUEUES': 3, 'DB_RECONNECT_BACKOFF_BASE': 0.5, 'DB_RECONNECT_BACKOFF_MAX': 30, 'QUEUE_PRIORITIES': dict('high': 100, 'default': 50, 'low': 10), 'ENABLE_REGISTRIES': True, 'REGISTRY_RETENTION': dict('finished': 7, 'failed': 30, 'started': 1, 'canceled': 7, 'scheduled': 30, 'deferred': 30), 'AUTO_CLEANUP_REGISTRIES': True, 'JOB_RETENTION': dict('success_max_age_days': 7, 'failed_max_age_days': 30, 'success_max_count': 10000, 'failed_max_count': 5000, 'default_max_age_days': 30, 'default_max_count': 10000), 'AUTO_CLEANUP_JOBS': True, 'CLEANUP_INTERVAL_HOURS': 24, 'DEFAULT_TIMEOUT_SECONDS': 600, 'DEFAULT_MAX_RETRIES': 0, 'DEFAULT_RETRY_BACKOFF': 1.0, 'DEFAULT_ALLOW_PARALLEL': False, 'TAG_CONCURRENCY_LIMITS': dict(), 'TAG_RATE_LIMITS': dict(), 'ALLOWED_TASK_MODULES': None, 'SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS': 1, 'DB_RETRY_MAX_ATTEMPTS': 3, 'DB_RETRY_BACKOFF_BASE': 0.1, 'SQLITE_BUSY_TIMEOUT_MS': 5000, 'SQLITE_WAL_MODE': True, 'PG_STATEMENT_TIMEOUT_MS': 30000, 'PG_LOCK_TIMEOUT_MS': 10000, 'PG_IDLE_IN_TRANSACTION_TIMEOUT_MS': 60000, 'PG_XMIN_AGE_DEGRADED_SECONDS': 300, 'PG_DEAD_TUPLE_RATIO_DEGRADED': 0.5, 'PG_DEAD_TUPLE_MIN': 10000, 'PG_SLOT_XID_AGE_DEGRADED': 5000000, 'PG_LIVE_PARTITION_STUCK_DEGRADED_SECONDS': 900, 'READY_ROTATION_ENABLED': False, 'READY_ROTATION_INTERVAL': 60, 'READY_ROTATION_DRAIN_BATCH': 1000, 'READY_ROTATION_LAG_DEGRADED_SECONDS': 0, 'SQLERY_PG_NOTIFY': False)",
+  "DEFAULTS": "dict('ENABLE_MIDDLEWARE_TRIGGER': True, 'CHECK_INTERVAL_SECONDS': 60, 'SCHEDULER_JITTER_SECONDS': 0, 'SCHEDULER_RECHECK_INTERVAL': 10, 'KEEP_PG_CONNECTION_ACROSS_FORK': False, 'DEFAULT_QUEUE': 'default', 'DEFAULT_PRIORITY': 0, 'AUTO_TRIGGER_WORKER': False, 'USE_DJANGO_TASKS': True, 'EXECUTION_MODE': 'auto', 'MAX_JOBS_PER_RUN': 100, 'TRIGGER_MODE': 'middleware', 'SUBPROCESS_TRIGGER_LOG': None, 'SUBPROCESS_JOBS_PER_PROCESS': 1, 'SUBPROCESS_IDLE_LINGER_S': 0, 'MAX_SUBPROCESS_WORKERS': 2, 'SUBPROCESS_SLOT_DIR': None, 'INTERNAL_BASE_URL': None, 'INTERNAL_SECRET': None, 'SIGNATURE_MAX_AGE': 5, 'INTERNAL_ALLOWED_IPS': list('127.0.0.1', '::1'), 'EVENTBRIDGE_LAMBDA_ARN': None, 'EVENTBRIDGE_BUS_NAME': 'default', 'AWS_REGION': None, 'ENABLE_DAEMON': False, 'DAEMON_CHECK_INTERVAL': 10, 'MAX_WORKERS_PER_NODE': None, 'WORKER_HEARTBEAT_INTERVAL': 5, 'WORKER_POLL_INTERVAL': 5, 'WORKER_ALIVE_TIMEOUT': 30, 'WORKER_QUEUES': list('high', 'default', 'low'), 'WORKER_POOL': 'prefork', 'WORKER_MAX_TASKS_PER_CHILD': None, 'WORKER_MAX_MEMORY_PER_CHILD': None, 'WORKER_DB_REUSE_MAX': None, 'WORKER_ENGINE': 'python', 'NATIVE_ENGINE_CRASH_LIMIT': 10, 'NATIVE_ENGINE_CRASH_WINDOW_HOURS': 24, 'WORKER_START_METHOD': 'fork', 'WORKER_PRELOAD_MODULES': None, 'TASK_ACKS_LATE': False, 'TASK_REJECT_ON_WORKER_LOST': False, 'MAX_CRASH_REQUEUES': 3, 'DB_RECONNECT_BACKOFF_BASE': 0.5, 'DB_RECONNECT_BACKOFF_MAX': 30, 'QUEUE_PRIORITIES': dict('high': 100, 'default': 50, 'low': 10), 'ENABLE_REGISTRIES': True, 'REGISTRY_RETENTION': dict('finished': 7, 'failed': 30, 'started': 1, 'canceled': 7, 'scheduled': 30, 'deferred': 30), 'AUTO_CLEANUP_REGISTRIES': True, 'JOB_RETENTION': dict('success_max_age_days': 7, 'failed_max_age_days': 30, 'success_max_count': 10000, 'failed_max_count': 5000, 'default_max_age_days': 30, 'default_max_count': 10000), 'AUTO_CLEANUP_JOBS': True, 'CLEANUP_INTERVAL_HOURS': 24, 'DEFAULT_TIMEOUT_SECONDS': 600, 'DEFAULT_MAX_RETRIES': 0, 'DEFAULT_RETRY_BACKOFF': 1.0, 'DEFAULT_ALLOW_PARALLEL': False, 'TAG_CONCURRENCY_LIMITS': dict(), 'TAG_RATE_LIMITS': dict(), 'ALLOWED_TASK_MODULES': None, 'SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS': 1, 'DB_RETRY_MAX_ATTEMPTS': 3, 'DB_RETRY_BACKOFF_BASE': 0.1, 'SQLITE_BUSY_TIMEOUT_MS': 5000, 'SQLITE_WAL_MODE': True, 'PG_STATEMENT_TIMEOUT_MS': 30000, 'PG_LOCK_TIMEOUT_MS': 10000, 'PG_IDLE_IN_TRANSACTION_TIMEOUT_MS': 60000, 'PG_XMIN_AGE_DEGRADED_SECONDS': 300, 'PG_DEAD_TUPLE_RATIO_DEGRADED': 0.5, 'PG_DEAD_TUPLE_MIN': 10000, 'PG_SLOT_XID_AGE_DEGRADED': 5000000, 'PG_LIVE_PARTITION_STUCK_DEGRADED_SECONDS': 900, 'READY_ROTATION_ENABLED': False, 'READY_ROTATION_INTERVAL': 60, 'READY_ROTATION_DRAIN_BATCH': 1000, 'READY_ROTATION_LAG_DEGRADED_SECONDS': 0, 'SQLERY_PG_NOTIFY': False)",
   "get_setting": [
    [
     [
@@ -4395,7 +4416,7 @@
   ]
  },
  "sqlery.sql": {
-  "CATALOGUE_PATH": "<pathlib.PosixPath>",
+  "CATALOGUE_PATH": "<pathlib._local.PosixPath>",
   "_TOKEN": "re('(?<!:):(?P<name>[a-z_][a-z0-9_]*)(?P<list>\\\\[\\\\])?(?P<cast>::(?:TIMESTAMP WITH TIME ZONE|[A-Z]+))?|\\\\{(?P<columns>[a-z_]+)\\\\.\\\\*\\\\}|\\\\{(?P<repeat>[a-z_]+)\\\\}', 32)",
   "_WRITTEN": "tuple('identifier', 'literal')",
   "catalogue": [
@@ -4414,6 +4435,8 @@
  },
  "sqlery.tables": {
   "DAEMON_LEASE": "'sqlery_daemon_lease'",
+  "ENGINE_ALARM": "'sqlery_engine_alarm'",
+  "ENGINE_RUN": "'sqlery_engine_run'",
   "JOB_ALL": "'sqlery_job_all'",
   "JOB_ATTEMPT": "'sqlery_job_attempt'",
   "JOB_BLOCKED": "'sqlery_job_blocked'",

@@ -90,7 +90,7 @@ def test_without_strict_the_python_worker_runs(project):
             lambda: "starting (queues=" in (folder / "err").read_text()
             and (folder / "err").read_text()
         )
-        assert text.count("there is no engine binary at /nowhere") == 1
+        assert text.count("cannot run here: there is no engine binary at /nowhere") == 1
     finally:
         process.terminate()
         process.wait(30)

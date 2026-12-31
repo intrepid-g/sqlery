@@ -89,6 +89,10 @@ DEFAULTS = {
     # "python", or "native" for the engine in sqlery.native (falls back to python, with a log
     # line, for what it cannot run). SQLERY_WORKER_ENGINE overrides it.
     "WORKER_ENGINE": "python",
+    # After this many crashes of the native engine on one node within the window, its workers go
+    # back to Python until a reset or another engine version (0 = never). SQLERY_<name> overrides.
+    "NATIVE_ENGINE_CRASH_LIMIT": 10,
+    "NATIVE_ENGINE_CRASH_WINDOW_HOURS": 24,
     # #163: "fork" (Celery) forks daemon workers from a launcher that preloaded the task
     # modules, so they share that memory; "spawn" starts each as a fresh interpreter.
     "WORKER_START_METHOD": "fork",

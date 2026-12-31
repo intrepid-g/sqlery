@@ -32,6 +32,11 @@ class StandaloneConfig(Config):
             # "python", or "native" for the engine in sqlery.native (falls back to python, with
             # a log line, for what it cannot run). SQLERY_WORKER_ENGINE overrides it.
             'WORKER_ENGINE': 'python',
+            # After this many crashes of the native engine on one node within the window, its
+            # workers go back to Python until a reset or another engine version (0 = never).
+            # SQLERY_<name> overrides.
+            'NATIVE_ENGINE_CRASH_LIMIT': 10,
+            'NATIVE_ENGINE_CRASH_WINDOW_HOURS': 24,
             'WORKER_MAX_TASKS_PER_CHILD': None,
             'WORKER_MAX_MEMORY_PER_CHILD': None,
             'WORKER_DB_REUSE_MAX': None,

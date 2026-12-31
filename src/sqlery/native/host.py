@@ -351,10 +351,12 @@ def run_forked(fd: int, queues: list[str], worker: int, given: dict[str, str]) -
             with launch.given_variables(given):
                 host.configure(queues)
             host.serve()
-            if not _is_ending(worker):
+            if not _report_end(worker):
                 return  # to the start point: exit handlers of the project run as today
             code = 0
     except wire.ChannelClosed:  # before the engine started: the launcher goes on in Python
+        if _is_ending(worker):  # or the engine has died at once
+            _report_end(worker)
         code = 0
     except wire.ProtocolError as e:
         logger.error(f"The worker engine broke the protocol: {e}")
@@ -379,6 +381,20 @@ def _is_ending(worker: int) -> bool:
     return fields[0] in "ZX" or bool(int(fields[6]) & 0x4)
 
 
+def _report_end(worker: int) -> bool:
+    """Tell the alarms how the engine ended (#97): this process is the only sure witness.
+
+    Returns:
+        Whether it died, and did not stop cleanly.
+    """
+    ending = _is_ending(worker)
+    from ..core.engine_watch import note_end_from_host
+
+    note_end_from_host(worker, ending)
+    launch._discard_connections()
+    return ending
+
+
 def main() -> int:
     """Run a fresh host; the exit code."""
     ignore_signals()
@@ -394,6 +410,7 @@ def main() -> int:
         if not host.open() or not host.prepare(configure_logging):
             return EXIT_REFUSED
         host.serve()
+        _report_end(host._parent_pid)
     except wire.ChannelClosed:
         pass
     except wire.ProtocolError as e:
