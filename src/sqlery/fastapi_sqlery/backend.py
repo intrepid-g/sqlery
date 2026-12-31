@@ -3173,6 +3173,36 @@ class SQLAlchemyBackend(DatabaseBackend):
             session.commit()
             return True
 
+    def release_unstarted_claims(self, worker_id: str, since: datetime) -> list:
+        """See ``DatabaseBackend.release_unstarted_claims``."""
+        owner = self._attempt_worker_id(worker_id)
+        if owner is None:
+            return []
+        released = []
+        with self._get_session() as session:
+            dialect = session.bind.dialect.name if session.bind is not None else ""
+            unstarted = (
+                JobAttempt.worker_id == owner,
+                JobAttempt.finished_at.is_(None),
+                JobAttempt.child_pid.is_(None),
+                JobAttempt.claimed_at >= since,
+            )
+            found = session.exec(select(JobAttempt.id, JobAttempt.job_id).where(*unstarted)).all()
+            for attempt_id, job_id in found:
+                job = lean.first(session, "job.by_id", QueuedJob, job_id=job_id)
+                # Closing this one attempt is the arbiter, as in release_job.
+                closed = session.execute(
+                    update(JobAttempt)
+                    .where(JobAttempt.id == attempt_id, *unstarted)
+                    .values(finished_at=datetime.now(UTC), outcome=OUTCOME_ABANDONED)
+                    .execution_options(synchronize_session=False)
+                ).rowcount
+                if closed and job is not None and job.status == "queued":
+                    ready_sql.write_ready(session, dialect, [job])
+                    released.append(job_id)
+            session.commit()
+        return released
+
     def count_abandoned_attempts(self, job_id: int) -> int:
         with self._get_session() as session:
             rows = dict(session.exec(attempt_sql.abandoned_counts_stmt([job_id])).all())
