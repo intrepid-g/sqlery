@@ -51,7 +51,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | QLOCK-1 | `allow_parallel=False`: not claimed while another job of the queue runs. It is the default for `enqueue()`. | `core/claiming.py:88-107`, `fastapi_sqlery/backend.py:783-802` |
 | QLOCK-2 | An `allow_parallel=True` job is never held back, but while it runs it does hold back serial ones. | `core/claiming.py:88-107` |
 | QLOCK-3 | A holder counts only while alive: worker row fresh within `WORKER_ALIVE_TIMEOUT`, or no longer than the job's own time limit without a row. | `django_sqlery/backend.py:1563-1591`, `fastapi_sqlery/backend.py:2531-2534` |
-| QLOCK-4 | After the claim the parent checks again and releases the job if it lost a race (ready entry back, attempt `abandoned`), then waits. S on SQLite re-checks under the write lock; D does not **(B9)**. | `core/worker.py:812-820`, `django_sqlery/backend.py:1853-1869` |
+| QLOCK-4 | After the claim the parent checks again and releases the job if it lost a race (ready entry back, attempt `abandoned`), then waits. On SQLite the claim itself checks under the write lock (S again after it has the lock, D because it takes the lock first). | `core/worker.py:812-820`, `django_sqlery/backend.py:1853-1869` |
 | TAG-1 | `TAG_CONCURRENCY_LIMITS`: at most N running jobs with the tag. | `core/claiming.py:110-138`, `fastapi_sqlery/backend.py:804-844` |
 | TAG-2 | `TAG_RATE_LIMITS` (`"60/m"`, `"2/6s"`): at most N attempts claimed within the period. | `core/claiming.py:141-185`, `core/utils.py:135-197` |
 | TAG-3 | A limit stored in `sqlery_tag_lock.concurrency_limit` overrides the setting. | `core/tag_limits.py:46-68` |
@@ -60,7 +60,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | DEP-1 | A job with unfinished dependencies has no ready entry; `sqlery_job_blocked` has one row per open dependency. Finishing a dependency releases it. | `django_sqlery/ready.py:208-230`, `django_sqlery/ready.py:266-303`, `fastapi_sqlery/backend.py:2821-2843` |
 | DEP-2 | A failed or cancelled dependency fails the dependent (`Dependency failed: job <id>`, reason `dependency_failed`). | `django_sqlery/models.py:1474-1512`, `core/ready.py:199-245` |
 | DEP-3 | A dependency that does not exist fails the dependent. | `core/ready.py:199-245` |
-| DEP-4 | A dependency that failed but owes a retry: D fails the direct dependents at the first failed attempt; S keeps them waiting for the retry **(B3)**. | `django_sqlery/models.py:1163-1268`, `core/ready.py:199-245` |
+| DEP-4 | A dependency that failed but owes a retry: the dependents wait for the retry, and the last attempt decides. | `django_sqlery/models.py:1163-1268`, `core/ready.py:199-245` |
 | DEP-5 | `meta.canvas.pass_result` (`single` or `list`) puts the dependencies' results before the arguments; read in the child. | `core/execution.py:145-159` |
 | DEP-6 | Failure spreads transitively. | `django_sqlery/models.py:1474-1512` |
 
@@ -170,7 +170,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | SCHED-7 | Jitter: `SCHEDULER_JITTER_SECONDS` (D), `scheduler_jitter_seconds` (S). | `core/scheduler.py:243-255` |
 | MAINT-1 | The leader, right after winning and then every `PARTITION_MAINTENANCE_INTERVAL_MINUTES` (5): fails or requeues jobs whose worker is gone (PID, row, status, beat older than 3 x the alive timeout). | `core/maintenance.py:54-73`, `core/daemon.py:883-964`, `contract/zombie_sweep.py` |
 | MAINT-2 | Marks worker rows `dead` when they were silent for `WORKER_ALIVE_TIMEOUT` or their local process is gone (blind in D with `NODE_ID`, **B7**). | `core/worker_pool.py:219-290` |
-| MAINT-3 | PostgreSQL: creates partitions ahead (in S this fails, **B17**), drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
+| MAINT-3 | PostgreSQL: creates partitions ahead, drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
 | READY-1 | One entry per claimable queued job; every enqueue, requeue, cancel and finish keeps it so. | `core/ready_sql.py:75-98`, `django_sqlery/ready.py:97-116` |
 | READY-2 | One blocked row per open dependency, instead of an entry. | `django_sqlery/ready.py:208-230` |
 | READY-3 | Repair by the leader every `READY_QUEUE_SWEEP_INTERVAL` (60 s): entries restored, ghosts dropped, blocked jobs judged again, 200 at a time. | `core/scheduler.py:61-87`, `django_sqlery/ready.py:346-394` |
