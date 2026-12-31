@@ -305,10 +305,10 @@ finished_jobs = JobRegistry.objects.filter(
 )
 
 # Or use ORM queries
-from sqlery.models import QueuedJob
+from sqlery.models import JobHistory, QueuedJob
 
-running_jobs = QueuedJob.objects.filter(status='running')
-completed_jobs = QueuedJob.objects.filter(status='success')
+running_jobs = QueuedJob.objects.running()
+completed_jobs = JobHistory.objects.filter(status='success')
 ```
 
 ## Code Comparison Examples

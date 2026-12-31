@@ -448,7 +448,7 @@ WORKERS=$(python manage.py workers list 2>/dev/null | grep "Active Workers" | aw
 # Check pending jobs
 PENDING=$(python manage.py shell -c "
 from sqlery.models import QueuedJob
-print(QueuedJob.objects.filter(status='pending').count())
+print(QueuedJob.objects.waiting().count())
 " 2>/dev/null)
 
 # Report
@@ -621,28 +621,32 @@ spec:
 ```bash
 # Find jobs stuck in "running" state
 python manage.py shell -c "
-from sqlery.models import QueuedJob
+from sqlery.django_sqlery.models import JobAttempt
 from datetime import timedelta
 from django.utils import timezone
 
-stuck = QueuedJob.objects.filter(
-    status='running',
-    updated_at__lt=timezone.now() - timedelta(hours=1)
+# A job runs while it has an open attempt; its row keeps status='queued' meanwhile.
+stuck = JobAttempt.objects.filter(
+    finished_at__isnull=True,
+    claimed_at__lt=timezone.now() - timedelta(hours=1)
 )
-for job in stuck:
-    print(f'Job {job.id}: {job.task_path} - stuck for {timezone.now() - job.updated_at}')
+for attempt in stuck:
+    print(f'Job {attempt.job_id}: running for {timezone.now() - attempt.claimed_at}')
 "
 
 # Mark stuck jobs as failed
 python manage.py shell -c "
+from sqlery.django_sqlery.models import JobAttempt
 from sqlery.models import QueuedJob
 from datetime import timedelta
 from django.utils import timezone
 
-QueuedJob.objects.filter(
-    status='running',
-    updated_at__lt=timezone.now() - timedelta(hours=1)
-).update(status='failed', error='Stuck job - timed out')
+now = timezone.now()
+stuck = JobAttempt.objects.filter(finished_at__isnull=True, claimed_at__lt=now - timedelta(hours=1))
+count = QueuedJob.objects.filter(id__in=list(stuck.values_list('job_id', flat=True))).fail_running(
+    error='Stuck job - timed out', finished_at=now
+)
+print(f'Failed {count} stuck jobs')
 "
 ```
 
@@ -654,7 +658,7 @@ python manage.py shell -c "
 from sqlery.models import QueuedJob
 from django.db.models import Count
 
-backlog = QueuedJob.objects.filter(status='pending').values('queue_name').annotate(count=Count('id'))
+backlog = QueuedJob.objects.waiting().order_by().values('queue_name').annotate(count=Count('id'))
 for item in backlog:
     print(f\"{item['queue_name']}: {item['count']} pending\")
 "

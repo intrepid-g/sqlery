@@ -94,10 +94,11 @@ python manage.py workers cleanup
 ```bash
 # Check if job exceeded timeout
 python manage.py shell -c "
-from sqlery.models import QueuedJob
-job = QueuedJob.objects.get(id=YOUR_JOB_ID)
+from sqlery.models import JobAll
+job = JobAll.objects.get(id=YOUR_JOB_ID)  # live or finished
 print(f'Timeout: {job.timeout_seconds}')
-print(f'Duration: {(job.updated_at - job.started_at).total_seconds() if job.started_at else None}')
+print(f'Duration: {job.duration_seconds}')  # None until it has finished
+print(f'Error: {job.error}')
 "
 ```
 
@@ -106,16 +107,17 @@ print(f'Duration: {(job.updated_at - job.started_at).total_seconds() if job.star
 ```bash
 # Mark stuck jobs as failed (> 1 hour old)
 python manage.py shell -c "
+from sqlery.django_sqlery.models import JobAttempt
 from sqlery.models import QueuedJob
 from datetime import timedelta
 from django.utils import timezone
 
-stuck = QueuedJob.objects.filter(
-    status='running',
-    updated_at__lt=timezone.now() - timedelta(hours=1)
+now = timezone.now()
+stuck = JobAttempt.objects.filter(finished_at__isnull=True, claimed_at__lt=now - timedelta(hours=1))
+count = QueuedJob.objects.filter(id__in=list(stuck.values_list('job_id', flat=True))).fail_running(
+    error='Manually marked as failed - job stuck', finished_at=now
 )
-print(f'Found {stuck.count()} stuck jobs')
-stuck.update(status='failed', error='Manually marked as failed - job stuck')
+print(f'Failed {count} stuck jobs')
 "
 ```
 
@@ -304,7 +306,7 @@ DJANGO_SQL_JOBS = {
 # Check job queue
 python manage.py shell -c "
 from sqlery.models import QueuedJob
-for job in QueuedJob.objects.filter(status='pending')[:10]:
+for job in QueuedJob.objects.waiting()[:10]:
     print(f'Job {job.id}: queue={job.queue_name}')
 "
 ```

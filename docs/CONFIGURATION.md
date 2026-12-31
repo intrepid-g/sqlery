@@ -135,7 +135,7 @@ worker = Worker(
     queues=['default'],  # Queue names to process
     backend=backend
 )
-worker.work()  # Runs forever
+worker.run()  # Runs until SIGTERM / SIGINT
 ```
 
 ### Multiple Queues
@@ -151,34 +151,24 @@ worker = Worker(
 
 **Order matters**: Worker processes queues in order, giving priority to earlier queues.
 
-### Burst Mode
+### A Fixed Number of Jobs
 
-Process all available jobs then exit:
+Process some jobs, then exit:
 
 ```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    burst=True  # Exit when queue is empty
-)
-worker.work()
+worker = Worker(queues=['default'], backend=backend)
+worker.run(max_jobs=100)
 ```
-
-**Use cases**:
-- Cron jobs
-- One-time processing
-- Testing
 
 ### Poll Interval
 
 Control how often worker checks for new jobs:
 
 ```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    poll_interval=5.0  # Check every 5 seconds (default: 1.0)
-)
+# Django: a key of settings.DJANGO_SQL_JOBS. Standalone: set_config, before the worker starts.
+from sqlery.compat import set_config
+
+set_config('WORKER_POLL_INTERVAL', 1)  # Check every second (default: 5)
 ```
 
 **Trade-offs**:
@@ -189,35 +179,41 @@ worker = Worker(
 
 Customize worker identification:
 
-```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    worker_id='worker-prod-1'  # Custom ID
-)
+```bash
+export NODE_ID=prod-1  # the worker is then named worker_prod-1_<pid>
 ```
 
-**Default**: Auto-generated from hostname, PID, and timestamp.
+**Default**: the hostname. See `NODE_ID` in [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md).
 
 ### Async Worker
 
-Same options, async context:
+Runs `async` jobs in one event loop, up to `concurrency` at once:
 
 ```python
 import asyncio
-from sqlery import AsyncWorker
+from sqlery.compat import initialize
+from sqlery.core.async_worker import AsyncWorker
+from sqlery.fastapi_sqlery.async_backend import SQLAlchemyAsyncBackend
+from sqlery.fastapi_sqlery.database import get_async_engine
+
+DATABASE_URL = 'sqlite:///jobs.db'
 
 async def main():
+    initialize(database_url=DATABASE_URL)  # creates the tables
+    get_async_engine(DATABASE_URL)
     worker = AsyncWorker(
+        SQLAlchemyAsyncBackend(),
         queues=['default'],
-        backend=backend,
-        burst=False,
-        poll_interval=1.0
+        poll_interval=1.0,
+        concurrency=10,
     )
-    await worker.work()
+    await worker.run()  # Until SIGTERM / SIGINT; run(max_jobs=100) stops after 100 jobs
 
 asyncio.run(main())
 ```
+
+In Django mode pass `DjangoAsyncBackend()` (`sqlery.django_sqlery.async_backend`) instead; the two
+database calls are not needed.
 
 ### Worker Pool: prefork or fork-per-job
 
@@ -674,7 +670,7 @@ print(f"Stats: {stats}")
 ### Memory Issues
 
 **Solutions**:
-- Use burst mode for worker restarts
+- Set `WORKER_MAX_TASKS_PER_CHILD` or `WORKER_MAX_MEMORY_PER_CHILD` to recycle worker processes
 - Monitor task memory usage
 - Set reasonable timeouts
 - Clean up old jobs regularly
