@@ -435,6 +435,43 @@ def version_off_by_one():
     _wrap(backend, "mark_job_success", bump)
 
 
+@mutant
+def makes_no_partitions():
+    """Never creates partitions ahead."""
+    from sqlery.core import maintenance
+
+    maintenance.partition_tick = lambda backend: None
+
+
+@mutant
+def never_repairs_ready_queue():
+    """Skips the sweep that restores lost ready entries and settles stranded jobs."""
+    from sqlery.core.scheduler import Scheduler
+
+    Scheduler.maintain_ready_queue = lambda self, queue_names=None: {}
+
+
+@mutant
+def fires_cron_twice():
+    """Enqueues a due task twice."""
+    from sqlery.core.scheduler import Scheduler
+
+    def twice(enqueue):
+        def wrapped(self, task):
+            job = enqueue(self, task)
+            if job:
+                self.backend.create_job(
+                    task_path=job.task_path, kwargs=job.kwargs, queue_name=job.queue_name,
+                    priority=job.priority, scheduled_at=None, max_retries=0, retry_backoff=1.0,
+                    allow_parallel=True, timeout_seconds=None,
+                )  # fmt: skip
+            return job
+
+        return wrapped
+
+    _wrap(Scheduler, "_enqueue_for_scheduled_task", twice)
+
+
 def main() -> None:
     name = sys.argv[1]
     from sqlery.core import worker_runner

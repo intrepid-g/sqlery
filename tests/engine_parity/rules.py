@@ -7,7 +7,8 @@ Kinds:
 
 ``exact``       same value on both sides.
 ``json``        same JSON value; job ids inside are replaced by labels.
-``text``        same text after replacing job ids, PIDs, ages and worker names by labels.
+``text``        same text after replacing job ids, PIDs, ages, memory addresses and worker names by
+                labels, and the statement SQLAlchemy appends to its errors by one mark.
 ``traceback``   as ``text``; frames outside the user's project collapse to ``<engine frames>``.
 ``runs``        the run records: each field by the matching rule below.
 ``job``         a job id, replaced by its label (``A``; ``A>r1`` for its retry; ``task:T#1``).

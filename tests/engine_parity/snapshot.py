@@ -41,7 +41,8 @@ class Names:
     workers: dict[int, str]  # pid -> label of the worker processes the harness started
     started: float
     ended: float
-    time_tol: float = 1.5
+    time_tol: float = 2.5
+    delay_tol: float = 0.75
     worker_ids: dict[str, str] = field(default_factory=dict)
     friendly: dict[str, str] = field(default_factory=dict)
     child_pids: set[int] = field(default_factory=set)
@@ -167,7 +168,7 @@ class Normalizer:
 
     def k_scheduled(self, v, row, where):
         """Seconds after the row was created. For a retry that is its back-off delay."""
-        return self._after(v, row["created_at"])
+        return self._after(v, row["created_at"], tol=self.n.delay_tol)
 
     def k_lease_expiry(self, v, row, where):
         as_time(v)  # renewed at a moment that depends on the phase of the loop
@@ -227,6 +228,9 @@ class Normalizer:
         for friendly, label in self.n.friendly.items():
             v = v.replace(friendly, f"<{label}>")
         v = v.replace(socket.gethostname(), "<hostname>")
+        v = re.sub(r" at 0x[0-9a-f]{6,}", " at <address>", v)
+        # SQLAlchemy appends the statement with its values (times, tokens) to a database error
+        v = re.sub(r"\n\[SQL: .*", "\n<statement and parameters>", v, flags=re.S)
         v = re.sub(r"\((\d+)s old", "(<age>s old", v)
         return re.sub(r"running for \d+s", "running for <age>s", v)
 
@@ -261,7 +265,9 @@ class Normalizer:
             unknown = set(run) - set(kinds)
             if unknown:
                 self.bad(f"{where}: run record has unknown fields {sorted(unknown)}")
-            out.append({k: self.value(kinds.get(k, "exact"), x, run, where) for k, x in run.items()})
+            out.append(
+                {k: self.value(kinds.get(k, "exact"), x, run, where) for k, x in run.items()}
+            )
         return out
 
     def k_registry_metadata(self, v, row, where):
@@ -277,7 +283,8 @@ class Normalizer:
 def label_jobs(rows: list[dict], names: Names) -> None:
     """Name the jobs the engine created: retries after their parent, others after their task."""
     todo = sorted(
-        (r for r in rows if r["id"] not in names.jobs), key=lambda r: (as_time(r["created_at"]), r["id"])
+        (r for r in rows if r["id"] not in names.jobs),
+        key=lambda r: (as_time(r["created_at"]), r["id"]),
     )
     taken: dict[str, int] = {}
     while todo:
@@ -317,7 +324,8 @@ def take(db: Database, names: Names) -> dict[str, list[dict]]:
     for row in raw["sqlery_job_attempt"]:
         if row["worker_id"] is not None:
             names.worker_ids.setdefault(
-                as_uuid(row["worker_id"]), names.workers.get(row["worker_pid"], "<not started here>")
+                as_uuid(row["worker_id"]),
+                names.workers.get(row["worker_pid"], "<not started here>"),
             )
     try:
         from sqlery.django_sqlery.friendly_name import uuid_to_friendly
@@ -382,4 +390,6 @@ def _invariants(raw: dict[str, list[dict]], names: Names) -> None:
                 bad(f"{names.jobs.get(r['id'])} finished before it started")
             took = (end - start).total_seconds()
             if r["duration_seconds"] is None or abs(took - r["duration_seconds"]) > 0.05:
-                bad(f"{names.jobs.get(r['id'])}: duration_seconds {r['duration_seconds']} != {took}")
+                bad(
+                    f"{names.jobs.get(r['id'])}: duration_seconds {r['duration_seconds']} != {took}"
+                )

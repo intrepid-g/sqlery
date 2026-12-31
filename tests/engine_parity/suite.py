@@ -34,7 +34,11 @@ def cells(modes=MODES, kinds=KINDS) -> Iterator[tuple[Scenario, str, str]]:
     for spec in SCENARIOS.values():
         for mode in modes:
             for kind in kinds:
-                if mode in spec.modes and kind in spec.kinds and (mode, kind) != ("standalone", "libsql"):
+                if (
+                    mode in spec.modes
+                    and kind in spec.kinds
+                    and (mode, kind) != ("standalone", "libsql")
+                ):
                     yield spec, mode, kind
 
 
@@ -50,7 +54,9 @@ def sides(spec: Scenario, reference: Engine, candidate: Engine) -> dict[str, lis
 
 
 class Suite:
-    def __init__(self, root: Path, pg_url: str | None, restart_command: str | None = None, keep=False):
+    def __init__(
+        self, root: Path, pg_url: str | None, restart_command: str | None = None, keep=False
+    ):
         self.root, self.keep, self.restart_command = root, keep, restart_command
         self.factory = Factory(root, pg_url)
         self._count = 0
@@ -69,7 +75,9 @@ class Suite:
             shutil.rmtree(workdir, ignore_errors=True)
         return outcome
 
-    def judge(self, spec: Scenario, mode: str, kind: str, reference: Engine, candidate: Engine) -> Verdict:
+    def judge(
+        self, spec: Scenario, mode: str, kind: str, reference: Engine, candidate: Engine
+    ) -> Verdict:
         """Run the reference, then every side of the candidate, and compare each with it."""
         reason = self.why_not(spec, mode, kind)
         if reason:

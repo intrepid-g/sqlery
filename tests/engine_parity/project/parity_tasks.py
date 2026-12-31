@@ -238,8 +238,12 @@ def on_success(job, connection, result, *args, **kwargs):
 
 
 def on_failure(job, connection, exc_type, exc_value, tb):
-    emit("on_failure", job=str(job.id), exc_type=getattr(exc_type, "__name__", None),
-         exc=str(exc_value) if exc_value is not None else None)
+    emit(
+        "on_failure",
+        job=str(job.id),
+        exc_type=getattr(exc_type, "__name__", None),
+        exc=str(exc_value) if exc_value is not None else None,
+    )
 
 
 def on_failure_gated(job, connection, exc_type, exc_value, tb):
@@ -322,3 +326,32 @@ def session_limits(tag="session"):
 
     with get_engine().connect() as conn:
         return {name: conn.execute(text(f"SHOW {name}")).scalar() for name in names}
+
+
+# --- today's oddities, pinned because parity includes them ----------------------------------------
+
+
+@job(soft_time_limit=0.5)
+def outlives_limits(tag="outlives", seconds=4):
+    """Catches the soft limit and carries on past the default hard limit."""
+    emit("start", tag=tag)
+    try:
+        time.sleep(20)
+    except SoftTimeLimitExceeded:
+        emit("soft", tag=tag)
+    time.sleep(seconds)
+    emit("end", tag=tag)
+    return "outlived"
+
+
+async def signalled_async(signals=1):
+    emit("start", tag="signalled_async")
+    await asyncio.sleep(0.01)
+    raise ValueError("async failure")
+
+
+def odd_text(tag="odd", kind="nul"):
+    emit("start", tag=tag)
+    if kind == "error":
+        raise ValueError("bad \0 error")
+    return "a\0b" if kind == "nul" else "a\ud800b"

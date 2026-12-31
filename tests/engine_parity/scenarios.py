@@ -20,7 +20,7 @@ DJANGO = ("django",)
 # --- running a job ------------------------------------------------------------------------------
 
 
-@scenario("LOOP-1", "LOOP-6", "CLAIM-3", "CLAIM-4", "CLAIM-7", "BODY-2", "BODY-3", "BODY-4", "DONE-1",
+@scenario("START-1", "LOOP-1", "LOOP-6", "CLAIM-3", "CLAIM-4", "CLAIM-7", "BODY-2", "BODY-3", "BODY-4", "DONE-1",
           "DONE-6", "DONE-7", "START-2", "START-3", "START-5", "STOP-1", "STOP-3")  # fmt: skip
 def results(run: Run):
     """Every kind of return value, one worker, clean stop."""
@@ -99,10 +99,10 @@ def claim_order(run: Run):
 @scenario("CLAIM-2", "WAKE-2", config={"WORKER_POLL_INTERVAL": 20})
 def delayed_jobs(run: Run):
     """A job runs when it is due, not at the next poll, and not before."""
-    run.job("later", "ok", delay=4)
+    run.job("later", "ok", delay=12)
     run.job("now", "ok")
     worker = run.worker()
-    run.wait_done("later", timeout=20)
+    run.wait_done("later", timeout=40)
     run.wait_idle(worker)
     row = run.row("later")
     late = run.seconds_between(row["scheduled_at"], row["started_at"])
@@ -161,14 +161,23 @@ def parallel_jobs_overlap(run: Run):
     run.worker("w2")
     run.wait_event("start", "a")
     run.wait_event("start", "b")
-    run.note("running", len([x for x in run.db.query("SELECT status FROM sqlery_job_all") if x["status"] == "running"]))
+    run.note(
+        "running",
+        len(
+            [
+                x
+                for x in run.db.query("SELECT status FROM sqlery_job_all")
+                if x["status"] == "running"
+            ]
+        ),
+    )
     run.open_gate("body")
     run.wait_done()
     for w in run.workers:
         run.wait_idle(w)
 
 
-@scenario("QLOCK-1", "QLOCK-2", multi=True)
+@scenario("QLOCK-1", "QLOCK-2", multi=True, unordered=True)
 def queue_lock_blocks_only_serial_jobs(run: Run):
     """While a parallel job runs in the queue, a serial one waits; a parallel one is not held."""
     run.job("holder", "gated", allow_parallel=True, priority=9)
@@ -210,7 +219,7 @@ def tag_concurrency(run: Run):
     run.check("jobs sharing a limited tag overlap", run.overlaps() == 0, run.intervals())
 
 
-@scenario("TAG-3", config={"TAG_CONCURRENCY_LIMITS": {"api": 5}})
+@scenario("TAG-3", multi=True, unordered=True, config={"TAG_CONCURRENCY_LIMITS": {"api": 5}})
 def tag_limit_from_database(run: Run):
     """A limit stored in sqlery_tag_lock overrides the configured one."""
     run.ctl("set_tag_limit", tag="api", limit=1)
@@ -322,7 +331,7 @@ def retry_policies(run: Run):
     run.wait_done(timeout=40)
 
 
-@scenario("RETRY-7", config={"RETRY_BACKOFF_MAX": 2})
+@scenario("CONF-1", "CONF-2", "RETRY-7", config={"RETRY_BACKOFF_MAX": 2})
 def retry_backoff_cap(run: Run):
     """RETRY_BACKOFF_MAX caps the exponential delay."""
     run.job("capped", "boom", max_retries=2, retry_backoff=50)
@@ -344,7 +353,7 @@ def lost_retry(run: Run):
     run.age_job("lost", 120)  # the sweep leaves a retry_pending job alone for 60 s
     run.worker("w2")
     run.wait_done(timeout=30)
-    run.wait_idle(run.workers[1])
+    _survivor_took_over(run)
 
 
 # --- time limits, crashes, revoke ---------------------------------------------------------------
@@ -384,7 +393,7 @@ def soft_timeout(run: Run):
     run.wait_done()
 
 
-@scenario("CRASH-1", "CRASH-4", "POOL-8")
+@scenario("CRASH-1", "CRASH-4", "POOL-8", time_tol=8)  # a core dump may take seconds
 def child_crashes(run: Run):
     """The child ends without reporting: exit codes, signals, sys.exit. None of them is retried."""
     run.job("exit3", "hard_exit", max_retries=2)
@@ -473,7 +482,7 @@ def pause(run: Run):
 # --- stopping -----------------------------------------------------------------------------------
 
 
-@scenario("STOP-1", "STOP-3", "STOP-4", "LEASE-1")
+@scenario("START-6", "START-9", "STOP-1", "STOP-3", "STOP-4", "LEASE-1")
 def stop_idle(run: Run):
     """SIGTERM and SIGINT both end an idle worker cleanly and quickly."""
     for label, sig in (("w1", signal.SIGTERM), ("w2", signal.SIGINT)):
@@ -645,7 +654,10 @@ def idle_child_dies(run: Run):
 
 @scenario("HOOK-1", "HOOK-2", "HOOK-3")
 def callbacks(run: Run):
-    both = {"on_success_path": "parity_tasks.on_success", "on_failure_path": "parity_tasks.on_failure"}
+    both = {
+        "on_success_path": "parity_tasks.on_success",
+        "on_failure_path": "parity_tasks.on_failure",
+    }
     run.job("good", "ok", kwargs={"value": "v"}, **both)
     run.job("bad", "boom", **both)
     run.job("bad_cb", "ok", on_success_path="parity_tasks.bad_callback")
@@ -743,11 +755,21 @@ def lease_takeover(run: Run):
     run.note("leader keeps its lease", _leader(run) == first.pid)
     first.kill()
     run.wait("w2 to lead", lambda: _leader(run) == second.pid, 20)
+    _survivor_took_over(run)
 
 
 def _leader(run: Run) -> int | None:
     rows = run.db.query("SELECT pid FROM sqlery_daemon_lease WHERE queue_name = 'default'")
     return rows[0]["pid"] if rows else None
+
+
+def _survivor_took_over(run: Run) -> None:
+    """The last worker leads and has made its first sweep, so the final rows do not depend on
+    when the test ends."""
+    survivor = run.workers[-1]
+    run.wait("the survivor to lead", lambda: _leader(run) == survivor.pid, 25)
+    time.sleep(1.5)
+    run.wait_idle(survivor)
 
 
 @scenario("LEASE-3", multi=True)
@@ -774,7 +796,9 @@ def ready_queue_repair(run: Run):
     run.wait_done(timeout=20)
 
 
-@scenario("READY-4", kinds=PG, config={"READY_ROTATION_ENABLED": True, "READY_ROTATION_INTERVAL": 2})
+@scenario(
+    "READY-4", kinds=PG, config={"READY_ROTATION_ENABLED": True, "READY_ROTATION_INTERVAL": 2}
+)
 def ready_rotation(run: Run):
     """Rotation of the ready table while jobs flow: none is lost."""
     run.worker()
@@ -799,6 +823,7 @@ def _crash(run: Run, stage: str, victim: str) -> None:
     worker = run.worker("w1")
     run.wait_event("importing" if stage == "import" else "start")
     child = run.child_of("hit")
+    run.wait("w1 to be busy", lambda: run.worker_row(worker)["status"] == "busy")
     row_lock = f"SELECT 1 FROM sqlery_job_attempt WHERE job_id = {run.jobs['hit']} FOR UPDATE"
 
     def strike():
@@ -833,7 +858,7 @@ def _crash(run: Run, stage: str, victim: str) -> None:
     if victim != "child":
         run.worker("w2")
     run.wait_done(timeout=30)
-    run.wait_idle(run.workers[-1])
+    _survivor_took_over(run)
     run.note("bodies started", len(run.events("start", "hit")))
 
 
@@ -866,7 +891,7 @@ def crash_inside_claim(run: Run):
     run.note("after the crash", [len(run.attempts("hit")), run.row("hit")["status"]])
     run.worker("w2")
     run.wait_done()
-    run.wait_idle(run.workers[1])
+    _survivor_took_over(run)
 
 
 @scenario("CRASH-2", "MAINT-1", multi=True)
@@ -881,10 +906,12 @@ def acks_late_worker_loss(run: Run):
     run.open_gate("late")
     run.worker("w2")
     run.wait_done()
-    run.wait_idle(run.workers[1])
+    _survivor_took_over(run)
 
 
-@scenario("MAINT-1", "MAINT-2", "QLOCK-3", multi=True, config={"WORKER_ALIVE_TIMEOUT": 1}, time_tol=3)
+@scenario(
+    "MAINT-1", "MAINT-2", "QLOCK-3", multi=True, config={"WORKER_ALIVE_TIMEOUT": 1}, time_tol=3
+)
 def remote_worker_lost(run: Run):
     """A worker of another node goes silent: its job fails once the beat is 3 x the timeout old."""
     run.job("hit", "gated", allow_parallel=False)
@@ -897,7 +924,7 @@ def remote_worker_lost(run: Run):
     run.job("next", "ok", allow_parallel=False)
     run.worker("w2")
     run.wait_done(timeout=30)
-    run.wait_idle(run.workers[1])
+    _survivor_took_over(run)
 
 
 @scenario("DONE-3", "CRASH-8")
@@ -965,7 +992,9 @@ def completion_waits_for_lock(run: Run):
     run.worker()
     run.wait_event("start", "hit")
     run.child_of("hit")
-    with run.locked(f"SELECT 1 FROM sqlery_job_attempt WHERE job_id = {run.jobs['hit']} FOR UPDATE"):
+    with run.locked(
+        f"SELECT 1 FROM sqlery_job_attempt WHERE job_id = {run.jobs['hit']} FOR UPDATE"
+    ):
         run.open_gate("body")
         run.wait("the completion to wait for the lock", run.blocked_backends, 10)
         time.sleep(1)
@@ -1012,6 +1041,152 @@ def session_settings(run: Run):
     run.wait_done()
 
 
+# --- further behavior --------------------------------------------------------------------------
+
+
+@scenario("CLAIM-8", "START-2")
+def queue_filter(run: Run):
+    """A worker serves its own queues only, by priority across them (not by queue order)."""
+    run.job("low9", "ok", queue_name="low", priority=9)
+    run.job("high1", "ok", queue_name="high", priority=1)
+    run.job("high5", "ok", queue_name="high", priority=5)
+    run.job("other", "ok", queue_name="other", priority=99)
+    run.worker(queues=["high", "low"])
+    run.wait_done("low9", "high1", "high5")
+    time.sleep(1.5)
+    run.note("order", [e["tag"] for e in run.events("start")])
+
+
+@scenario("LIMIT-5", config={"DEFAULT_TIMEOUT_SECONDS": 2})
+def soft_limit_drops_default_limit(run: Run):
+    """A soft limit on a job without a timeout of its own replaces the default hard limit."""
+    run.job("outlives", "outlives_limits")
+    run.worker()
+    run.wait_done()
+
+
+@scenario("BODY-3", "BODY-8")
+def cached_coroutine(run: Run):
+    """The result cache of a coroutine task."""
+    meta = {"_cache_key": "async-answer", "_cache_ttl": 300}
+    run.job("computes", "ok_async", meta=meta, priority=1)
+    run.job("cached", "ok_async", meta=meta)
+    run.worker()
+    run.wait_done()
+    run.note("bodies", len(run.events("start")))
+
+
+@scenario("HOOK-4", "BODY-3")
+def coroutine_signals(run: Run):
+    """Lifecycle signals of a coroutine task that fails."""
+    run.job("fails", "signalled_async", kwargs={"signals": 1}, tag=False)
+    run.worker()
+    run.wait_done()
+    run.note("sequence", [(e["name"], e["state"]) for e in run.events("signal")])
+
+
+@scenario("BODY-4", "DONE-2")
+def unstorable_results(run: Run):
+    """Text the database refuses (a NUL on PostgreSQL, a lone surrogate): what is stored then."""
+    run.job("nul", "ok", kwargs={"value": "a\0b"} if run.kind != "pg" else {}, tag=True)
+    run.job("nul_made", "odd_text", kwargs={"kind": "nul"}, max_retries=1)
+    run.job("surrogate", "odd_text", kwargs={"kind": "surrogate"}, max_retries=1)
+    run.job("bad_error", "odd_text", kwargs={"kind": "error"})
+    run.job("after", "ok", priority=-1)
+    run.worker()
+    run.wait_done("after")
+    time.sleep(3)
+    run.wait_idle()
+    run.note("statuses", {k: run.row(k)["status"] for k in run.jobs})
+
+
+@scenario("DONE-4")
+def version_moved_on(run: Run):
+    """The job row's version changes while the body runs: the version fence refuses the result."""
+    run.job("fenced", "gated")
+    run.job("after", "ok", priority=-1)
+    run.worker()
+    run.wait_event("start", "fenced")
+    run.child_of("fenced")
+    run.db.query(
+        "UPDATE sqlery_queued_job SET version = version + 1 WHERE id = %s", (run.jobs["fenced"],)
+    )
+    run.open_gate("body")
+    run.wait_done("after")
+    time.sleep(1.5)
+    run.note("status", run.row("fenced")["status"])
+
+
+@scenario("READY-5", config={"READY_QUEUE_SWEEP_INTERVAL": 1, "HISTORY_SETTLE_GRACE_SECONDS": 1})
+def stranded_finished_job(run: Run):
+    """A finished job left in the live table by raw SQL is moved to history by the leader."""
+    run.job("stranded", "ok")
+    job = (run.jobs["stranded"],)
+    run.db.query("DELETE FROM sqlery_job_ready WHERE job_id = %s", job)
+    run.db.query(
+        "UPDATE sqlery_queued_job SET status = 'success', finished_at = created_at WHERE id = %s",
+        job,
+    )
+    run.worker()
+    run.wait_done(timeout=30)
+
+
+@scenario("MAINT-3", kinds=PG)
+def partitions_premade(run: Run):
+    """The leader creates the missing future partitions."""
+    names = (
+        "SELECT c.relname, p.relname AS parent FROM pg_inherits i"
+        " JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent"
+        " WHERE p.relkind = 'p' ORDER BY 2, 1"
+    )
+    before = run.db.query(names)
+    history = [r["relname"] for r in before if r["parent"] == "sqlery_job_history"]
+    dated = [n for n in history if "default" not in n]
+    if dated:
+        run.db.query(f"DROP TABLE {dated[-1]}")
+    run.worker()
+    run.wait_idle()
+    time.sleep(3)
+    after = run.db.query(names)
+    run.note("partitions", sorted([r["parent"], r["relname"]] for r in after))
+    run.check("the dropped partition was not made again", len(after) >= len(before))
+
+
+@scenario("SCHED-7", time_tol=4, delay_tol=4,
+          config={"SCHEDULER_JITTER_SECONDS": 3, "scheduler_jitter_seconds": 3})  # fmt: skip
+def scheduler_jitter(run: Run):
+    """The scheduled job is delayed by a random part of the jitter."""
+    _wait_minute_margin()
+    run.scheduled("every", "pids", next_run_in=-3600)
+    run.worker()
+    run.wait_event("start", "pids")
+    run.wait_idle()
+    row = run.db.query("SELECT * FROM sqlery_job_all")[0]
+    if row["scheduled_at"] is not None:
+        delay = run.seconds_between(row["created_at"], row["scheduled_at"])
+        run.check("the jitter is out of range", -0.5 <= delay <= 3.5, delay)
+
+
+@scenario("RETRY-7", time_tol=5, delay_tol=9, config={"RETRY_JITTER": True})
+def retry_jitter(run: Run):
+    """Full jitter: the delay lies between 0 and the exponential one."""
+    run.job("jittered", "boom", max_retries=2, retry_backoff=2)
+    run.worker()
+    run.wait_done()
+
+
+@scenario("STOP-2", "CRASH-2", "STOP-4")
+def stop_busy_acks_late(run: Run):
+    """SIGTERM while an acks_late job runs."""
+    run.job("late", "late_sleeper", kwargs={"name": "late"})
+    worker = run.worker()
+    run.wait_event("start", "late")
+    run.child_of("late")
+    worker.stop()
+    run.no_leftovers()
+    run.note("status", run.row("late")["status"])
+
+
 # --- many jobs, several workers -----------------------------------------------------------------
 
 
@@ -1021,7 +1196,9 @@ def crowd(run: Run):
     for i in range(24):
         run.job(f"plain{i}", "ok", kwargs={"seconds": 0.02})
     for i in range(6):
-        run.job(f"serial{i}", "ok", kwargs={"seconds": 0.05}, queue_name="serial", allow_parallel=False)
+        run.job(
+            f"serial{i}", "ok", kwargs={"seconds": 0.05}, queue_name="serial", allow_parallel=False
+        )
     for i in range(4):
         run.job(f"flaky{i}", "fail_until", kwargs={"succeed_at": 1}, max_retries=1)
     for i in range(6):

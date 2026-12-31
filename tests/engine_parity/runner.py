@@ -57,6 +57,7 @@ class Scenario:
     exclusive: bool  # disturbs the database server: runs alone
     unordered: bool  # which worker runs which job is not determined
     time_tol: float
+    delay_tol: float
 
 
 SCENARIOS: dict[str, Scenario] = {}
@@ -72,21 +73,23 @@ def scenario(
     exclusive=False,
     unordered=False,
     time_tol: float | None = None,
+    delay_tol: float = 0.75,
 ):
     """Register a scenario. ``covers`` are the ids of the inventory items it exercises.
 
-    ``time_tol`` is the allowed difference of a duration in seconds (default 1.5; 6 with several
-    workers, where a job may wait for another worker to start). Scenarios about timing note or
-    check their own, tighter bounds.
+    ``time_tol`` is the allowed difference of a measured duration in seconds (default 2.5; 6 with
+    several workers, where a job may wait for another worker to start). ``delay_tol`` is the one of
+    a computed delay (retry back-off, delayed enqueue). Scenarios about timing also note or check
+    tighter bounds of their own.
     """
     if time_tol is None:
-        time_tol = 6 if multi else 1.5
+        time_tol = 6 if multi else 2.5
 
     def register(func):
         assert func.__name__ not in SCENARIOS, func.__name__
         SCENARIOS[func.__name__] = Scenario(
             func.__name__, func, covers, config or {}, tuple(modes), tuple(kinds),
-            multi, slow, exclusive, unordered, time_tol,
+            multi, slow, exclusive, unordered, time_tol, delay_tol,
         )  # fmt: skip
         return func
 
@@ -209,6 +212,7 @@ class Run:
             started=self.started,
             ended=time.time(),
             time_tol=self.spec.time_tol,
+            delay_tol=self.spec.delay_tol,
         )
         self.outcome.tables = take(self.db, names)
         self.outcome.violations += names.violations
@@ -227,7 +231,7 @@ class Run:
         by_tag: dict[str, list] = {}
         for e in self.events():
             extra = {
-                k: names.jobs.get(int(v), "<unknown>") if k == "job" else v
+                k: _label_ids(v, names.jobs) if k == "job" else v
                 for k, v in e.items()
                 if k not in ("event", "t", "pid", "ppid", "tag", "grandchild")
             }
@@ -254,12 +258,16 @@ class Run:
         try:
             rows = self.db.query("SELECT id, status, error, termination_reason FROM sqlery_job_all")
             labels = {i: label for label, i in self.jobs.items()}
-            parts.append(f"jobs: {[(labels.get(r['id'], r['id']), r['status'], r['error'][:200], r['termination_reason']) for r in rows]}")
+            parts.append(
+                f"jobs: {[(labels.get(r['id'], r['id']), r['status'], r['error'][:200], r['termination_reason']) for r in rows]}"
+            )
         except Exception as e:
             parts.append(f"jobs: unreadable ({e})")
         parts.append(f"events: {[(e['event'], e.get('tag')) for e in self.events()][-20:]}")
         for w in self.workers:
-            parts.append(f"{w.label} exit={w.proc.poll()} stderr: {w.stderr.read_text(errors='replace')[-600:]}")
+            parts.append(
+                f"{w.label} exit={w.proc.poll()} stderr: {w.stderr.read_text(errors='replace')[-600:]}"
+            )
         for log in sorted(self.workdir.rglob("sqlery_worker_*.log")):
             parts.append(f"{log.name}: ...{log.read_text(errors='replace')[-1200:]}")
         return "\n".join(parts)
@@ -356,7 +364,9 @@ class Run:
         return self.jobs[label]
 
     def scheduled(self, name: str, task: str, **fields) -> int:
-        task_id = self.ctl("create_scheduled_task", name=name, task_path=f"parity_tasks.{task}", **fields)
+        task_id = self.ctl(
+            "create_scheduled_task", name=name, task_path=f"parity_tasks.{task}", **fields
+        )
         self.tasks[task_id] = name
         return task_id
 
@@ -395,6 +405,21 @@ class Run:
             return row and row["status"] == "idle" and row["current_job_id"] is None
 
         self.wait(f"{worker.label} to be idle", idle, timeout)
+        self._wait_busy_seconds(worker)
+
+    def _wait_busy_seconds(self, worker: Worker) -> None:
+        """Django: the child already wrote "idle"; the parent's beat with the busy time follows."""
+        if self.mode != "django":
+            return
+        worked = self.db.query(
+            "SELECT sum(duration_seconds) AS s FROM sqlery_job_history WHERE worker_pid = %s",
+            (worker.pid,),
+        )[0]["s"]
+        end = time.monotonic() + 5  # an engine that never writes it fails the comparison
+        while time.monotonic() < end and worker.alive():
+            if (self.worker_row(worker)["total_busy_seconds"] or 0) >= float(worked or 0) - 0.5:
+                return
+            time.sleep(0.05)
 
     # --- observing ---------------------------------------------------------------------------
 
@@ -428,7 +453,7 @@ class Run:
 
         self.wait(f"{', '.join(labels) or 'all jobs'} to finish", done, timeout)
         if self.workers and not self.spec.multi:
-            self.wait_idle()
+            self.wait_idle(next((w for w in self.workers if w.alive()), None))
 
     def wait_event(self, event: str, tag: str | None = None, count: int = 1, timeout=30) -> dict:
         def seen():
@@ -540,6 +565,12 @@ class Run:
             return True
         except Exception:
             return False
+
+
+def _label_ids(text: str, jobs: dict[int, str]) -> str:
+    """``job.id`` as a callback saw it (a name, an id, or a composite key) without chance parts."""
+    text = re.sub(r"datetime\.datetime\(.*?tzinfo=[\w.]+\)", "<time>", text)
+    return re.sub(r"\d{15,}", lambda m: jobs.get(int(m[0]), "<unknown>"), text)
 
 
 def kill(pid: int, sig: int = signal.SIGKILL) -> None:

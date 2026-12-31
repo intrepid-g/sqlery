@@ -1,0 +1,52 @@
+# What looks wrong today
+
+Found while writing the inventory. **Nothing was fixed**: parity copies all of it until the owner decides otherwise. "D" is Django, "S" standalone.
+
+To reproduce, run the scenario with today's worker on both sides and look at the rows it keeps:
+`python -m tests.engine_parity run -k '^<scenario>\[' --dbs sqlite --keep`
+
+## Reproduced
+
+| Id | What happens | Where | Scenario |
+|---|---|---|---|
+| B1 | A task that ends its process with status 0 (`os._exit(0)`) stays `running` for good; the worker prints `[SUCCESS]` and carries on. The worker's own sweep does not catch it. It also holds the queue lock while its worker lives. | `core/worker.py:1576` | `child_exits_zero` |
+| B2 | A five-argument `on_failure` callback gets `None` for exception type, value and traceback. The in-process path (`execute_job`) passes them. | `core/worker.py:473` | `callbacks` |
+| B3 | D: a job that fails once and is going to be retried fails its dependents at once, even if the retry succeeds. S: they wait and run. | `django_sqlery/models.py` `mark_failed` | `dependency_that_retries` |
+| B4 | Coroutine tasks: signals fire before the coroutine runs, so a failing one reports `task_success` and `task_postrun` with `SUCCESS`, and never `task_failure`. With `_cache_key` the cache stores `"<coroutine object ... at 0x...>"`, and the next job **succeeds with that text as its result**. | `core/worker.py:389`, `core/execution.py:162` | `coroutine_signals`, `cached_coroutine` |
+| B5 | A crash of the child is never retried, whatever `max_retries` says. The same holds for the parent safety net. Only `acks_late` with `reject_on_worker_lost` runs a crashed job again. Possibly intended. A signal is reported as "exited with status 1". | `core/worker.py:1609`, `:1425` | `child_crashes`, `parent_safety_net` |
+| B6 | `soft_time_limit` on a job without a timeout of its own removes the default hard limit. If the task catches the soft limit it can run on until the safety net. | `core/execution.py:117` | `soft_limit_drops_default_limit` |
+| B7 | S with `NODE_ID` set: the worker row has the host name, attempts and leases have `NODE_ID`. The "process is gone" check for local workers then never applies, so a dead worker is noticed by silence only. | `fastapi_sqlery/backend.py` `update_worker_heartbeat` | any; compare `node_id` in `results` |
+| B8 | S: `initialize()` resets `WORKER_QUEUES` to `["default"]`, so a value set earlier with `set_config` is lost and a worker without `SQLERY_WORKER_QUEUES` serves `default` only. | `compat/__init__.py` `initialize` | script below |
+| B10 | A retry loses `ttl` (and, from reading, webhook settings and `scheduled_task_id`). | `core/worker.py:627` | `retry_backoff` |
+| B12 | S: the daemon's purge of dead worker rows calls `worker.delete()`, which SQLModel rows do not have; the error is swallowed and rows pile up. | `core/daemon.py:1114` | script below |
+| B13 | D: `job.id` in a callback is the text of a tuple, `(datetime.datetime(...), 814692263582544285)`, when the job has no `job_name`. The primary key became composite. | `core/execution.py:45` | `callbacks` |
+| B14 | D: the claim writes a `started` registry row that this worker never closes: `exited_at` stays empty and no `finished` / `failed` row follows. The closing code (`core/claiming.py` `release_job`) has no caller here. | `core/claiming.py:546` | `results` |
+| B15 | PostgreSQL: if the error text contains a NUL character, storing the failure fails as well. The job ends as `Child process exited with status 1`; the real error is lost and retries are skipped (B5). | `core/worker.py:488` | `unstorable_results` |
+
+B8 and B12:
+
+```python
+# PYTHONPATH=src SQLERY_DATABASE_URL=sqlite:////tmp/x.db python this.py
+import os
+from sqlery.compat import get_config, initialize, set_config
+from sqlery.core.models import Worker
+
+set_config("WORKER_QUEUES", ["mail"])
+initialize(database_url=os.environ["SQLERY_DATABASE_URL"], enable_daemon=False)
+print(get_config("WORKER_QUEUES"))  # ['default']
+print(hasattr(Worker, "delete"))    # False
+```
+
+## From reading only, not reproduced
+
+| Id | What | Where |
+|---|---|---|
+| B9 | D on SQLite does not check the queue lock again under the write lock. Two workers could both claim a serial job in the same instant; the check after the claim (QLOCK-4) should release one of them, or both. | `core/claiming.py:415` |
+| B11 | D: the LISTEN connection is built from NAME, HOST, PORT, USER and PASSWORD. `OPTIONS` (`sslmode`, `service`, `passfile`...) is left out, so NOTIFY can fail, or connect without the required TLS, where the ORM works. | `core/worker.py:1919` |
+
+## Worth knowing, not bugs
+
+- A result refused by the version fence alone (someone raised `version` but left the attempt open) leaves the job `running` until its worker is gone (`version_moved_on`).
+- S stores SQLAlchemy's error text, including the statement and its parameters, as the job's error when a result cannot be stored. A native engine will not produce that text by itself. The harness replaces the statement by a mark but expects the mark.
+- `DEFAULTS` says a worker serves `high, default, low`; the worker's own reader does not use `DEFAULTS` and serves `default`.
+- The error texts for ttl, and the length kept in `runs`, differ between the modes.

@@ -48,6 +48,9 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "dies_without_database": ("connections_cut_while_running",),
     "ignores_pause": ("pause",),
     "version_off_by_one": ("results",),
+    "makes_no_partitions": ("partitions_premade",),
+    "never_repairs_ready_queue": ("ready_queue_repair", "stranded_finished_job"),
+    "fires_cron_twice": ("cron_fires_once",),
 }
 
 
@@ -73,7 +76,9 @@ def hunt(suite: Suite, reference: Engine, args) -> int:
         expected = suite.once(spec, mode, kind, [reference])
         if expected.error or expected.violations:
             unknown.append(label)
-            print(f"ERROR   {label}: reference: {expected.error or expected.violations}", flush=True)
+            print(
+                f"ERROR   {label}: reference: {expected.error or expected.violations}", flush=True
+            )
             return
         found = expected.compare(suite.once(spec, mode, kind, [broken]))
         if found:
