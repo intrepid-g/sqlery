@@ -21,6 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Django: LISTEN connects with the database `OPTIONS` (#84),** such as `sslmode`, `sslrootcert` and `service`. *With `sslmode=verify-full`, the worker must be able to read the CA file; otherwise it logs a warning and polls.*
 - **A process that runs the standalone `AsyncWorker` on SQLite exits when the worker is done (#92).** The standalone extra now needs SQLAlchemy 2.0.46 or later.
 
+- **Django mode works with `USE_TZ=False` (#88).** Retries, sweeps for dead workers and stuck jobs, and claims from serial queues failed every time; on SQLite also rate limits and cron tasks. *Datetimes read from sqlery's models are now timezone-aware in this setup, with the same local time, and JSON timestamps carry an offset. Compare them with `sqlery.django_sqlery.timezone.now()`; subtracting them from `datetime.now()` or Django's `timezone.now()` raises `TypeError`. Stored data does not change.*
+- **Django on SQLite and libSQL: a dependent job no longer stays blocked after its parent succeeds (#89).** sqlery's transactions now take the write lock before they read, so they no longer fail with "database is locked" when another process has just written. *They wait instead, up to the database timeout.*
+- **Standalone on SQLite: several workers together keep to tag concurrency and rate limits (#90).**
+- **Django on PostgreSQL: partition cleanup skips a partition that is locked and tries it again later (#91).** One locked partition stopped the whole cleanup. *Check for old partitions that were never removed.*
+- **Django on SQLite: two workers of the legacy pool no longer run jobs of one serial queue at the same time (#85).**
+
 ## [0.36.0] - 2026-12-31
 
 ### Added
