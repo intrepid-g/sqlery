@@ -4,12 +4,15 @@ Package {
     version: "0.1.0"
     entry: "engine.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Process]
-    deps: [Dep { name: "db", caps: [.Clock, .Fs], allow_ffi: true }]
+    deps: [
+        Dep { name: "db", caps: [.Clock, .Fs], allow_ffi: true },
+        Dep { name: "store", caps: [.Clock, .Random, .Fs], allow_ffi: true },
+    ]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
         symbols: [
             "pipe2", "close", "read", "write", "fcntl", "poll", "signalfd", "sigprocmask", "kill", "waitpid", "getpid", "syscall",
-            "posix_spawn*", "recvmsg", "sendmsg", "socketpair", "getppid", "prctl", "_exit",
+            "posix_spawn*", "sendmsg", "socketpair", "memmove",
         ]
     }
 }

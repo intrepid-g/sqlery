@@ -11,6 +11,10 @@ pub extern service Sys {
     fn poll(mut fds: [u64], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     fn signalfd(fd: i32, @ptr mask: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
     fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
+    fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    /// `memmove` of nothing gives its first argument back: the address of a buffer.
+    fn address(@ptr buffer: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn address_of(@ptr buffer: [u64], from: u64, bytes: u64) -> u64 = "memmove"
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill"
     fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
     fn getpid() -> i32 = "getpid"
