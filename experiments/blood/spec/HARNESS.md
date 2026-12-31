@@ -48,6 +48,16 @@ Scenarios with several workers run three times for a candidate: candidate only, 
 
 `ERROR` means the *reference* misbehaved: the run says nothing about the candidate.
 
+Scenarios for what 0.37.0 fixed or what the native engine first had wrong:
+
+| Scenario | What it holds |
+|---|---|
+| `child_exits_zero` | a child that ends with status 0 before it reported its job has crashed (#78) |
+| `tag_limit_race` | workers that claim at the same moment on SQLite keep to a tag's limit (#90) |
+| `naive_times`, `naive_times_sweep` | `USE_TZ=False`: claims, delays, ttl, cron and the sweep for dead workers (#88) |
+| `outcome_refused_by_server` | the server refuses an outcome: the error has the driver's whole text, with SQLAlchemy's statement and values. Only times, ids, PIDs and durations in those values are blanked |
+| `expired_webhook_of_failed_claim` | a job expires in a claim that then fails: every webhook post, and what the failed claim left behind |
+
 ## What it deliberately does not compare
 
 - Where the project's frames end, a traceback's engine frames are one mark.
@@ -96,6 +106,8 @@ Reference against reference, all 431 cells with `--slow`, `-j 8`, load average 9
 | 4 | 431 | 0 | the committed scenarios |
 
 So the final scenarios have one full run behind them; a rare failure under load is still possible. Rerun a lone failure with `--repeat` before blaming a candidate.
+
+With `--native` a mutant counts as caught only by a difference that `approved.py` does not allow. Four mutants undo one fix each: `exit_zero_is_success`, `counts_tags_once`, `shortens_database_errors` and `keeps_failed_claim`.
 
 Two mutants import a task module in the wrong process (`reads_policy_in_helper`, `imports_before_fork`).
 
