@@ -12,7 +12,7 @@ from datetime import timedelta
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -33,6 +33,7 @@ from sqlery.core.utils import reject_unawaited_coroutine
 from sqlery.contract import database as db_contract
 from sqlery.contract import worker as worker_contract
 
+from . import lean
 from .db_compat import is_sqlite
 
 
@@ -1229,7 +1230,12 @@ class QueuedJob(models.Model):
                 ready.remove([self.id])
             if not idle_only:
                 self._close_attempt(attempt, OUTCOME_FAILED)
-            if in_place:
+            if in_place and columns:
+                moved = lean.execute(
+                    "job.fail_in_place.versioned", QueuedJob, job_id=self.id,
+                    created_at=self.created_at, expected_version=expected_version, **values,
+                ) == 1
+            elif in_place:
                 rows = QueuedJob.objects.filter(
                     id=self.id, created_at=self.created_at, version=expected_version
                 )
@@ -1315,9 +1321,7 @@ class QueuedJob(models.Model):
             # one beats on its own every few seconds.
             # Old (#35, +1 UPDATE per job): a second filter marked workers with a stale beat
             # dead, then released with last_heartbeat=now.
-            Worker.objects.filter(id=self.worker_id, current_job_id=self.id).update(
-                **worker_contract.release_fields()
-            )
+            lean.execute("worker.release", Worker, worker_id=self.worker_id, job_id=self.id)
         # Old: except Exception: pass  (a failed release left the worker busy, unseen; #37)
         except Exception:
             logger.exception(f"Could not release worker {self.worker_id} from job {self.id}")
@@ -1405,10 +1409,8 @@ class QueuedJob(models.Model):
             return True, []
 
         # Get all dependency jobs (live or finished: the union view)
-        dependency_jobs = JobAll.objects.filter(id__in=self.dependencies)
-
         # Check if we found all dependencies
-        found_ids = set(dependency_jobs.values_list("id", flat=True))
+        found_ids = {i for (i,) in lean.rows("any_job.ids", JobAll, job_ids=self.dependencies)}
         missing = set(self.dependencies) - found_ids
         if missing:
             logger.warning(f"Job {self.id} has missing dependencies: {missing}")
@@ -1417,14 +1419,10 @@ class QueuedJob(models.Model):
         # Check statuses. A dependency that failed/was archived but has a retry attempt is
         # judged by its newest attempt, so a retrying step neither fails nor blocks forever.
         failed_deps = []
-        for dep in dependency_jobs:
+        for dep in lean.objects("any_job.by_ids", JobAll, job_ids=self.dependencies):
             hops = 0
             while dep.status in ("failed", "archived") and hops < 1000:
-                child = (
-                    JobAll.objects.filter(parent_job_id=dep.id)
-                    .order_by("-created_at", "-id")
-                    .first()
-                )
+                child = lean.first("any_job.latest_retry", JobAll, job_id=dep.id)
                 if child is None:
                     break
                 dep, hops = child, hops + 1
@@ -1486,18 +1484,14 @@ class QueuedJob(models.Model):
 
         if is_sqlite():
             # SQLite doesn't support JSON __contains — filter in Python
-            queued_jobs = (
-                QueuedJob.objects.waiting()
-                .exclude(dependencies=[])
-                .exclude(dependencies__isnull=True)
-            )
+            queued_jobs = lean.objects("job.waiting_dependents", QueuedJob)
             dependent_jobs = [
                 job for job in queued_jobs if job.dependencies and self.id in job.dependencies
             ]
         else:
             # PostgreSQL: use JSON containment for efficient DB-level filtering
-            dependent_jobs = list(
-                QueuedJob.objects.waiting().filter(dependencies__contains=[self.id])
+            dependent_jobs = lean.objects(
+                "job.waiting_dependents", QueuedJob, dependency_list=[self.id]
             )
 
         for job in dependent_jobs:
@@ -1651,6 +1645,26 @@ class Worker(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["node_id", "pid"], name="unique_worker_per_node_pid")
         ]
+
+    def save(self, *args, **kwargs):
+        """Save the worker; what a claim writes to its worker row skips the ORM."""
+        claimed = not args and kwargs == {
+            "update_fields": ["status", "current_job_id", "last_heartbeat"]
+        }
+        if (
+            claimed
+            and not self._state.adding
+            and not lean.observed(type(self), "pre_save", "post_save")
+            and router.db_for_write(type(self), instance=self) == router.db_for_write(type(self))
+        ):
+            self.last_heartbeat = timezone.now()  # auto_now
+            if lean.execute(
+                "worker.claimed", type(self), worker_id=self.id, status=self.status,
+                current_job_id=self.current_job_id, last_heartbeat=self.last_heartbeat,
+            ):
+                return
+            # The row is gone: let the ORM find out and raise.
+        super().save(*args, **kwargs)
 
     @property
     def friendly_name(self):
@@ -1918,7 +1932,7 @@ class JobAttempt(models.Model):
     @classmethod
     def open_for(cls, job_id):
         """The open attempt of ``job_id`` (newest if several), or None."""
-        return cls.objects.filter(job_id=job_id, finished_at__isnull=True).order_by("-id").first()
+        return lean.first("attempt.open_of_job", cls, job_id=job_id)
 
     @classmethod
     def latest_for(cls, job_id):
@@ -1949,16 +1963,17 @@ class JobAttempt(models.Model):
     @classmethod
     def close(cls, handle, outcome):
         """Close ``handle``'s attempt (compare-and-set on id+token); raise if it is stale."""
-        rows = cls.objects.filter(
-            id=handle.id, token=handle.token, finished_at__isnull=True
-        ).update(finished_at=timezone.now(), outcome=outcome)
+        rows = lean.execute(
+            "attempt.close", cls, attempt_id=handle.id, token=handle.token,
+            now=timezone.now(), outcome=outcome,
+        )
         decide_close(rows, handle)
 
     @classmethod
     def close_open(cls, job_id, outcome):
         """Close every open attempt of ``job_id`` (recovery / unfenced completions)."""
-        return cls.objects.filter(job_id=job_id, finished_at__isnull=True).update(
-            finished_at=timezone.now(), outcome=outcome
+        return lean.execute(
+            "attempt.close_open", cls, job_id=job_id, now=timezone.now(), outcome=outcome
         )
 
     @classmethod
@@ -1972,13 +1987,15 @@ class JobAttempt(models.Model):
         """
         from sqlery.core.claiming import get_node_id
 
-        row = cls.objects.create(
-            job_id=job.id,
-            token=new_token(),
-            worker_id=worker_id,
-            worker_pid=worker_pid,
-            node_id=get_node_id(),
-        )
+        values = {
+            "job_id": job.id, "token": new_token(), "worker_id": worker_id,
+            "worker_pid": worker_pid, "node_id": get_node_id(), "claimed_at": timezone.now(),
+        }
+        if lean.observed(cls, "pre_init", "post_init", "pre_save", "post_save"):
+            row = cls.objects.create(**values)
+        else:
+            row = cls(**values)
+            row.id = lean.insert("attempt.open", cls, **values)
         attach_attempt(
             job,
             AttemptHandle(row.id, row.token, job.id, row.claimed_at, worker_id, worker_pid),

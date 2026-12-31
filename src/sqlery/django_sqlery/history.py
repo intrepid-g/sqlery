@@ -25,6 +25,8 @@ from django.utils import timezone
 from sqlery.core import history as history_core
 from sqlery.core.history import TERMINAL_STATUSES
 
+from . import lean
+
 logger = logging.getLogger(__name__)
 
 
@@ -146,20 +148,29 @@ def move(
     having at most one open attempt; the code maintains that, but no database constraint
     enforces it (a partial unique index on open attempts would).
     """
-    (lock, lock_params), (insert, insert_params), (delete, delete_params) = _move_statements(
-        job_id, created_at, status, values, expected_version, require_status, require_idle
-    )
+    values = dict(values or {})
+    names = lean.finish_queries(values, expected_version, require_status, require_idle)
+    if names is not None:
+        lock, insert, delete = lean.finish_statements(connection, names, {
+            "job_id": job_id, "created_at": created_at, "status": status,
+            "expected_version": expected_version, "expected_status": require_status,
+            "now": timezone.now(), **values,
+        })
+    else:  # any other set of columns or fences
+        lock, insert, delete = _move_statements(
+            job_id, created_at, status, values, expected_version, require_status, require_idle
+        )
     with connection.cursor() as cur:
         if connection.vendor == "postgresql":
             # Row lock first: a concurrent writer of the same job finishes or is waited for,
             # and the two statements below then see the same row.
-            cur.execute(lock, lock_params)
+            cur.execute(*lock)
             if cur.fetchone() is None:
                 return False
-        cur.execute(insert, insert_params)
+        cur.execute(*insert)
         if cur.rowcount != 1:
             return False
-        cur.execute(delete, delete_params)
+        cur.execute(*delete)
         if cur.rowcount != 1:
             # Cannot happen after the row lock (SQLite has a single writer); never leave a
             # half move behind.
@@ -210,7 +221,7 @@ def insert_finished(job) -> None:
 
 def get(job_id: int):
     """The history row of ``job_id`` or None."""
-    return _models().JobHistory.objects.filter(id=job_id).first()
+    return lean.first("history.by_id", _models().JobHistory, job_id=job_id)
 
 
 def find(job_id: int):
@@ -224,9 +235,7 @@ def find(job_id: int):
 
 def latest_retry(job_id: int):
     """Newest retry child of ``job_id`` (live or finished), or None."""
-    return (
-        _models().JobAll.objects.filter(parent_job_id=job_id).order_by("-created_at", "-id").first()
-    )
+    return lean.first("any_job.latest_retry", _models().JobAll, job_id=job_id)
 
 
 def settle(job, status: str | None = None) -> bool:
