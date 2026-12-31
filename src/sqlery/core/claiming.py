@@ -414,8 +414,8 @@ def _claim_from_candidates(
 
         # Non-parallel job: skip it (it stays ready) while its queue has a live holder.
         # The queue's tag lock serializes this check with the claim on PostgreSQL.
-        # ponytail: SQLite takes no lock here (as with tag limits). The standalone backend has
-        # its own claim, which checks again under SQLite's write lock (#72); this one does not.
+        # SQLite takes no lock here (as with tag limits): the caller must claim inside one
+        # transaction, where SQLite lets no other writer in between a read and our write (#85).
         if not getattr(job, "allow_parallel", True):
             if backend.acquire_tag_locks([QUEUE_LOCK_PREFIX + job.queue_name]) is False:
                 # Another worker is claiming from this queue: it stays locked for this scan.
