@@ -576,6 +576,13 @@
     "django.postgresql": "SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" WHERE (\"sqlery_job_attempt\".\"finished_at\" IS NULL AND \"sqlery_job_attempt\".\"job_id\" = :job_id) LIMIT 1"
    }
   },
+  "attempt.last_id": {
+   "doc": "The id SQLite gave the row inserted last on this connection.",
+   "params": {},
+   "sql": {
+    "standalone.sqlite": "SELECT last_insert_rowid()"
+   }
+  },
   "attempt.open": {
    "doc": "Insert the attempt of a claim: this is what makes a job running. Returns its id.",
    "params": {
@@ -3122,6 +3129,25 @@
     "standalone.sqlite": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name AND sqlery_queued_job.status = :status"
    }
   },
+  "queue.lock_holders.except": {
+   "doc": "Running jobs of a queue but one, with the liveness of their workers.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    },
+    "status": {
+     "type": "text",
+     "value": "queued"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "standalone.postgresql": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name::VARCHAR AND sqlery_queued_job.status = :status::VARCHAR AND sqlery_queued_job.id != :job_id::BIGINT",
+    "standalone.sqlite": "SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = :queue_name AND sqlery_queued_job.status = :status AND sqlery_queued_job.id != :job_id"
+   }
+  },
   "queue.running_timeouts": {
    "doc": "Running jobs of a queue with their timeouts.",
    "params": {
@@ -3132,6 +3158,21 @@
    "sql": {
     "django.sqlite": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
     "django.postgresql": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
+   }
+  },
+  "queue.running_timeouts.except": {
+   "doc": "Running jobs of a queue but one, with their timeouts.",
+   "params": {
+    "queue_name": {
+     "type": "text"
+    },
+    "job_id": {
+     "type": "bigint"
+    }
+   },
+   "sql": {
+    "django.sqlite": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name AND NOT (\"sqlery_queued_job\".\"id\" = :job_id)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC",
+    "django.postgresql": "SELECT \"sqlery_queued_job\".\"id\" AS \"id\", \"sqlery_queued_job\".\"timeout_seconds\" AS \"timeout_seconds\" FROM \"sqlery_queued_job\" WHERE (\"sqlery_queued_job\".\"status\" = 'queued' AND EXISTS(SELECT 1 AS \"a\" FROM \"sqlery_job_attempt\" \"U0\" WHERE (\"U0\".\"finished_at\" IS NULL AND \"U0\".\"job_id\" = (\"sqlery_queued_job\".\"id\")) LIMIT 1) AND \"sqlery_queued_job\".\"queue_name\" = :queue_name AND NOT (\"sqlery_queued_job\".\"id\" = :job_id)) ORDER BY \"sqlery_queued_job\".\"priority\" DESC, \"sqlery_queued_job\".\"created_at\" ASC"
    }
   },
   "ready.add": {
@@ -4358,9 +4399,15 @@
     "worker_ids": {
      "type": "uuid",
      "list": true
+    },
+    "worker_id": {
+     "type": "uuid",
+     "value": null
     }
    },
    "sql": {
+    "standalone.postgresql": "UPDATE sqlery_queued_job SET worker_id=:worker_id::UUID WHERE sqlery_queued_job.worker_id IN (:worker_ids[]::UUID)",
+    "standalone.sqlite": "UPDATE sqlery_queued_job SET worker_id=:worker_id WHERE sqlery_queued_job.worker_id IN (:worker_ids[])",
     "django.sqlite": "UPDATE \"sqlery_queued_job\" SET \"worker_id\" = NULL WHERE \"sqlery_queued_job\".\"worker_id\" IN (:worker_ids[])",
     "django.postgresql": "UPDATE \"sqlery_queued_job\" SET \"worker_id\" = NULL WHERE \"sqlery_queued_job\".\"worker_id\" IN (:worker_ids[])"
    }
@@ -4497,6 +4544,129 @@
    "sql": {
     "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id",
     "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.claimed.busy": {
+   "doc": "Heartbeat of a worker known by its id, with the time it spent on jobs.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.released.busy": {
+   "doc": "Heartbeat of a worker known by its id, with its counter and the time it spent on jobs.",
+   "params": {
+    "status": {
+     "type": "text"
+    },
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "last_heartbeat": {
+     "type": "timestamptz"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = :status, \"current_job_id\" = :current_job_id, \"last_heartbeat\" = :last_heartbeat, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead": {
+   "doc": "Mark a worker dead and set its job; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.count": {
+   "doc": "Mark a worker dead and set its job and counter; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.busy": {
+   "doc": "Mark a worker dead and set its job and the time it spent; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
+   }
+  },
+  "worker.dead.count.busy": {
+   "doc": "Mark a worker dead and set its job, counter and the time it spent; its last heartbeat stays.",
+   "params": {
+    "current_job_id": {
+     "type": "bigint"
+    },
+    "jobs_processed": {
+     "type": "integer"
+    },
+    "total_busy_seconds": {
+     "type": "double"
+    },
+    "worker_id": {
+     "type": "uuid"
+    }
+   },
+   "sql": {
+    "django.sqlite": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id",
+    "django.postgresql": "UPDATE \"sqlery_worker\" SET \"status\" = 'dead', \"current_job_id\" = :current_job_id, \"jobs_processed\" = :jobs_processed, \"total_busy_seconds\" = :total_busy_seconds WHERE \"sqlery_worker\".\"id\" = :worker_id"
    }
   }
  }

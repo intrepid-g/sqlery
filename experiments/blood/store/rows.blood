@@ -1,0 +1,366 @@
+/// Reading rows by column name, and small values Python and Blood spell differently.
+namespace store
+
+/// The position of a column. Every query names its columns, so a missing one is a mistake here.
+priv fn at(rows: db.Rows, name: str) -> u64 fails { db.Error } {
+    for i in 0..rows.columns.len() { if rows.columns[i] == name { return i } }
+    fail misuse("the result has no column $name")
+}
+
+priv fn has(rows: db.Rows, name: str) -> bool { rows.columns.contains(name) }
+
+priv fn int_of(rows: db.Rows, i: u64, name: str) -> i64 fails { db.Error } { rows.int(i, at(rows, name)?)? }
+priv fn text_of(rows: db.Rows, i: u64, name: str) -> str fails { db.Error } { rows.text(i, at(rows, name)?)? }
+
+priv fn maybe_int(rows: db.Rows, i: u64, name: str) -> Option<i64> fails { db.Error } {
+    let c = at(rows, name)?
+    if rows.is_null(i, c) { .None } else { .Some(rows.int(i, c)?) }
+}
+
+priv fn maybe_float(rows: db.Rows, i: u64, name: str) -> Option<f64> fails { db.Error } {
+    let c = at(rows, name)?
+    if rows.is_null(i, c) { .None } else { .Some(rows.float(i, c)?) }
+}
+
+priv fn maybe_text(rows: db.Rows, i: u64, name: str) -> Option<str> fails { db.Error } {
+    let c = at(rows, name)?
+    if rows.is_null(i, c) { .None } else { .Some(rows.text(i, c)?) }
+}
+
+/// The text of a JSON column. SQLite makes a number of JSON that is one, by the type SQLAlchemy declares.
+priv fn maybe_json(rows: db.Rows, i: u64, name: str) -> Option<str> fails { db.Error } { json_at(rows, i, at(rows, name)?)? }
+
+priv fn json_at(rows: db.Rows, i: u64, c: u64) -> Option<str> fails { db.Error } {
+    match rows.get(i, c) {
+        .Null => .None
+        .Int(n) => .Some("$n")
+        .Float(f) => .Some(db.float_text(f))
+        _ => .Some(rows.text(i, c)?)
+    }
+}
+
+/// Text that is NULL only in rows written by hand.
+priv fn text_or_empty(rows: db.Rows, i: u64, name: str) -> str fails { db.Error } { maybe_text(rows, i, name)? ?? "" }
+
+priv fn maybe_uuid(rows: db.Rows, i: u64, name: str) -> Option<std.Uuid> fails { db.Error } {
+    let c = at(rows, name)?
+    if rows.is_null(i, c) { .None } else { .Some(rows.uuid(i, c)?) }
+}
+
+priv fn maybe_time(rows: db.Rows, i: u64, name: str, times: db.Times) -> Option<db.Timestamp> fails { db.Error } {
+    let c = at(rows, name)?
+    if rows.is_null(i, c) { .None } else { .Some(rows.time(i, c, times)?) }
+}
+
+priv fn time_of(rows: db.Rows, i: u64, name: str, times: db.Times) -> db.Timestamp fails { db.Error } { rows.time(i, at(rows, name)?, times)? }
+
+/// A column only Django's tables have.
+priv fn django_text(rows: db.Rows, i: u64, name: str) -> Option<str> fails { db.Error } { if has(rows, name) { maybe_text(rows, i, name)? } else { .None } }
+priv fn django_int(rows: db.Rows, i: u64, name: str) -> Option<i64> fails { db.Error } { if has(rows, name) { maybe_int(rows, i, name)? } else { .None } }
+
+/// Row `i` of a query that selects a whole job.
+priv fn job_of(rows: db.Rows, i: u64, times: db.Times, place: Place) -> Job fails { db.Error } {
+    Job {
+        id: int_of(rows, i, "id")?,
+        created_at: time_of(rows, i, "created_at", times)?,
+        task_path: text_of(rows, i, "task_path")?,
+        kwargs: maybe_json(rows, i, "kwargs")?,
+        queue_name: text_of(rows, i, "queue_name")?,
+        priority: maybe_int(rows, i, "priority")? ?? 0,
+        status: text_of(rows, i, "status")?,
+        version: maybe_int(rows, i, "version")? ?? 0,
+        parent_job_id: maybe_int(rows, i, "parent_job_id")?,
+        retry_count: maybe_int(rows, i, "retry_count")? ?? 0,
+        max_retries: maybe_int(rows, i, "max_retries")? ?? 0,
+        retry_backoff: maybe_float(rows, i, "retry_backoff")? ?? 0.0,
+        allow_parallel: rows.bool(i, at(rows, "allow_parallel")?)?,
+        timeout_seconds: maybe_int(rows, i, "timeout_seconds")?,
+        tags: maybe_json(rows, i, "tags")?,
+        dependencies: maybe_json(rows, i, "dependencies")?,
+        webhook_url: django_text(rows, i, "webhook_url")?,
+        webhook_events: django_text(rows, i, "webhook_events")?,
+        webhook_status: django_text(rows, i, "webhook_status")?,
+        webhook_retries: django_int(rows, i, "webhook_retries")?,
+        webhook_max_retries: django_int(rows, i, "webhook_max_retries")?,
+        runs: maybe_json(rows, i, "runs")?,
+        meta: maybe_json(rows, i, "meta")?,
+        job_name: maybe_text(rows, i, "job_name")?,
+        retry_intervals: maybe_json(rows, i, "retry_intervals")?,
+        on_success_path: text_or_empty(rows, i, "on_success_path")?,
+        on_failure_path: text_or_empty(rows, i, "on_failure_path")?,
+        ttl: maybe_int(rows, i, "ttl")?,
+        result_ttl: maybe_int(rows, i, "result_ttl")?,
+        failure_ttl: maybe_int(rows, i, "failure_ttl")?,
+        scheduled_task_id: maybe_int(rows, i, "scheduled_task_id")?,
+        worker_id: maybe_uuid(rows, i, "worker_id")?,
+        worker_pid: maybe_int(rows, i, "worker_pid")?,
+        child_pid: maybe_int(rows, i, "child_pid")?,
+        scheduled_at: maybe_time(rows, i, "scheduled_at", times)?,
+        started_at: maybe_time(rows, i, "started_at", times)?,
+        finished_at: maybe_time(rows, i, "finished_at", times)?,
+        duration_seconds: maybe_float(rows, i, "duration_seconds")?,
+        output: text_or_empty(rows, i, "output")?,
+        error: text_or_empty(rows, i, "error")?,
+        traceback: text_or_empty(rows, i, "traceback")?,
+        termination_reason: text_or_empty(rows, i, "termination_reason")?,
+        place,
+        attempt: .None,
+    }
+}
+
+priv fn jobs_of(rows: db.Rows, times: db.Times, place: Place) -> Vec<Job> fails { db.Error } {
+    let out: Vec<Job> = []
+    for i in 0..rows.len() { out.push(job_of(rows, i, times, place)?) }
+    out
+}
+
+priv fn attempt_of(rows: db.Rows, i: u64, times: db.Times) -> Attempt fails { db.Error } {
+    Attempt {
+        id: int_of(rows, i, "id")?,
+        token: text_of(rows, i, "token")?,
+        job_id: int_of(rows, i, "job_id")?,
+        claimed_at: time_of(rows, i, "claimed_at", times)?,
+        worker_id: maybe_uuid(rows, i, "worker_id")?,
+        worker_pid: maybe_int(rows, i, "worker_pid")?,
+        child_pid: maybe_int(rows, i, "child_pid")?,
+    }
+}
+
+/// `show_running`, `overlay_running`: a queued row with an open attempt is running.
+priv fn show_running(mut job: Job, attempt: Attempt) {
+    job.status = "running"
+    job.started_at = .Some(attempt.claimed_at)
+    job.worker_id = attempt.worker_id
+    job.worker_pid = attempt.worker_pid
+    job.child_pid = attempt.child_pid
+}
+
+// ---- parameters --------------------------------------------------------------------------------
+
+/// A list parameter: one entry per element.
+priv fn each(name: str, ids: [i64], mut params: Vec<(str, db.Value)>) { for id in ids { params.push((name.clone(), .Int(id))) } }
+priv fn each_text(name: str, items: [str], mut params: Vec<(str, db.Value)>) { for x in items { params.push((name.clone(), .Text(x.clone()))) } }
+
+priv fn or_null_int(x: Option<i64>) -> db.Value { if x is .Some(n) { .Int(n) } else { .Null } }
+priv fn or_null_float(x: Option<f64>) -> db.Value { if x is .Some(n) { .Float(n) } else { .Null } }
+priv fn or_null_time(x: Option<db.Timestamp>) -> db.Value { if x is .Some(t) { .Time(t) } else { .Null } }
+priv fn or_null_uuid(x: Option<std.Uuid>) -> db.Value { if x is .Some(u) { .Uuid(u) } else { .Null } }
+priv fn or_null_text(x: Option<str>) -> db.Value { if x is .Some(t) { .Text(t.clone()) } else { .Null } }
+priv fn or_null_json(x: Option<str>) -> db.Value { if x is .Some(t) { .Json(t.clone()) } else { .Null } }
+
+// ---- JSON columns ------------------------------------------------------------------------------
+
+/// The elements of a JSON column that holds a list; none for NULL, `null` or anything else.
+priv fn items_of(text: Option<str>) -> Vec<db.Json> {
+    let .Some(t) = text else { return [] }
+    match move (try db.Json.loads(t)) {
+        .Ok(.List(items)) => items
+        _ => []
+    }
+}
+
+/// What Python gets when it walks the `dependencies` or `tags` of a job, which may hold any JSON: the keys
+/// of an object, the characters of a string. A number cannot be walked, and what is false is empty.
+priv fn members(column: Option<str>) -> Vec<db.Json> fails { db.Error } {
+    let .Some(text) = column else { return [] }
+    match move (try db.Json.loads(text)) {
+        .Ok(.List(items)) => items
+        .Ok(.Object(entries)) => {
+            let out: Vec<db.Json> = []
+            for e in entries { out.push(.Text(e.key.clone())) }
+            out
+        }
+        .Ok(.Text(t)) => {
+            let out: Vec<db.Json> = []
+            for c in t.chars() {
+                let one = ""
+                one.push_char(c)
+                out.push(.Text(one))
+            }
+            out
+        }
+        .Ok(.Int(n)) => { if n != "0" { fail misuse("'int' object is not iterable") }; [] }
+        .Ok(.Float(f)) => { if f != 0.0 { fail misuse("'float' object is not iterable") }; [] }
+        .Ok(.Bool(b)) => { if b { fail misuse("'bool' object is not iterable") }; [] }
+        _ => []
+    }
+}
+
+/// `sqlery.core.ready.dependency_ids`: as integers, each once, in order. What is no number is left out;
+/// one that no id can be fails, as the query with it does.
+priv fn dependency_ids(s: Store, job: Job) -> Vec<i64> fails { db.Error } {
+    let out: Vec<i64> = []
+    for x in members(job.dependencies)? {
+        let number: Option<str> = match x {
+            .Int(n) => .Some(n.clone())
+            .Text(t) => py_int(t, s.config.unicode)
+            .Float(f) => if std.f64.is_nan(f) { .None } else if !f.is_finite() { fail misuse("cannot convert float infinity to integer") } else { .Some(whole(f)) }
+            .Bool(b) => .Some(if b { "1" } else { "0" })
+            _ => .None
+        }
+        let .Some(n) = number else { continue }
+        let id: Option<i64> = (try std.num.parse_i64(n)).ok()
+        let .Some(known) = id else { fail misuse("bigint out of range") }
+        if !out.contains(known) { out.push(known) }
+    }
+    out
+}
+
+/// `int(f)` where it fits an `i64`, else a number that does not.
+priv fn whole(f: f64) -> str { if std.f64.abs(f) < 9.2e18 { "${f.trunc().to_i64()}" } else { "99999999999999999999" } }
+
+/// The id Django looks for: `AutoField.get_prep_value`. `.None` is one that no row has.
+priv fn row_id(s: Store, x: db.Json) -> Option<i64> fails { db.Error } {
+    let number: Option<str> = match x {
+        .Null => return .None
+        .Int(n) => .Some(n.clone())
+        .Text(t) => py_int(t, s.config.unicode)
+        .Float(f) => if f.is_finite() { .Some(whole(f)) } else { .None }
+        .Bool(b) => .Some(if b { "1" } else { "0" })
+        _ => .None
+    }
+    let .Some(n) = number else { fail misuse("Field 'id' expected a number but got ${py_repr(x)}.") }
+    (try std.num.parse_i64(n)).ok()
+}
+
+/// `", ".join(words)`
+priv fn listing(words: [str]) -> str {
+    let out = ""
+    for i in 0..words.len() { if i > 0 { out.push(", ") }; out.push(words[i]) }
+    out
+}
+
+/// `repr` of what `json.loads` gave. Characters above ASCII are shown as they are, except the blanks.
+priv fn py_repr(x: db.Json) -> str {
+    match x {
+        .Null => "None"
+        .Bool(b) => if b { "True" } else { "False" }
+        .Int(n) => n.clone()
+        .Float(f) => db.float_text(f)
+        .Text(t) => quoted(t)
+        .Escaped(t) => "'$t'"
+        .List(items) => {
+            let out: Vec<str> = []
+            for i in items { out.push(py_repr(i)) }
+            "[${listing(out)}]"
+        }
+        .Object(entries) => {
+            let out: Vec<str> = []
+            for e in entries { out.push("${quoted(e.key)}: ${py_repr(e.value)}") }
+            "{${listing(out)}}"
+        }
+    }
+}
+
+priv fn quoted(text: str) -> str {
+    let mark = if text.contains("'") && !text.contains("\"") { "\"" } else { "'" }
+    let out = mark.clone()
+    for c in text.chars() {
+        let n: u32 = c
+        let one = ""
+        one.push_char(c)
+        if one == mark || one == "\\" { out.push("\\$one") }
+        else if n == 9 { out.push("\\t") }
+        else if n == 10 { out.push("\\n") }
+        else if n == 13 { out.push("\\r") }
+        else if n < 32 || n == 127 || (n > 127 && n < 256 && is_blank(c)) { out.push("\\x"); push_hex(mut out, n.to_u8()) }
+        else if n > 255 && is_blank(c) { out.push("\\u"); push_hex(mut out, (n >> 8).to_u8()); push_hex(mut out, (n & 255).to_u8()) }
+        else { out.push(one) }
+    }
+    out.push(mark)
+    out
+}
+
+priv fn tags_of(job: Job) -> Vec<str> fails { db.Error } {
+    let items = members(job.tags)?
+    // Python looks each one up in a dict.
+    for x in items {
+        if x is .List(_) { fail misuse("unhashable type: 'list'") }
+        if x is .Object(_) { fail misuse("unhashable type: 'dict'") }
+    }
+    texts(items)
+}
+
+/// `tags and tag in tags`: of a string, whether it contains the tag.
+priv fn holds_tag(column: Option<str>, tag: str) -> bool fails { db.Error } {
+    if (try db.Json.loads(column ?? "null")) is .Ok(.Text(t)) { return t.contains(tag) && t != "" }
+    texts(members(column)?).contains(tag)
+}
+
+priv fn texts(items: [db.Json]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in items { if x is .Text(t) { out.push(t.clone()) } }
+    out
+}
+
+priv fn entry(key: str, move value: db.Json) -> db.Entry { db.Entry { key: key.clone(), value } }
+
+/// `repr` of a list of integers.
+priv fn list_text(ids: [i64]) -> str {
+    let out = "["
+    for i in 0..ids.len() {
+        if i > 0 { out.push(", ") }
+        out.push("${ids[i]}")
+    }
+    out.push("]")
+    out
+}
+
+/// The first `n` characters: `text[:n]`.
+priv fn first_chars(text: str, n: u64) -> str {
+    if text.len() <= n { return text.clone() }
+    let raw = std.bytes.of_str(text)
+    let count: u64 = 0
+    for i in 0..raw.len() {
+        if raw[i] & 0xC0 == 0x80 { continue }
+        if count == n { return text[0..i].clone() }
+        count += 1
+    }
+    text.clone()
+}
+
+// ---- time --------------------------------------------------------------------------------------
+
+/// `(b - a).total_seconds()`. With `USE_TZ=False` Python subtracts wall times.
+priv fn seconds(s: Store, a: db.Timestamp, b: db.Timestamp) -> f64 needs { db.Native } {
+    if s.config.integration is .Django {
+        if (try s.times.local(a)) is .Ok(x) { if (try s.times.local(b)) is .Ok(y) { return (y.us - x.us).to_f64() / 1_000_000.0 } }
+    }
+    (b.us - a.us).to_f64() / 1_000_000.0
+}
+
+/// `isoformat()` of a time from the clock (`now`) or from the database.
+priv fn iso(s: Store, t: db.Timestamp, now: bool) -> str needs { db.Native } { (try s.times.isoformat(t, now)) .ok() ?? t.isoformat() }
+
+/// A moment `seconds` later, as `timedelta(seconds=...)` rounds it.
+priv fn later(t: db.Timestamp, seconds: f64) -> db.Timestamp {
+    // As `timedelta(seconds=…)`: whole seconds exactly, only the fraction is rounded.
+    let whole = std.f64.trunc(seconds)
+    db.Timestamp { us: t.us + whole.to_i64() * 1_000_000 + std.f64.round_ties_even((seconds - whole) * 1_000_000.0).to_i64() }
+}
+
+/// With `USE_TZ=False` today's Python still takes aware times in `core/`, and fails where one meets a
+/// naive time of Django's. Every such place asks here; to mend them all, return at once.
+///
+/// - Comparing: a serial job while its queue has a holder, the zombie sweep, the dead-worker sweep, and
+///   on partitioned PostgreSQL the creation of a retry.
+/// - Storing on SQLite: retries, tag rate limits, the next run of cron and interval tasks.
+priv fn meets_naive(s: Store, how: Meeting) fails { db.Error } {
+    if !django(s) || !s.times.is_naive() { return }
+    match how {
+        .Compared => fail wrong("can't compare offset-naive and offset-aware datetimes")
+        .Subtracted => fail wrong("can't subtract offset-naive and offset-aware datetimes")
+        .Stored => if !postgres(s) { fail wrong("SQLite backend does not support timezone-aware datetimes when USE_TZ is False.") }
+    }
+}
+@derive(Copy)
+priv enum Meeting { Compared, Subtracted, Stored }
+
+/// `later`, refusing what Python's datetime cannot hold.
+priv fn later_within(t: db.Timestamp, seconds: f64) -> db.Timestamp fails { db.Error } {
+    if !(seconds < 300_000_000_000.0 && seconds > -60_000_000_000.0) { fail wrong("date value out of range") }
+    let out = later(t, seconds)
+    // 9999-12-31T23:59:59.999999
+    if out.us > 253_402_300_799_999_999 { fail wrong("date value out of range") }
+    out
+}

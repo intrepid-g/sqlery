@@ -1,0 +1,336 @@
+/// Creating jobs, and the retries of failed ones.
+namespace store
+
+priv const WORKER: str = "sqlery.core.worker"
+
+pub fn pending_reason(reason: str) -> str { if reason == "" { "retry_pending" } else { "retry_pending:$reason" } }
+
+/// `has_retry_budget`: whether `max_retries` allows another attempt.
+pub fn retry_budget_left(job: Job) -> bool { job.max_retries > 0 && job.retry_count < job.max_retries }
+
+/// `compute_retry_delay`, then `shape_retry_delay`: seconds until the next attempt.
+pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { std.sys.Random } {
+    if shape.countdown is .Some(t) { return t }
+    let intervals = items_of(job.retry_intervals)
+    let delay = if intervals.len() > 0 {
+        let last = intervals.len().to_i64() - 1
+        real_of(intervals[(if job.retry_count < last { job.retry_count } else { last }).to_u64()], config.unicode)
+    } else {
+        let d = if job.retry_backoff == 0.0 { 1.0 } else { job.retry_backoff }
+        for _ in 0..job.retry_count { d *= 2.0 }
+        if config.retry_backoff_max is .Some(cap) { if cap != 0.0 && cap < d { d = cap } }
+        if config.retry_jitter { d = d * unit() }
+        d
+    }
+    if shape.backoff_max is .Some(cap) { if cap != 0.0 && cap < delay { delay = cap } }
+    // The global jitter is already in the backoff.
+    if shape.jitter && !config.retry_jitter { delay = delay * unit() }
+    delay
+}
+
+/// `float(x)` of a JSON value.
+priv fn real_of(x: db.Json, unicode: i64) -> f64 {
+    match x {
+        .Int(n) => std.num.parse_f64(n) ?? 0.0
+        .Float(f) => f
+        .Text(t) => py_float(t, unicode) ?? 0.0
+        .Bool(b) => if b { 1.0 } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+/// What a new job is made of. JSON columns are text as Python's `json.dumps` writes it.
+priv struct Spec {
+    priv task_path: str
+    priv kwargs: str
+    priv queue_name: str
+    priv priority: i64 = 0
+    priv scheduled_at: Option<db.Timestamp> = .None
+    priv job_name: Option<str> = .None
+    priv max_retries: i64 = 0
+    priv retry_backoff: f64 = 1.0
+    priv allow_parallel: bool = true
+    priv timeout_seconds: Option<i64> = .None
+    priv retry_count: i64 = 0
+    priv parent_job_id: Option<i64> = .None
+    priv scheduled_task_id: Option<i64> = .None
+    priv retry_intervals: Option<str> = .None
+    priv dependencies: str = "[]"
+    priv tags: str = "[]"
+    priv meta: Option<str> = .None
+    priv on_success_path: str = ""
+    priv on_failure_path: str = ""
+    priv result_ttl: Option<i64> = .None
+    priv failure_ttl: Option<i64> = .None
+}
+
+/// Stored JSON as Python writes it again after reading it; JSON `null` is `None`.
+priv fn again_json(text: Option<str>) -> Option<str> {
+    let .Some(t) = text else { return .None }
+    let read = try db.Json.loads(t)
+    match read {
+        .Ok(.Null) => .None
+        .Ok(value) => .Some(value.dumps())
+        .Err(_) => .Some(t.clone())
+    }
+}
+
+/// A dict as Python writes it again; anything else counts as an empty one.
+priv fn dict_json(text: Option<str>) -> str {
+    if text is .Some(t) { if (try db.Json.loads(t)) is .Ok(.Object(fields)) { return db.Json.Object(fields.clone()).dumps() } }
+    "{}"
+}
+
+/// `list(x or [])`
+/// `list(column or [])`
+priv fn list_json(text: Option<str>) -> str fails { db.Error } { db.Json.List(members(text)?).dumps() }
+
+/// `re.sub(r":retry:\d+", "", name)`
+priv fn base_name(s: Store, name: str) -> str {
+    let raw = std.bytes.of_str(name)
+    let mark = ":retry:"
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == ':' && i + mark.len() < raw.len() && name[i..].starts_with(mark) {
+            let end = i + mark.len()
+            for c in name[end..].chars() {
+                if digit_value(c, s.config.unicode).is_none() { break }
+                end += std.text.from_scalar(c).len()
+            }
+            if end > i + mark.len() {
+                out.push(name[from..i])
+                from = end
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(name[from..])
+    out
+}
+
+/// `_generate_job_id`: the low 62 bits of a UUIDv7.
+priv fn new_job_id() -> i64 needs { std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let text = new_key()?.text().clone().replace("-", "")
+    let low: u64 = 0
+    for b in std.bytes.of_str(text[16..32]) { low = low << 4 | (if b <= '9' { b - '0' } else { b - 'a' + 10 }).to_u64() }
+    (low & 0x3fff_ffff_ffff_ffff).to_i64()
+}
+
+/// `create_job`.
+priv fn create_job(mut s: Store, spec: Spec) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if spec.job_name is .Some(name) { if name != "" { replace_named(mut s, name)? } }
+    if spec.scheduled_at is .Some(t) {
+        if is_partitioned(mut s) { meets_naive(s, .Compared)? }
+        if is_partitioned(mut s) && t.us > later(db.Timestamp.now(), s.config.staging_days * 86400.0).us { return stage(mut s, spec, t)? }
+    }
+    let job = new_job(spec)?
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        write_job(mut s, job)?
+        commit(mut s)?
+    }
+    if s.config.pg_notify && postgres(s) { after(mut s, .Notify(listen_channel(job.queue_name))) }
+    Made { id: job.id, created_at: job.created_at }
+}
+
+priv fn new_job(spec: Spec) -> Job needs { std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let id = new_job_id()?
+    let created_at = db.Timestamp.now()
+    Job {
+        id, created_at, task_path: spec.task_path.clone(), kwargs: .Some(spec.kwargs.clone()), queue_name: spec.queue_name.clone(), priority: spec.priority,
+        status: "queued", version: 0, parent_job_id: spec.parent_job_id, retry_count: spec.retry_count, max_retries: spec.max_retries,
+        retry_backoff: spec.retry_backoff, allow_parallel: spec.allow_parallel, timeout_seconds: spec.timeout_seconds, tags: .Some(spec.tags.clone()),
+        dependencies: .Some(spec.dependencies.clone()), webhook_url: .None, webhook_events: .Some("[]"), webhook_status: .None, webhook_retries: .Some(0),
+        webhook_max_retries: .Some(3), runs: .Some("[]"), meta: spec.meta.clone(), job_name: spec.job_name.clone(), retry_intervals: spec.retry_intervals.clone(),
+        on_success_path: spec.on_success_path.clone(), on_failure_path: spec.on_failure_path.clone(), ttl: .None, result_ttl: spec.result_ttl,
+        failure_ttl: spec.failure_ttl, scheduled_task_id: spec.scheduled_task_id, worker_id: .None, worker_pid: .None, child_pid: .None,
+        scheduled_at: spec.scheduled_at, started_at: .None, finished_at: .None, duration_seconds: .None, output: "", error: "", traceback: "",
+        termination_reason: "", place: .Live, attempt: .None,
+    }
+}
+
+/// The row and its ready entry, in the caller's transaction. Django saves the row first, SQLAlchemy's
+/// flush hook adds the entry first.
+priv fn write_job(mut s: Store, job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !django(s) { add_ready(mut s, [job.clone()], true)? }
+    if job.scheduled_at.is_some() { meets_naive(s, .Stored)? }
+    insert_job(mut s, job)?
+    if django(s) { add_ready(mut s, [job.clone()], true)? }
+}
+
+priv fn insert_job(mut s: Store, j: Job) needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = [
+        ("id", .Int(j.id)), ("task_path", .Text(j.task_path.clone())), ("kwargs", or_null_json(j.kwargs)), ("queue_name", .Text(j.queue_name.clone())),
+        ("priority", .Int(j.priority)), ("status", .Text(j.status.clone())), ("parent_job_id", or_null_int(j.parent_job_id)), ("retry_count", .Int(j.retry_count)),
+        ("max_retries", .Int(j.max_retries)), ("retry_backoff", .Float(j.retry_backoff)), ("allow_parallel", .Bool(j.allow_parallel)),
+        ("timeout_seconds", or_null_int(j.timeout_seconds)), ("worker_pid", .Null), ("child_pid", .Null), ("job_name", or_null_text(j.job_name)),
+        ("tag_values", or_null_json(j.tags)), ("retry_intervals", json_or_none(s, j.retry_intervals)), ("meta", json_or_none(s, j.meta)),
+        ("dependencies", or_null_json(j.dependencies)), ("on_success_path", .Text(j.on_success_path.clone())), ("on_failure_path", .Text(j.on_failure_path.clone())),
+        ("ttl", or_null_int(j.ttl)), ("result_ttl", or_null_int(j.result_ttl)), ("failure_ttl", or_null_int(j.failure_ttl)), ("version", .Int(0)),
+        ("runs", or_null_json(j.runs)), ("scheduled_task_id", or_null_int(j.scheduled_task_id)), ("worker_id", .Null), ("created_at", .Time(j.created_at)),
+        ("scheduled_at", or_null_time(j.scheduled_at)), ("started_at", .Null), ("finished_at", .Null), ("duration_seconds", .Null), ("output", .Text("")),
+        ("error", .Text("")), ("traceback", .Text("")), ("termination_reason", .Text("")), ("webhook_url", .Null), ("webhook_events", .Json("[]")), ("webhook_max_retries", .Int(3)),
+    ]
+    let _ = q(mut s, if django(s) && j.allow_parallel { "job.insert.parallel" } else { "job.insert" }, params)?
+}
+
+/// A `None` in a JSON column: SQL NULL from Django, JSON `null` from SQLAlchemy.
+priv fn json_or_none(s: Store, x: Option<str>) -> db.Value {
+    if x is .Some(t) { .Json(t.clone()) } else if django(s) { .Null } else { .Json("null") }
+}
+
+/// The newest job of a name wins: the others go, a running one is marked displaced first (Django).
+priv fn replace_named(mut s: Store, name: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let gone: Vec<(i64, Option<i64>)> = []
+    if django(s) {
+        let found = jobs_of(q(mut s, "job.by_name", [("job_name", .Text(name.clone()))])?, s.times, .Live)?
+        for j in move found {
+            let job = j
+            gone.push((job.id, job.parent_job_id))
+            if job.status == "queued" { if open_attempt(mut s, job.id)? is .Some(a) { show_running(mut job, a) } }
+            if job.status == "running" { displace(mut s, move job)? }
+        }
+        begin(mut s)?
+        errdefer undo(mut s)
+        let _ = q(mut s, "job.delete_named", [("job_name", .Text(name.clone()))])?
+        let ids: Vec<i64> = []
+        for g in gone { ids.push(g.0) }
+        if ids.len() > 0 { remove_entries(mut s, ids)? }
+        commit(mut s)?
+    } else {
+        begin(mut s)?
+        errdefer undo(mut s)
+        let found = jobs_of(q(mut s, "job.by_name", [("job_name", .Text(name.clone()))])?, s.times, .Live)?
+        let ids: Vec<i64> = []
+        for j in found { ids.push(j.id); gone.push((j.id, .None)) }
+        if ids.len() > 0 {
+            remove_entries(mut s, ids)?
+            for j in found { let _ = q(mut s, "job.delete", [("job_id", .Int(j.id)), ("created_at", .Time(j.created_at))])? }
+        }
+        commit(mut s)?
+    }
+    // Jobs that waited on a replaced job learn that it is gone.
+    for g in gone { release_dependents_quietly(mut s, g.0, g.1) }
+}
+
+/// `force_stop`: the worker finishes its run and finds the job gone.
+priv fn displace(mut s: Store, move job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let id = job.id
+    let depth = s.depth
+    let why = match move (try django_failure(mut s, move job, "Displaced by newer job with same name", "", "displaced", .None, Waiting { idle_only: false, deliver: true })) {
+        .Ok(.Fenced(text)) => text
+        .Err(e) => e.message.clone()
+        .Ok(_) => ""
+    }
+    while s.depth > depth { undo(mut s) }
+    if why != "" { note(mut s, .Error, "sqlery.django_sqlery.models", "force_stop: could not mark job $id failed\n$why") }
+    // A worker that still points at the job without owning its attempt.
+    let busy = q(mut s, "worker.busy_with", [("job_id", .Int(id))])?
+    if busy.len() > 0 {
+        let w = worker_of(busy, 0, s.times)?
+        let _ = q(mut s, "worker.claimed", [("status", .Text("idle")), ("current_job_id", .Null), ("last_heartbeat", .Time(db.Timestamp.now())), ("worker_id", .Uuid(w.id))])?
+    }
+}
+
+/// `_partitioned_pg`: asked once per process.
+priv fn is_partitioned(mut s: Store) -> bool needs { db.Native } {
+    if s.partitioned is .Some(known) { return known }
+    if !postgres(s) { s.partitioned = .Some(false); return false }
+    match (try q(mut s, "schema.is_partitioned", [])) {
+        .Ok(rows) => {
+            let yes = rows.len() > 0 && ((try rows.bool(0, 0)).ok() ?? false)
+            s.partitioned = .Some(yes)
+            yes
+        }
+        .Err(e) => {
+            note(mut s, .Warning, if django(s) { "sqlery.django_sqlery.backend" } else { "sqlery.fastapi_sqlery.backend" }, "_partitioned_pg: catalog query failed — will retry on next call\n${e.message}")
+            false
+        }
+    }
+}
+
+priv fn json_int(x: Option<i64>) -> db.Json { if x is .Some(n) { db.Json.int(n) } else { .Null } }
+priv fn json_of(x: Option<str>) -> db.Json { if x is .Some(t) { (try db.Json.loads(t)).ok() ?? .Null } else { .Null } }
+
+/// A job due far ahead waits in `sqlery_scheduled_job`, where it pins no partition.
+priv fn stage(mut s: Store, spec: Spec, due: db.Timestamp) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let payload = db.Json.Object([
+        entry("kwargs", json_of(.Some(spec.kwargs.clone()))),
+        entry("job_spec", .Object([
+            entry("retry_backoff", .Float(spec.retry_backoff)), entry("allow_parallel", .Bool(spec.allow_parallel)), entry("timeout_seconds", json_int(spec.timeout_seconds)),
+            entry("retry_count", db.Json.int(spec.retry_count)), entry("scheduled_task_id", json_int(spec.scheduled_task_id)),
+            entry("job_name", if spec.job_name is .Some(n) { .Text(n.clone()) } else { .Null }), entry("retry_intervals", json_of(spec.retry_intervals.clone())),
+            entry("meta", json_of(spec.meta.clone())), entry("dependencies", json_of(.Some(spec.dependencies.clone()))), entry("on_success_path", .Text(spec.on_success_path.clone())),
+            entry("on_failure_path", .Text(spec.on_failure_path.clone())), entry("ttl", .Null), entry("result_ttl", json_int(spec.result_ttl)),
+            entry("failure_ttl", json_int(spec.failure_ttl)), entry("parent_job_id", json_int(spec.parent_job_id)), entry("tags", json_of(.Some(spec.tags.clone()))),
+        ])),
+    ])
+    let id = new_job_id()?
+    let created_at = db.Timestamp.now()
+    begin_alone(mut s)?
+    errdefer undo_alone(mut s)
+    let rows = q(mut s, "scheduled_job.insert", [
+        ("id", .Int(id)), ("created_at", .Time(created_at)), ("queue_name", .Text(spec.queue_name.clone())), ("task_path", .Text(spec.task_path.clone())),
+        ("payload", .Json(payload.dumps())), ("scheduled_at", .Time(due)), ("priority", .Int(spec.priority)), ("max_retries", .Int(spec.max_retries)),
+    ])?
+    if rows.len() > 0 { id = rows.int(0, 0)? }
+    commit_alone(mut s)?
+    Made { id, created_at, staged: true }
+}
+
+/// `JobExecutor._retry_job`: idempotent, a retry that exists is not made again.
+pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if one_job(mut s, "any_job.latest_retry", [("job_id", .Int(job.id))])? is .Some(there) {
+        settle_retried(mut s, job.id)
+        return Made { id: there.id, created_at: there.created_at, existed: true }
+    }
+    let delay = retry_delay(s.config, job, shape)
+    let next = job.retry_count + 1
+    let due = later_within(db.Timestamp.now(), delay)?
+    // B10: the ttl is lost.
+    let spec = Spec {
+        task_path: job.task_path.clone(), kwargs: dict_json(job.kwargs),
+        queue_name: job.queue_name.clone(), priority: job.priority, scheduled_at: .Some(due),
+        job_name: if job.job_name is .Some(name) { if name == "" { .None } else { .Some("${base_name(s, name)}:retry:$next") } } else { .None },
+        max_retries: job.max_retries, retry_backoff: job.retry_backoff, allow_parallel: job.allow_parallel, timeout_seconds: job.timeout_seconds,
+        retry_count: next, parent_job_id: .Some(job.id), retry_intervals: again_json(job.retry_intervals), dependencies: list_json(job.dependencies)?,
+        tags: list_json(job.tags)?, meta: again_json(job.meta), on_success_path: job.on_success_path.clone(), on_failure_path: job.on_failure_path.clone(),
+        result_ttl: job.result_ttl, failure_ttl: job.failure_ttl,
+    }
+    let made = create_job(mut s, spec)?
+    settle_retried(mut s, job.id)
+    note(mut s, .Info, WORKER, "Created retry job ${made.id} for failed job ${job.id}, scheduled in ${db.float_text(delay)}s (attempt ${job.retry_count + 2}/${job.max_retries + 1})")
+    made
+}
+
+/// `_finish_retry_bookkeeping`
+priv fn settle_retried(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    if (try mark_job_archived(mut s, job_id)) is .Err(e) { note(mut s, .Warning, WORKER, "Failed to mark job $job_id as archived: ${e.message}") }
+    if (try settle_retry_pending(mut s, job_id)) is .Err(e) { note(mut s, .Warning, WORKER, "Failed to clear retry marker on job $job_id: ${e.message}") }
+}
+
+pub fn get_jobs_pending_retry(mut s: Store, older_than: f64, limit: i64) -> Vec<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let cutoff = later(db.Timestamp.now(), -older_than)
+    jobs_of(q(mut s, "job.pending_retry", [("cutoff", .Time(cutoff)), ("limit", .Int(limit))])?, s.times, .Live)?
+}
+
+/// `sanitize_queue_name_to_channel`: the NOTIFY channel of a queue.
+pub fn listen_channel(queue: str) -> str {
+    let out = "sqlery_job_"
+    let left: i64 = 52
+    let raw = std.bytes.of_str(queue)
+    for i in 0..raw.len() {
+        let c = raw[i]
+        // The later bytes of a character: it is replaced once.
+        if c >= 128 && c < 192 { continue }
+        if left == 0 { break }
+        left -= 1
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(queue[i..i + 1]) } else { out.push("_") }
+    }
+    out
+}

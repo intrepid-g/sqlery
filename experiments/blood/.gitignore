@@ -2,3 +2,4 @@ tests/probe.bin
 claimer
 __pycache__/
 .blood/
+tests/store_probe.bin

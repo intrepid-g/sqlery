@@ -297,3 +297,12 @@ pub fn Conn.version(c: Conn) -> str needs { Native } {
         .Libsql => text_at(Libsql.version())
     }
 }
+
+/// Whether a process exists: `liveness.pid_exists`. One of another user does too, though a signal may not reach it.
+pub fn process_exists(pid: i64) -> bool needs { Native } {
+    if Memory.signal(pid.to_i32(), 0) == 0 { return true }
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str("/proc/$pid")) is .Ok(path) { return Memory.reachable(path, 0) == 0 }
+    }
+    false
+}

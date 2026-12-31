@@ -1,0 +1,144 @@
+/// Rotation of the PostgreSQL ready table (`core/rotation.py`): writers move to a fresh slot, the old
+/// one is drained and truncated. The state is read anew before every step, so a crash changes nothing.
+namespace store
+
+priv const ROTATION: str = "sqlery.core.rotation"
+priv const MAX_STEPS: i64 = 50
+
+/// When the rotation was last looked after; one per process.
+pub struct Rotator { priv last: Option<std.time.Timer> = .None }
+pub fn Rotator.new() -> Rotator { Rotator {} }
+
+priv struct Ring {
+    priv current: i64
+    priv full: Vec<bool>
+    priv dirty: Vec<bool>
+    priv now: i64
+    priv last_switch: i64
+}
+
+priv enum Step { Idle, Drain(i64), Reclaim(i64), Switch }
+
+/// `Rotator.tick`. Never fails.
+pub fn rotation_tick(mut s: Store, mut r: Rotator) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    if !s.config.rotation { return }
+    let sixth = s.config.rotation_interval / 6.0
+    let every = if sixth > 10.0 { 10.0 } else if sixth < 1.0 { 1.0 } else { sixth }
+    if r.last is .Some(t) { if t.elapsed_ms().to_f64() < every * 1000.0 { return } }
+    r.last = .Some(std.time.Timer.start())
+    if !postgres(s) { return }
+    let depth = s.depth
+    match move (try rotate(mut s)) {
+        .Ok("") => {}
+        .Ok(why) => note(mut s, .Debug, ROTATION, "ready-queue rotation waiting: $why")
+        .Err(e) => {
+            while s.depth > depth { undo(mut s) }
+            note(mut s, .Error, ROTATION, "Ready-queue rotation failed: ${e.message}")
+        }
+    }
+}
+
+/// `run_rotation_tick`: as far as it goes; the text says what stopped it.
+priv fn rotate(mut s: Store) -> str needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if django(s) && s.depth > 0 { fail wrong("ready-queue rotation needs its own transaction") }
+    let switched = false
+    for _ in 0..MAX_STEPS {
+        begin(mut s)?
+        let ring = read_ring(mut s)?
+        commit(mut s)?
+        match next_step(ring, s.config.rotation_interval) {
+            .Idle => return ""
+            .Drain(slot) => if drain(mut s, slot)? == 0 { return "drain: remaining entries are held by claimers" }
+            .Reclaim(slot) => if !reclaim(mut s, slot)? { return "partition is locked by another transaction" }
+            .Switch => {
+                if switched { return "" }
+                begin(mut s)?
+                errdefer undo(mut s)
+                // Holding the key alone proves that no writer of the old generation is still open.
+                if !q(mut s, "rotation.try_lock", [])?.bool(0, 0)? { commit(mut s)?; return "a writer of the current generation is still open" }
+                let again = read_ring(mut s)?
+                if !(next_step(again, s.config.rotation_interval) is .Switch) { commit(mut s)?; return "state changed" }
+                let _ = q(mut s, "rotation.advance", [])?
+                let _ = q(mut s, "rotation.stamp_switch", [("epoch", .Int(again.now))])?
+                commit(mut s)?
+                switched = true
+            }
+        }
+    }
+    ""
+}
+
+priv fn read_ring(mut s: Store) -> Ring needs { db.Native } fails { db.Error } {
+    let r = q(mut s, "rotation.state", [])?
+    let full: Vec<bool> = [r.bool(0, 1)?, r.bool(0, 2)?, r.bool(0, 3)?]
+    let dirty: Vec<bool> = [full[0] || r.bool(0, 4)?, full[1] || r.bool(0, 5)?, full[2] || r.bool(0, 6)?]
+    Ring {
+        current: r.int(0, 0)? % 3, dirty, full,
+        last_switch: r.int(0, 7)?, now: number_of(r, 0, 8)?,
+    }
+}
+
+/// A whole number that the server may send as `numeric` or `double precision`.
+priv fn number_of(rows: db.Rows, row: u64, column: u64) -> i64 fails { db.Error } {
+    match rows.get(row, column) {
+        .Int(n) => n
+        .Float(x) => x.to_i64()
+        .Text(t) => std.f64.trunc(std.num.parse_f64(t) ?? 0.0).to_i64()
+        _ => 0
+    }
+}
+
+/// `decide_rotation_step`: an unclean slot holds back the switch, which bounds the storage.
+priv fn next_step(ring: Ring, interval: f64) -> Step {
+    let others = [(ring.current + 2) % 3, (ring.current + 1) % 3]
+    for slot in others { if ring.full[slot.to_u64()] { return .Drain(slot) } }
+    for slot in others { if ring.dirty[slot.to_u64()] { return .Reclaim(slot) } }
+    // 1 is the sequence's start value: never switched.
+    if ring.last_switch > 1 && (ring.now - ring.last_switch).to_f64() < interval { return .Idle }
+    .Switch
+}
+
+priv fn slot_table(slot: i64) -> str { "sqlery_job_ready_$slot" }
+
+/// The slot writers use, held by the shared lock until the transaction ends.
+priv fn held_slot(mut s: Store) -> i64 needs { db.Native } fails { db.Error } {
+    let _ = q(mut s, "rotation.lock_shared", [])?
+    q(mut s, "rotation.generation", [])?.int(0, 0)? % 3
+}
+
+priv fn drain(mut s: Store, slot: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let current = held_slot(mut s)?
+    let moved: i64 = if slot == current { 0 } else {
+        q(mut s, "rotation.drain", [("partition", .Text(slot_table(slot))), ("batch", .Int(s.config.rotation_batch)), ("current_slot", .Int(current))])?.int(0, 0)?
+    }
+    commit(mut s)?
+    moved
+}
+
+/// Empties a drained slot's storage; false when somebody holds it.
+priv fn reclaim(mut s: Store, slot: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    match (try empty(mut s, slot)) {
+        .Ok(done) => { commit(mut s)?; done }
+        .Err(e) => {
+            undo(mut s)
+            if e.code != "55P03" { fail e.clone() }
+            false
+        }
+    }
+}
+
+priv fn empty(mut s: Store, slot: i64) -> bool needs { db.Native } fails { db.Error } {
+    let current = held_slot(mut s)?
+    if slot == current { return false }
+    let table = slot_table(slot)
+    let _ = q(mut s, "rotation.lock_slot", [("partition", .Text(table.clone()))])?
+    let moved = q(mut s, "rotation.drain_rest", [("partition", .Text(table.clone())), ("current_slot", .Int(current))])?.int(0, 0)?
+    // Far more than stragglers: the next drain takes them in batches.
+    if moved > s.config.rotation_batch * 10 { return false }
+    let _ = q(mut s, "rotation.truncate", [("partition", .Text(table))])?
+    let _ = q(mut s, "rotation.stamp_reclaim", [])?
+    true
+}

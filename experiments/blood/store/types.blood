@@ -15,6 +15,9 @@ pub struct Config {
     pub hostname: str
     /// The process id attempts and worker rows carry.
     pub pid: i64
+    /// The major version of `unicodedata.unidata_version` of the host's Python, 15 for CPython 3.13: which
+    /// characters `int` and `\d` know as digits.
+    pub unicode: i64 = 16
     /// [WORKER_ALIVE_TIMEOUT]
     pub alive_timeout: f64 = 30.0
     /// Whether [WORKER_ALIVE_TIMEOUT] was an integer: the text of a sweep's verdict shows it.

@@ -117,6 +117,8 @@ pub extern service Memory {
     fn env(name: std.ffi.CStr) -> u64 = "getenv"
     fn set_env(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
     fn read_tz() = "tzset"
+    fn signal(pid: i32, number: i32) -> i32 = "kill"
+    fn reachable(path: std.ffi.CStr, mode: i32) -> i32 = "access"
     /// Eight bytes behind a pointer are a `time_t`.
     fn local_time(mut second: i64, @ptr mut out: [u8]) -> u64 = "localtime_r"
 }
