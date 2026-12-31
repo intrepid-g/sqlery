@@ -1,8 +1,10 @@
 """Selects the worker engine: ``WORKER_ENGINE`` / ``SQLERY_WORKER_ENGINE``, default ``python``.
 
 Every place that starts a worker process calls :func:`run_native_engine` just before it would
-run the Python worker. With ``native`` it replaces the process by the engine's binary, or logs
-why it cannot and returns, and the Python worker runs as always.
+run the Python worker. With ``native`` the process forks: the fork, which has the project
+imported already, becomes the engine's Python host, and the process itself is replaced by the
+engine's binary and so keeps its PID. If the engine cannot run, the function logs why and
+returns, and the Python worker runs as always.
 """
 
 from __future__ import annotations
@@ -11,9 +13,15 @@ import inspect
 import json
 import logging
 import os
+import signal
+import socket
 import subprocess
 import sys
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 logger = logging.getLogger("sqlery.native")
 
@@ -22,9 +30,11 @@ ENGINE_NATIVE = "native"
 ENGINE_ENV = "SQLERY_WORKER_ENGINE"
 BINARY_ENV = "SQLERY_ENGINE_BINARY"
 BOOTSTRAP_ENV = "SQLERY_WORKER_BOOTSTRAP"
+HOST_ENV = "SQLERY_ENGINE_HOST"
 HOST_ARGV_ENV = "SQLERY_ENGINE_HOST_ARGV"
 SYS_PATH_ENV = "SQLERY_ENGINE_SYS_PATH"
 LOGGING_ENV = "SQLERY_ENGINE_LOGGING"
+HOST_STOP_SECONDS = 2.0
 PACKAGED_BINARY = Path(__file__).parent / "bin" / "sqlery-engine"
 
 #: Standalone keys that do not matter: passed on by the launcher, or read only by the daemon.
@@ -38,6 +48,16 @@ _SET_BY_START = frozenset(
         "WORKER_START_METHOD",
         "WORKER_PRELOAD_MODULES",
     }
+)
+
+#: What :func:`run_native_engine` returns in the host when the engine is done with it: the start
+#: point returns too, and the process ends as the Python worker's does.
+HOST_DONE = "the host has ended"
+
+#: Signals whose handlers do not tell a project's code: the worker sets its own for the first
+#: three, faulthandler (which only prints) uses the next, and glibc keeps the last two.
+_HANDLED_ANYWAY = {signal.SIGINT, signal.SIGTERM, signal.SIGUSR1} | (
+    {signal.SIGSEGV, signal.SIGFPE, signal.SIGABRT, signal.SIGBUS, signal.SIGILL} | {32, 33}
 )
 
 _decided = False  # whether this process has already said which engine it uses
@@ -102,11 +122,37 @@ def _why_python(queues: list[str], max_jobs: int, environment: dict[str, str]) -
     from . import refusals
 
     try:
+        for reason in _process():
+            return reason
         if not is_django_mode() and (reason := _not_reproducible(environment)):
             return reason
         return refusals.first(queues)
     except Exception as e:  # whatever a reader stumbles over, the Python worker judges it
         return f"checking the project failed ({type(e).__name__}: {e})"
+
+
+def _process() -> Iterator[str]:
+    """What the project's import left in this process that does not survive the split."""
+    threads = [t.name for t in threading.enumerate() if t is not threading.current_thread()]
+    if threads or threading.current_thread() is not threading.main_thread():
+        yield f"a thread is running ({', '.join(threads) or 'not the main one'})"
+    multiprocessing = sys.modules.get("multiprocessing")
+    if multiprocessing is not None and (started := multiprocessing.active_children()):
+        yield f"the project has started a process ({started[0].name})"
+    with open("/proc/self/status") as f:
+        caught = int(next(line for line in f if line.startswith("SigCgt:")).split()[1], 16)
+    for number in range(1, 65):
+        if caught >> (number - 1) & 1 and number not in _HANDLED_ANYWAY:
+            yield f"the project handles the signal {_signal_name(number)}"
+    if any(signal.getitimer(t)[0] for t in (signal.ITIMER_REAL, signal.ITIMER_VIRTUAL)):
+        yield "a timer is running (alarm or setitimer)"
+
+
+def _signal_name(number: int) -> str:
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
 
 
 def _engine_environment(
@@ -124,6 +170,70 @@ def _engine_environment(
     }
 
 
+def _become_engine(
+    path: str, queues: list[str], configured_logging: bool, given: dict[str, str]
+) -> str:
+    """Fork the host and replace this process by the engine.
+
+    Returns:
+        :data:`HOST_DONE` in the host, later; otherwise why the engine did not start, with the
+        host gone and this process as it was.
+    """
+    from ..core.db_resilience import discard_connections
+    from ..core.fork_safety import ForkSafeExecutor
+
+    discard_connections()  # every alias, idle or not: neither process may inherit a session
+    for handler in (*logging.getLogger().handlers, sys.stdout, sys.stderr):
+        if handler is not None:
+            handler.flush()
+    environment = _engine_environment({**os.environ, **given}, queues, configured_logging)
+    ours, theirs = socket.socketpair()  # both close on exec
+    worker = os.getpid()
+    # A signal for the worker's process group must not end the host before it ignores signals.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        pid = ForkSafeExecutor.auto_configure().fork()
+    except OSError as e:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        ours.close()
+        theirs.close()
+        return f"the host cannot be started: {e}"
+    if pid == 0:
+        from . import host
+
+        host.ignore_signals()
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        ours.close()
+        host.run_forked(theirs.detach(), queues, worker, given)
+        return HOST_DONE
+    theirs.close()
+    try:
+        if len(os.listdir("/proc/self/task")) > 1:
+            # A library that is ready for forks (OpenBLAS) has stopped its threads by now.
+            return "a thread that Python does not know is running"
+        os.set_inheritable(ours.fileno(), True)
+        environment[HOST_ENV] = f"{ours.fileno()},{pid}"
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        os.execve(path, [path], environment)
+    except OSError as e:
+        return f"{path} cannot be started: {e}"
+    finally:  # only without the engine
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        ours.close()
+        _wait_for_host(pid)
+
+
+def _wait_for_host(pid: int) -> None:
+    """The host ends when its channel does; a stuck one is killed."""
+    deadline = time.monotonic() + HOST_STOP_SECONDS
+    while time.monotonic() < deadline:
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return
+        time.sleep(0.005)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+
 def run_native_engine(
     queues: list[str],
     *,
@@ -135,35 +245,45 @@ def run_native_engine(
 
     Args:
         queues: The queues to serve.
-        configured_logging: Whether this start point set up sqlery's own log file, which the
-            host must then do as well.
+        configured_logging: Whether this start point set up sqlery's own log file, which a
+            host that is started afresh must then do as well.
         max_jobs: The Python worker's ``max_jobs``; the native engine has none.
         environment: Variables that say what the start point was told by its arguments.
 
     Returns:
-        Why the Python worker must run, or None when it was not asked for anything else. Does
-        not return when the native engine starts.
+        None when the native engine was not asked for, :data:`HOST_DONE` when this process has
+        served as the engine's host and must now end, or why the Python worker must run.
     """
     global _decided
     _decided = True
     if engine_name() != ENGINE_NATIVE:
         return None
+    given = environment or {}
     path, reason = _binary()
-    env = {**os.environ, **(environment or {})}
-    reason = reason or _why_python(queues, max_jobs, env)
+    with given_variables(given):
+        reason = reason or _why_python(queues, max_jobs, {**os.environ})
     if reason is None:
-        from ..core.db_resilience import discard_connections
-
-        discard_connections()
         logger.info(f"Worker engine: native, {path}")
-        for handler in (*logging.getLogger().handlers, sys.stdout, sys.stderr):
-            handler.flush()
-        try:
-            os.execve(path, [path], _engine_environment(env, queues, configured_logging))
-        except OSError as e:
-            reason = f"{path} cannot be started: {e}"
+        reason = _become_engine(path, queues, configured_logging, given)
+        if reason is HOST_DONE:
+            return reason
     logger.warning(f"Worker engine: python, because the native engine cannot run here: {reason}")
     return reason
+
+
+@contextmanager
+def given_variables(given: dict[str, str]) -> Iterator[None]:
+    """The start point's arguments as variables, for sqlery's readers and not for user code."""
+    before = {name: os.environ.get(name) for name in given}
+    os.environ.update(given)
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def note_direct_start() -> None:

@@ -12,7 +12,7 @@ import sys
 from typing import Any, Iterator
 
 from ..compat import get_backend, is_django_mode
-from . import config
+from . import config, originals
 from .config import Unsupported
 
 #: Modules whose receivers of Django's ``connection_created`` do not change what sqlery stores.
@@ -24,24 +24,11 @@ def _module(function: Any) -> str:
     return f"{getattr(function, '__module__', None) or type(function).__module__}."
 
 
-def _patched(cls: type) -> str | None:
-    """The first method of a sqlery class that code outside sqlery put there."""
-    for name, value in vars(cls).items():
-        if isinstance(value, property):
-            value = value.fget
-        if callable(value) or isinstance(value, (staticmethod, classmethod)):
-            if not name.startswith("__") and not _module(value).startswith("sqlery."):
-                if inspect.isfunction(inspect.unwrap(getattr(value, "__func__", value))):
-                    return name
-    return None
-
-
 def _code() -> Iterator[str]:
-    from ..core import worker
+    from .. import compat
+    from ..core import daemon, worker  # noqa: F401  (loaded, so that they are checked)
+    from ..core.fork_safety import KEEP_PG_CONNECTION_SETTING
     from ..core.liveness import resolve_crash_policy
-    from ..core.scheduler import Scheduler
-
-    resolve_crash_policy()  # raises for a setting that is not a number
 
     backend = type(get_backend())
     if is_django_mode():
@@ -50,11 +37,41 @@ def _code() -> Iterator[str]:
         from ..fastapi_sqlery.backend import SQLAlchemyBackend as own
     if backend is not own:
         yield f"a custom backend, {backend.__module__}.{backend.__qualname__}"
-    for cls in (worker.WorkerProcess, worker.JobExecutor, Scheduler, own):
-        if not cls.__module__.startswith("sqlery."):
-            yield f"{cls.__module__}.{cls.__qualname__} replaces a class of sqlery"
-        elif (name := _patched(cls)) is not None:
-            yield f"{cls.__qualname__}.{name} is patched"
+    found = list(originals.replaced("django" if is_django_mode() else "standalone"))
+    if found:
+        more = f" and {len(found) - 5} more" if len(found) > 5 else ""
+        yield f"the project replaces {', '.join(found[:5])}{more}"
+    if is_django_mode():
+        from ..django_sqlery.config import DjangoConfig
+
+        compat.get_config("WORKER_QUEUES", None)  # creates the instance
+        if type(compat._config) is not DjangoConfig:
+            yield f"a custom configuration class, {type(compat._config).__qualname__}"
+    resolve_crash_policy()  # raises for a setting that is not a number
+    if (alias := _kept_connection()) is not None:
+        yield (
+            f"{KEEP_PG_CONNECTION_SETTING} is on and the project has opened the connection "
+            f"{alias!r}, whose session the Python worker would keep"
+        )
+
+
+def _kept_connection() -> str | None:
+    """A PostgreSQL connection opened by the project that today's worker keeps across forks.
+
+    Its session (temporary tables, ``SET``, advisory locks) lives as long as the worker then. The
+    native engine closes it. Without the setting the first fork closes it today as well.
+    """
+    from ..core.fork_safety import ForkSafeExecutor
+
+    executor = ForkSafeExecutor.auto_configure()
+    if not executor.keep_pg_connection:
+        return None
+    from django.db import connections
+
+    for connection in connections.all(initialized_only=True):
+        if executor._django_conn_keepable(connection):
+            return connection.alias
+    return None
 
 
 def _receivers(signal, sender) -> list:

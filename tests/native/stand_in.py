@@ -32,26 +32,33 @@ class HostDied(Exception):
 class Host:
     """The parent's end of the host channel."""
 
-    def __init__(self, meanwhile):
-        """Start a host; call ``meanwhile`` while it imports the project."""
+    def __init__(self):
+        """Take over the host that the launcher has forked from itself."""
+        from sqlery.native import launch
+
         self.config: dict = {}
         self.exited: dict[int, int] = {}  # pid -> code
         self._answers: dict[int, dict] = {}
         self._next = 0
-        self.start(meanwhile)
+        fd, self.pid = map(int, os.environ.pop(launch.HOST_ENV).split(","))
+        os.set_inheritable(fd, False)
+        self._open(socket.socket(fileno=fd))
 
-    def start(self, meanwhile=lambda: None) -> None:
-        from sqlery.native import wire
-
+    def start(self) -> None:
+        """Start a fresh host in the place of one that died; it imports the project again."""
         ours, theirs = socket.socketpair()
         fd = theirs.fileno()
-        self.process = subprocess.Popen(
+        self.pid = subprocess.Popen(
             json.loads(os.environ["SQLERY_ENGINE_HOST_ARGV"]),
             env={**os.environ, "SQLERY_ENGINE_FDS": f"{fd},{fd}"},
-            stdin=subprocess.DEVNULL,
             pass_fds=[fd],
-        )
+        ).pid
         theirs.close()
+        self._open(ours)
+
+    def _open(self, ours: socket.socket) -> None:
+        from sqlery.native import wire
+
         self.alive = True
         self._socket = ours
         self._encoder = wire.Encoder()
@@ -60,7 +67,6 @@ class Host:
         kind, hello = self._receive()
         assert kind == wire.HELLO and hello["protocol"][0] == wire.PROTOCOL[0]
         self.send(wire.WELCOME, {"protocol": list(wire.PROTOCOL), "pid": os.getpid()})
-        meanwhile()
         kind, body = self._receive()
         if kind == wire.REFUSE:
             sys.exit(f"sqlery.native: {body['reason']}")
@@ -161,11 +167,14 @@ class Host:
 
     def close(self) -> None:
         self._socket.close()
+        deadline = time.monotonic() + 2
         try:
-            self.process.wait(2)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+            while not os.waitpid(self.pid, os.WNOHANG)[0]:
+                if time.monotonic() > deadline:
+                    os.kill(self.pid, signal.SIGKILL)
+                time.sleep(0.005)
+        except ChildProcessError:  # Popen has reaped it
+            pass
 
 
 class Forward(logging.Handler):
@@ -593,7 +602,8 @@ def set_up_project() -> None:
 
 def main() -> None:
     sys.path[:] = json.loads(os.environ["SQLERY_ENGINE_SYS_PATH"])
-    host = Host(set_up_project)
+    host = Host()
+    set_up_project()
     check_database(host.config["database"])
 
     from sqlery.native import launch

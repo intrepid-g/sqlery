@@ -74,10 +74,13 @@ def run_worker(strict_engine: bool = False):
 
     queues = resolve_queues()
 
-    # WORKER_ENGINE="native" replaces this process; it returns to go on with the Python worker.
-    from sqlery.native.launch import run_native_engine
+    # WORKER_ENGINE="native" replaces this process; it returns to go on with the Python worker,
+    # or in the engine's Python host when the engine has stopped.
+    from sqlery.native.launch import HOST_DONE, run_native_engine
 
     refused = run_native_engine(queues, configured_logging=True)
+    if refused is HOST_DONE:
+        return
     if refused and strict_engine:
         sys.stderr.write(f"sqlery.native: {refused}\n")
         sys.exit(2)

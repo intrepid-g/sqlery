@@ -46,12 +46,13 @@ if one_shot:
     if job is not None:
         JobExecutor(backend=backend).execute_job(job)
 else:
-    from sqlery.native.launch import run_native_engine
+    from sqlery.native.launch import HOST_DONE, run_native_engine
 
-    run_native_engine(
+    engine = run_native_engine(
         queues, configured_logging=False, environment={'SQLERY_DATABASE_URL': database_url}
     )
-    WorkerProcess(queues=queues).run()
+    if engine is not HOST_DONE:
+        WorkerProcess(queues=queues).run()
 """
 
 

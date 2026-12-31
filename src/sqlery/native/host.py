@@ -1,8 +1,10 @@
-"""The Python host of the native engine: ``python -m sqlery.native.host``.
+"""The Python host of the native engine.
 
-Started by the native parent. It sets the project up once, tells the parent its configuration,
-then forks and reaps job children, answers questions about tasks and passes the parent's log
-records to Python logging. It holds no database connection and claims nothing.
+The first one is a fork of the launcher, which has the project imported (:func:`run_forked`).
+When a host dies, the native parent starts a fresh one, ``python -m sqlery.native.host``, which
+sets the project up again. Either tells the parent its configuration, then forks and reaps job
+children, answers questions about tasks and passes the parent's log records to Python logging.
+It holds no database connection and claims nothing.
 """
 
 from __future__ import annotations
@@ -16,9 +18,12 @@ import platform
 import select
 import signal
 import sys
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from . import launch, wire
+
+if TYPE_CHECKING:
+    from ..core.pool import PoolSettings
 
 logger = logging.getLogger("sqlery.native")
 
@@ -51,6 +56,7 @@ class Host:
         self._children: set[int] = set()
         self._helpers: dict[int, tuple[int, int]] = {}  # pid -> (call id, read end)
         self._parent_pid = 0
+        self._pool_settings: PoolSettings | None = None
         self._wakeup_read, self._wakeup_write = -1, -1
 
     # --- start ---
@@ -73,7 +79,6 @@ class Host:
     def prepare(self, configure_logging: bool) -> bool:
         """Set the project up and send ``config``, or ``refuse`` and return False."""
         from ..core import worker_runner
-        from ..core.db_resilience import discard_connections
 
         run_bootstrap()
         worker_runner.setup_project(create_schema=False)
@@ -81,18 +86,27 @@ class Host:
             from ..core.log_config import configure_logging as configure
 
             configure(f"sqlery_worker_{self._parent_pid}.log")
-        from . import child, refusals  # noqa: F401  (child: imported once, before the forks)
-        from .config import build
+        from . import refusals
 
         queues = worker_runner.resolve_queues()
         reason = refusals.first(queues)
         if reason is not None:
             self._channel.send(wire.REFUSE, {"reason": reason})
             return False
+        self.configure(queues)
+        return True
+
+    def configure(self, queues: list[str]) -> None:
+        """Send ``config`` for the project that is set up, and get ready to fork."""
+        from ..core.db_resilience import discard_connections
+        from ..core.pool import load_pool_settings
+        from . import child  # noqa: F401  (imported once, before the forks)
+        from .config import build
+
+        self._pool_settings = load_pool_settings()
         self._channel.send(wire.CONFIG, build(queues))
         discard_connections()  # a module may have queried at import: share no connection
         gc.freeze()  # keep the collector from writing to (and unsharing) preloaded objects
-        return True
 
     # --- loop ---
 
@@ -185,11 +199,10 @@ class Host:
         read_end, write_end = self._channel.take_descriptors()
 
         def run() -> int:
-            from ..core.pool import load_pool_settings
             from .child import run_child
 
             channel = wire.Channel(read_end, write_end, wire.PARENT_TO_CHILD)
-            return run_child(channel, kind, load_pool_settings())
+            return run_child(channel, kind, self._pool_settings)
 
         reply: dict = {"id": number}
         try:
@@ -309,12 +322,64 @@ def _archive(body: dict) -> None:
         hook(cursor, body["partition"])
 
 
-def main() -> int:
-    """Run the host; the exit code."""
+def ignore_signals() -> None:
+    """Only the parent decides what the worker's signals mean."""
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGUSR1):
-        signal.signal(signum, signal.SIG_IGN)  # only the parent decides what they mean
+        signal.signal(signum, signal.SIG_IGN)
+
+
+def run_forked(fd: int, queues: list[str], worker: int, given: dict[str, str]) -> None:
+    """Be the host in a fork of the launcher. Returns when the worker has stopped cleanly.
+
+    Args:
+        fd: This end of the channel.
+        queues: The queues to serve.
+        worker: The launcher's PID, which the engine takes over.
+        given: What the start point was told by its arguments, as variables.
+    """
+    code = 1
+    try:
+        host = Host(wire.HostChannel(fd))
+        if not host.open():
+            code = EXIT_REFUSED
+        else:
+            with launch.given_variables(given):
+                host.configure(queues)
+            host.serve()
+            if not _is_ending(worker):
+                return  # to the start point: exit handlers of the project run as today
+            code = 0
+    except wire.ChannelClosed:  # before the engine started: the launcher goes on in Python
+        code = 0
+    except wire.ProtocolError as e:
+        logger.error(f"The worker engine broke the protocol: {e}")
+    except BaseException:
+        logger.exception("The Python host of the worker engine failed")
+    os._exit(code)  # the worker did not stop by itself, so nothing of the project's runs
+
+
+def _is_ending(worker: int) -> bool:
+    """Whether the worker's end closed the channel, and not a clean stop that waits for us.
+
+    A process that ends closes its files before its children get another parent, so ``getppid``
+    alone would be a race; the kernel marks it first (``PF_EXITING``).
+    """
+    if os.getppid() != worker:
+        return True
+    try:
+        with open(f"/proc/{worker}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except OSError:
+        return True
+    return fields[0] in "ZX" or bool(int(fields[6]) & 0x4)
+
+
+def main() -> int:
+    """Run a fresh host; the exit code."""
+    ignore_signals()
     fd = int(os.environ.pop(FDS_ENV).split(",")[0])
     path = os.environ.pop(launch.SYS_PATH_ENV, None)
+    os.environ.pop(launch.HOST_ENV, None)
     configure_logging = os.environ.pop(launch.LOGGING_ENV, "0") == "1"
     os.environ.pop(launch.HOST_ARGV_ENV, None)
     if path:

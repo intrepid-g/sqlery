@@ -13,7 +13,7 @@ from ..compat import is_django_mode
 from ..core.cli import app
 from ..core.pool import POOL_ENV
 from ..core.worker import Worker
-from ..native.launch import run_native_engine
+from ..native.launch import HOST_DONE, run_native_engine
 from .app import app as fastapi_app
 
 console = Console()
@@ -70,9 +70,11 @@ def worker_command(
         if database_url:
             environment["SQLERY_DATABASE_URL"] = database_url
         # WORKER_ENGINE="native" replaces this process; it returns to go on in Python.
-        run_native_engine(
+        engine = run_native_engine(
             queue_list, configured_logging=False, max_jobs=max_jobs, environment=environment
         )
+        if engine is HOST_DONE:
+            return
         worker = Worker(
             queues=queue_list,
             pool=pool,

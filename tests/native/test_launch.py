@@ -6,10 +6,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
-from sqlery.native import launch
+from sqlery.native import launch, originals
 
 from .rig import PROJECT, ctl, environment, eventually
 
@@ -57,6 +58,8 @@ def test_native_engine_replaces_the_process(project):
     assert out[0].startswith(f'ENGINE {process.pid} ["a", "b"] 1')
     argv = json.loads(out[1].removeprefix("HOST "))
     assert argv[0] == sys.executable and argv[-2:] == ["-m", "sqlery.native.host"]
+    adopted, only_child = out[2].removeprefix("ADOPT ").split()[:2]
+    assert int(adopted.split(",")[0]) > 2 and adopted.split(",")[1] == only_child
     assert process.returncode == 0
 
 
@@ -113,8 +116,19 @@ def test_binary_that_does_not_start(project, tmp_path):
 
 
 COMMON = {
-    "patch": "WorkerProcess._heartbeat is patched",
-    "subclass": "replaces a class of sqlery",
+    "patch": "the project replaces sqlery.core.worker.WorkerProcess._heartbeat",
+    "subclass": "the project replaces sqlery.core.worker.WorkerProcess",
+    "function": "the project replaces sqlery.core.liveness.pid_exists",
+    "wrapped_function": "the project replaces sqlery.core.claiming.expire_ttl_jobs",
+    "constant": "the project replaces sqlery.core.worker.WorkerProcess.WAIT_TICK_MAX",
+    "default_argument": "sqlery.core.db_resilience.reconnect_delay (its defaults or decorators)",
+    "standard_library": "the project replaces time.sleep (by native_refuse._noop)",
+    "many": " more",
+    "thread": "a thread is running (metrics)",
+    "foreign_thread": "a thread that Python does not know is running",
+    "process": "the project has started a process (helper)",
+    "signal_handler": "the project handles the signal SIGHUP",
+    "timer": "a timer is running",
     "backend": "a custom backend",
     "bad_setting": "setting WORKER_POLL_INTERVAL is str 'often'",
     "bad_limits": "setting TAG_CONCURRENCY_LIMITS",
@@ -218,6 +232,67 @@ def test_standalone_drivers(tmp_path):
     assert "in memory" in done
 
 
+def test_every_replacement_is_noticed(project):
+    """Each function, method, class, constant and import of the reproduced modules in turn."""
+    done = run(project, str(PROJECT / "native_patches.py"))
+    assert done.returncode == 0, done.stderr
+    tried, missed, unclassified, left = json.loads(done.stdout.rsplit("=>", 1)[1])
+    assert tried > 2000
+    assert missed == [] and unclassified == [] and left == []
+
+
+def test_every_module_beside_a_worker_is_classified(project):
+    """A new module of sqlery is either reproduced by the engine or called by it."""
+    code = (
+        "import json, sys\n"
+        "from sqlery.core import worker_runner as w; w.setup_project()\n"
+        "from sqlery.native import child, host, originals, refusals\n"
+        "refusals.first(['default'])\n"
+        "print(json.dumps([[m for m in sys.modules if m.partition('.')[0] == 'sqlery'],"
+        " sorted(originals.imported_later(sys.argv[1]))]))"
+    )
+    known = {*originals.REPRODUCED["django"], *originals.REPRODUCED["standalone"]}
+    assert not known & set(originals.CALLED)
+    loaded, later = json.loads(run(project, "-c", code, project[0]).stdout)
+    for modules in (loaded, later):
+        new = set(modules) - known - set(originals.CALLED)
+        assert [m for m in sorted(new) if not m.startswith("sqlery.native")] == []
+
+
+def test_the_manifest_is_current(tmp_path, monkeypatch):
+    """After a change of a constant: python -m sqlery.native.originals, and change the engine."""
+    committed = originals.MANIFEST.read_text()
+    monkeypatch.setattr(originals, "MANIFEST", tmp_path / "originals.json")
+    originals.write()
+    assert (tmp_path / "originals.json").read_text() == committed
+
+
+@pytest.mark.skipif(not os.environ.get("SQLERY_TEST_PG_URL"), reason="needs PostgreSQL")
+@pytest.mark.parametrize("keep", [True, False])
+def test_connection_kept_across_forks(tmp_path, keep):
+    """Refused only when the project has a session that today's worker would keep."""
+    url = urlsplit(os.environ["SQLERY_TEST_PG_URL"])
+    database = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": url.path.lstrip("/"),
+        "USER": url.username,
+        "PASSWORD": url.password or "",
+        "HOST": url.hostname,
+        "PORT": url.port or "",
+    }
+    extra = {
+        "NATIVE_DATABASE": json.dumps(database),
+        "NATIVE_SETTINGS": json.dumps({"KEEP_PG_CONNECTION_ACROSS_FORK": keep}),
+    }
+    project = ("django", tmp_path)
+    assert "ENGINE" in run(project, **extra).stdout
+    if keep:
+        reason = refusal(project, NATIVE_REFUSE="session", **extra)
+        assert "KEEP_PG_CONNECTION_ACROSS_FORK is on and the project has opened" in reason
+    else:
+        assert "ENGINE" in run(project, NATIVE_REFUSE="session", **extra).stdout
+
+
 # --- start points ------------------------------------------------------------------------
 
 
@@ -305,6 +380,6 @@ def test_the_protocol_lists_every_setting(tmp_path):
 
 def test_host_variables_are_named_once():
     text = PROTOCOL.read_text()
-    for name in (launch.HOST_ARGV_ENV, launch.SYS_PATH_ENV, launch.LOGGING_ENV):
+    for name in (launch.HOST_ENV, launch.HOST_ARGV_ENV, launch.SYS_PATH_ENV, launch.LOGGING_ENV):
         assert name in text
     assert os.path.basename(launch.PACKAGED_BINARY) == "sqlery-engine"

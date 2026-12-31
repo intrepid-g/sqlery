@@ -57,6 +57,115 @@ def bad_crash_cap():
     _set("MAX_CRASH_REQUEUES", "x")
 
 
+def function():
+    from sqlery.core import liveness
+
+    liveness.pid_exists = lambda pid: True
+
+
+def wrapped_function():
+    import functools
+
+    from sqlery.core import claiming
+
+    original = claiming.expire_ttl_jobs
+
+    @functools.wraps(original)
+    def counted(backend):
+        return original(backend)
+
+    claiming.expire_ttl_jobs = counted
+
+
+def constant():
+    from sqlery.core.worker import WorkerProcess
+
+    WorkerProcess.WAIT_TICK_MAX = 0.1
+
+
+def default_argument():
+    from sqlery.core.db_resilience import reconnect_delay
+
+    reconnect_delay.__defaults__ = (0.1, 1.0, None)
+
+
+def standard_library():
+    import time
+
+    time.sleep = _noop
+
+
+def many():
+    from sqlery.core import retry
+
+    for name in ("retry_countdown", "pending_reason", "is_retry_pending", "retry_budget_left"):
+        setattr(retry, name, _noop)
+
+
+def thread():
+    import threading
+
+    threading.Thread(target=threading.Event().wait, name="metrics", daemon=True).start()
+
+
+def foreign_thread():
+    """A thread started by C code, which Python does not list."""
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    handle = ctypes.c_ulong()
+    start = ctypes.cast(libc.pause, ctypes.c_void_p)
+    assert libc.pthread_create(ctypes.byref(handle), None, start, None) == 0
+
+
+def process():
+    import multiprocessing
+    import time
+
+    context = multiprocessing.get_context("fork")
+    context.Process(target=time.sleep, args=(5,), name="helper", daemon=True).start()
+
+
+def signal_handler():
+    import signal
+
+    signal.signal(signal.SIGHUP, _noop)
+
+
+def timer():
+    import signal
+
+    signal.alarm(50)
+
+
+# --- hooks that the native engine honors ---
+
+
+def harmless():
+    """Leaves a trace of every import and every clean end, and a handler for crashes."""
+    import atexit
+    import faulthandler
+    import signal
+
+    from native_tasks import event
+
+    faulthandler.enable()
+    signal.signal(signal.SIGTERM, _noop)  # the worker sets its own over it
+    event(f"imported {os.getpid()}")
+    atexit.register(lambda: event("exit handler"))
+
+
+def stuck_host():
+    """The host forked by the launcher never returns from a hook of the project."""
+    import time
+
+    harmless()
+    first = [True]
+    os.register_at_fork(
+        after_in_child=lambda: first and time.sleep(60), after_in_parent=first.clear
+    )
+
+
 def _set(name, value):
     from sqlery.compat import is_django_mode, set_config
 

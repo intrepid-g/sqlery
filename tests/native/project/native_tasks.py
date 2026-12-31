@@ -62,6 +62,22 @@ def environment():
     return {k: v for k, v in os.environ.items() if k.startswith("SQLERY_ENGINE_")}
 
 
+def process():
+    """How this process stands: its relatives, signals and input."""
+    with open("/proc/self/status") as f:
+        status = dict(line.split(":\t", 1) for line in f if ":\t" in line)
+    return {
+        "host": os.getppid(),
+        "group": os.getpgrp(),
+        "host_group": os.getpgid(os.getppid()),
+        "blocked": int(status["SigBlk"], 16),
+        "ignored": int(status["SigIgn"], 16),
+        "stdin": os.readlink("/proc/self/fd/0"),
+        "argv": sys.argv,
+        "variables": sorted(name for name in os.environ if name.startswith("SQLERY_")),
+    }
+
+
 def descriptors():
     """What this job, and a program it starts carelessly, can see of the engine."""
     code = (
