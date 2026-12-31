@@ -994,6 +994,7 @@ class SQLAlchemyBackend(DatabaseBackend):
 
         Locks go ready entry first, then job row (the order every claim uses). An entry that
         another claimer holds means the job is being claimed: return None instead of waiting.
+        None too for a job that must wait for another one of its queue (``allow_parallel=False``).
         """
         with self._get_session() as session:
             session.expire_on_commit = False
@@ -1009,6 +1010,11 @@ class SQLAlchemyBackend(DatabaseBackend):
                 return None
             lean.execute(session, "ready.delete_jobs", job_ids=[job_id])
             lean.execute(session, "blocked.delete_jobs", job_ids=[job_id])
+            # The queue's lock (clause QL-2), as in every other claim (#85). Asked after the
+            # deletes: they took SQLite's write lock, so the answer holds until the commit.
+            if self._queue_locked(session, job, {}):
+                session.rollback()  # the job stays ready
+                return None
             handle, _outcome = self._start_attempt(
                 session, job, self._attempt_worker_id(worker_id), datetime.now(UTC)
             )

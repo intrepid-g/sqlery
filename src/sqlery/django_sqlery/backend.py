@@ -56,7 +56,13 @@ from .models import (
     ScheduledJob,
 )
 from .settings import get_setting
-from sqlery.core.claiming import claim_next_job_with_queue_priority, get_node_id, ttl_passed
+from sqlery.core.claiming import (
+    QUEUE_LOCK_PREFIX,
+    claim_next_job_with_queue_priority,
+    get_node_id,
+    queue_locked,
+    ttl_passed,
+)
 # Partition maintenance helpers — guarded against psycopg absence (standalone/SQLite installs)
 try:
     from sqlery.core import partitioning as _partitioning
@@ -513,6 +519,7 @@ class DjangoBackend(DatabaseBackend):
 
         Locks go ready entry first, then job row (the order every claim uses). An entry that
         another claimer holds means the job is being claimed: return None instead of waiting.
+        None too for a job that must wait for another one of its queue (``allow_parallel=False``).
         """
         with write_atomic():
             if not is_sqlite():
@@ -521,6 +528,12 @@ class DjangoBackend(DatabaseBackend):
                     return None  # the entry exists but is locked: someone else is claiming it
             current = lean.first("job.waiting_by_id", self.QueuedJob, job_id=job_id)
             if current is None:
+                return None
+            # The queue's lock (clause QL-2), as in every other claim (#85).
+            if not current.allow_parallel and (
+                self.acquire_tag_locks([QUEUE_LOCK_PREFIX + current.queue_name]) is False
+                or queue_locked(current, self.queue_lock_holders)
+            ):
                 return None
             ready.remove([job_id])
             # The job row is only read (and locked), never written: the attempt is the claim.
