@@ -514,7 +514,7 @@ def test_rotation(cell):
         p.do("release", job_id=404)
         for s in p.sides if p.pg else ():
             s.db.execute("SELECT setval('sqlery_ready_switch_ts_seq', 5)")
-    finished_with_retry(p, 20)
+    finished_with_retry(p, 20, retry_backoff=3600)  # not due before the last claim, however slow
     p.do("retry", job_id=20)
     claim_all(p)
 

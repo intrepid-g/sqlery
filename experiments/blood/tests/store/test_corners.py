@@ -95,23 +95,29 @@ def test_odd_tags(cell, tags):
 
 
 def test_other_digits(cell):
-    p = cell.begin(tag_rates={"mail": "١/m", "wide": "１/１０s", "roman": "Ⅰ/m", "none": "٠/m"})
+    """The two sides claim one after the other, so no answer may depend on the moment: each retry is due
+    at once or in an hour, and no rate limit ends while the test runs."""
+    p = cell.begin(tag_rates={"mail": "١/h", "wide": "１/１０h", "roman": "Ⅰ/m", "none": "٠/m"})
     for n, name in enumerate(["n:retry:١", "n:retry:1٢:x:retry:१", "n:retry:²", "n:retry:Ⅷ:retry:3"], 1):
-        finished_with_retry(p, n, job_name=name)
+        finished_with_retry(p, n, job_name=name, retry_intervals=[3600 * (n % 2)])
         p.do("retry", job_id=n)
     for n, tag in enumerate(["mail", "mail", "wide", "wide", "roman", "none", "accent", "many", "far"], 21):
         p.job(n, tags=[tag], queue_name="tags")
     for _ in range(9):
         p.do("claim", fails=None, queues=["tags"], worker_id=ME)
-    for s in p.sides:  # due at once, not a second after each side made them
-        s.db.execute("UPDATE sqlery_queued_job SET scheduled_at = NULL WHERE queue_name = 'q'")
-        s.db.execute("UPDATE sqlery_job_ready SET scheduled_at = NULL WHERE queue_name = 'q'")
-    for name in ("worker_n_٤٢", "worker_n_ 42", "worker_n_4_2", "worker_n_²", "worker_n_+7", "worker_n_-7", "worker_n_", "worker_7", "worker_n_99999999999", "worker_n_" + "9" * 20):
-        if cell.engine == "libsql" and len(name) > 25:
-            continue  # its binding stores 10**20 as a float; a process id never gets there
+    names = ["worker_n_٤٢", "worker_n_ 42", "worker_n_4_2", "worker_n_²", "worker_n_+7", "worker_n_-7", "worker_n_", "worker_7", "worker_n_99999999999", "worker_n_" + "9" * 20]
+    if cell.engine == "libsql":
+        names.pop()  # its binding stores 10**20 as a float; a process id never gets there
+    for n in range(41, 39 + len(names)):  # with the two retries that are due, one job for each name
+        p.job(n)
+    for name in names:
         p.do("beat", fails=None, worker_id=name, status="idle")
         p.do("paused", fails=None, worker_id=name)
-        p.do("claim", fails=None, queues=["q"], worker_id=name)
+        p.do("claim", fails=None, queues=["q"], worker_id=name)  # Django refuses some of the names
+    while p.do("claim", queues=["q"], worker_id=ME):
+        pass
+    for s in p.sides:  # the two retries that are not due
+        assert s.db.execute("SELECT count(*) FROM sqlery_job_ready WHERE queue_name = 'q'").fetchone()[0] == 2
 
 
 INTERVALS = ["\u0662 hours", "\uff11\uff12.\u0665 HOURS", "\u20031\u3000hour\x1c", "2 wee\u212as", "3 hour\u017f", "3 \u017fec", "90 m\u0131n", "90 M\u0130N", "\u00b2 hours", "1 hour \u00e9", "\u00e9", "9" * 400 + " days", "30 seconds"]
