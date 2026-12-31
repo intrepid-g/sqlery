@@ -3,6 +3,7 @@
 import json
 import random
 import subprocess
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,11 +18,13 @@ from sqlery.crontab import next_cron_occurrence
 from sqlery.django_sqlery.friendly_name import uuid_to_friendly
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+UNICODE = int(unicodedata.unidata_version.split(".")[0])
 MICRO = timedelta(microseconds=1)
 
 
 def blood(op, cases):
-    done = subprocess.run([PROBE], input=json.dumps({"op": op, "cases": cases}) + "\n", capture_output=True, text=True, timeout=300, check=True)
+    done = subprocess.run([PROBE], input=json.dumps({"op": op, "cases": cases, "unicode": UNICODE}) + "\n", capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
     return json.loads(done.stdout)
 
 
@@ -86,6 +89,60 @@ def test_odd_cron():
     cases = [{"expr": e, "base": moment(r)} for e in ODD for _ in range(8)]
     cases.append({"expr": "5-1 * * * *", "base": moment(r)})  # Python tries every minute until the year 10000
     compare("cron", cases, lambda c: outcome(lambda: next_cron_occurrence(c["expr"], EPOCH + c["base"] * MICRO)))
+
+
+SCRIPTS = "\u0660\u06f0\u0966\uff10\u0e50\U0001d7ce\U0001d7f6"  # zeros
+STRANGE = ["\u00b2", "\u00bd", "\u2160", "\u4e00", "\u3007", "\u3231", "\u2460", "\u5146", "\U0001f101", "1\u00b2", "\u00b2-3", "*/\u00bd", "1_0", "0_", "\x1c5", "\u20035", "5\u00a0", "9" * 25,
+           "1-" + "9" * 25, "*/-1", "0" * 5000, "\u0660" * 4300, "\u200b5", "\u2212" + "1", "\u00e9", "'", "-", "/", "--", "+", "1.5", "1-2-3", "1/2/3", "x-1", "1-x", "x/1", ",", "\ufb01"]  # fmt: skip
+
+
+def test_cron_in_other_digits():
+    """`int()` reads the decimal digits of every script, and `isnumeric()` accepts even more."""
+    r = random.Random(5)
+
+    def turned(text):
+        return "".join(chr(ord(r.choice(SCRIPTS)) + int(c)) if c.isdigit() and r.random() < 0.5 else c for c in text)
+
+    cases = [{"expr": turned(expression(r)), "base": moment(r)} for _ in range(2500)]
+    cases += [{"expr": " ".join([*["*"] * i, odd, *["*"] * (4 - i)]), "base": moment(r)} for odd in STRANGE for i in range(5) if " " not in odd]
+    cases += [{"expr": turned(e), "base": moment(r)} for e in ODD if e.startswith("solar") for _ in range(20)]
+    cases += [{"expr": e, "base": moment(r)} for e in [
+        "solar:sunset 1_0 2_0.5", "solar:sunset 1__0 2", "solar:sunset nan 2", "solar:sunset inf 2", "solar:sunset 1e1 +2 \u0661m", "solar:sunset .5 5.", "solar:sunset 0x1 2", "solar:sunset 1 2 1.\u0665h",
+        "solar:sunset 1 2 .5h", "solar:sunset 1 2 1_0", "\x1csolar:sunset 1 2\x1f", "solar:sunset\x1c1\u30002", "SOLAR:SUNSET 1 2 5M", "\u017folar:sunset 1 2", "solar:sunset 1 2 5\u017f", "solar:sunset _1 2",
+    ]]  # fmt: skip
+    compare("cron", cases, lambda c: outcome(lambda: next_cron_occurrence(c["expr"], EPOCH + c["base"] * MICRO)))
+
+
+def test_every_character():
+    """What a character is worth as a digit, and whether it is numeric or blank, for all of Unicode."""
+
+    def python(c):
+        out = []
+        for n in range(c["from"], c["to"]):
+            x = chr(n)
+            d = unicodedata.decimal(x, None)
+            if not 0xD800 <= n < 0xE000:
+                out += [f"{n}={d} "] * (d is not None) + [f"{n}n "] * x.isnumeric() + [f"{n}b "] * x.isspace()
+        return "".join(out)
+
+    compare("characters", [{"from": n, "to": n + 0x1000} for n in range(0, 0x110000, 0x1000)], python)
+
+
+def test_what_is_left_of_a_set():
+    """`list(set(a) - set(b))` keeps the order CPython walks it in; a text would have none."""
+    r = random.Random(11)
+
+    def one(top):
+        n = r.randrange(-top, top)
+        return r.choice([n, n, n, n, float(n), n / 8, n * 1e18, n * 2**70, n + 0.1, n * 1e-9, None, True, False, 2**61 - 1 + n, 1 - 2**61])
+
+    cases = []
+    for _ in range(4000):
+        size, top = r.choice([1, 3, 6, 12, 40, 200]), r.choice([5, 40, 1000, 10**6, 10**15])
+        a = [one(top) for _ in range(r.randint(1, size))]
+        b = [int(x) for x in a if type(x) in (int, float) and abs(x) < 2**63 and r.random() < 0.6]
+        cases.append({"all": a, "gone": b})
+    compare("missing", cases, lambda c: repr(list(set(c["all"]) - set(c["gone"]))))
 
 
 def test_next_run_is_never_in_the_past(monkeypatch):

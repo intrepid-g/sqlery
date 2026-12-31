@@ -8,6 +8,8 @@ priv fn get(request: db.Json, key: str) -> str {
     }
 }
 
+priv fn text_or(request: db.Json, key: str, fallback: str) -> str { if request.field(key) is .Some(.Text(s)) { s.clone() } else { fallback.clone() } }
+
 priv fn maybe_number(request: db.Json, key: str) -> Option<i64> {
     match request.field(key) {
         .Some(.Int(n)) => (try std.num.parse_i64(n)).ok()
@@ -40,6 +42,8 @@ priv fn numbers(request: db.Json, key: str) -> Vec<i64> {
     if request.field(key) is .Some(.List(items)) { for x in items { if x is .Int(n) { out.push(std.num.parse_i64(n) ?? 0) } } }
     out
 }
+
+priv fn listed(request: db.Json, key: str) -> Vec<db.Json> { if request.field(key) is .Some(.List(items)) { items.clone() } else { [] } }
 
 priv fn moment(request: db.Json, key: str) -> Option<db.Timestamp> {
     let text = get(request, key)
@@ -90,14 +94,32 @@ priv fn compute(request: db.Json) -> db.Json needs { std.sys.Random } {
     let .Some(.List(cases)) = request.field("cases") else { return .Null }
     for c in cases {
         out.push(match get(request, "op") {
-            "cron" => match store.next_cron(get(c, "expr"), db.Timestamp { us: number(c, "base", 0) }) {
+            "cron" => match store.next_cron(get(c, "expr"), db.Timestamp { us: number(c, "base", 0) }, number(request, "unicode", 16)) {
                 .Ok(t) => db.Json.int(t.us)
                 .Err(why) => .Text(why.clone())
             }
-            "next_run_from" => match (try store.calculate_next_run(get(c, "expr"), db.Timestamp { us: number(c, "base", 0) }, db.Timestamp { us: number(c, "now", 0) })) {
+            "next_run_from" => match (try store.calculate_next_run(get(c, "expr"), db.Timestamp { us: number(c, "base", 0) }, db.Timestamp { us: number(c, "now", 0) }, number(request, "unicode", 16))) {
                 .Ok(t) => db.Json.int(t.us)
                 .Err(bad) => .Text(bad.reason.clone())
             }
+            // Every code point of a range: what it is worth as a digit, and whether it counts as numeric or blank.
+            "characters" => {
+                let text = ""
+                for n in number(c, "from", 0).to_u32()..number(c, "to", 0).to_u32() {
+                    let ch = std.text.from_scalar(n)
+                    for x in ch.chars() {
+                        let u: u32 = x
+                        if u != n { continue }
+                        let digit = store.digit_value(x, number(request, "unicode", 16))
+                        if digit is .Some(d) { text.push("$n=$d ") }
+                        if store.is_numeric(x, number(request, "unicode", 16)) { text.push("${n}n ") }
+                        if store.is_blank(x) { text.push("${n}b ") }
+                    }
+                }
+                .Text(text)
+            }
+            // `list(set(all) - set(gone))`
+            "missing" => .Text(store.left_over(listed(c, "all"), listed(c, "gone")))
             "friendly" => .Text(if (try std.Uuid.parse(get(c, "id"))) is .Ok(id) { store.friendly(id) } else { "" })
             "channel" => .Text(store.listen_channel(get(c, "queue")))
             "crash" => .Bool(store.crash_recovery_action(store.CrashPolicy { acks_late: flag(c, "late"), reject_on_worker_lost: flag(c, "reject"), max_crash_requeues: number(c, "max", 0) }, flag(c, "child"), number(c, "abandoned", 0)))
@@ -153,7 +175,8 @@ priv fn config(request: db.Json) -> store.Config {
     if request.field("tag_rates") is .Some(.Object(items)) { for e in items { if e.value is .Text(t) { rates.push(store.TagRate { tag: e.key.clone(), rate: t.clone() }) } } }
     store.Config {
         integration: if get(request, "mode") == "django" { .Django } else { .Standalone },
-        node_id: get(request, "node_id"), hostname: get(request, "hostname"), pid: number(request, "pid", 1),
+        live_interval: text_or(request, "live_interval", "1 hour"), live_grace: text_or(request, "live_grace", "1 hour"),
+        unicode: number(request, "unicode", 16), node_id: get(request, "node_id"), hostname: get(request, "hostname"), pid: number(request, "pid", 1),
         alive_timeout: real(request, "alive_timeout", 30.0), tag_concurrency: limits, tag_rates: rates,
         default_timeout: real(request, "default_timeout", 600.0), rotation: flag(request, "rotation"),
         retry_backoff_max: maybe_real(request, "retry_backoff_max"), retry_jitter: flag(request, "retry_jitter"),
@@ -256,6 +279,7 @@ priv fn call(mut s: store.Store, request: db.Json, mut held: Option<store.Job>) 
             let policy = store.CrashPolicy { acks_late: flag(request, "acks_late"), reject_on_worker_lost: false, max_crash_requeues: number(request, "max_requeues", 3) }
             let n: i64 = 0
             for z in store.find_zombies(mut s, queues)? { if store.recover_zombie(mut s, z, policy)? { n += 1 } }
+            store.end_zombies(mut s)?
             return db.Json.int(n)
         }
         "rotate" => {

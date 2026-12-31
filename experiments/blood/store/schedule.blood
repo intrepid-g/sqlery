@@ -134,7 +134,7 @@ priv fn next_run(mut s: Store, cron: str, base: db.Timestamp) -> db.Timestamp ne
     // A naive time is the wall time, which Python takes for UTC here.
     let from = base
     if s.times.is_naive() { if (try s.times.local(base)) is .Ok(wall) { from = db.Timestamp { us: wall.us } } }
-    let got = try clamp(cron, from, db.Timestamp.now(), mut clamped)
+    let got = try clamp(cron, from, db.Timestamp.now(), s.config.unicode, mut clamped)
     if clamped { note(mut s, .Warning, SCHEDULER, "calculate_next_run hit clamp cap ($MAX_CLAMP) for '$cron'; recomputing from now to avoid re-fire loop") }
     match got {
         .Ok(t) => t
@@ -144,25 +144,25 @@ priv fn next_run(mut s: Store, cron: str, base: db.Timestamp) -> db.Timestamp ne
 
 /// `Scheduler.calculate_next_run`: from the time the task was due, so that it does not drift, but never
 /// in the past.
-pub fn calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp) -> db.Timestamp fails { BadCron } {
+pub fn calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp, unicode: i64) -> db.Timestamp fails { BadCron } {
     let clamped = false
-    clamp(cron, base, now, mut clamped)?
+    clamp(cron, base, now, unicode, mut clamped)?
 }
 
-priv fn clamp(cron: str, base: db.Timestamp, now: db.Timestamp, mut clamped: bool) -> db.Timestamp fails { BadCron } {
-    let candidate = occurrence(cron, base)?
+priv fn clamp(cron: str, base: db.Timestamp, now: db.Timestamp, unicode: i64, mut clamped: bool) -> db.Timestamp fails { BadCron } {
+    let candidate = occurrence(cron, base, unicode)?
     let turns: i64 = 0
     while candidate.us <= now.us && turns < MAX_CLAMP {
-        candidate = occurrence(cron, candidate)?
+        candidate = occurrence(cron, candidate, unicode)?
         turns += 1
     }
     if candidate.us > now.us { return candidate }
     clamped = true
-    occurrence(cron, now)?
+    occurrence(cron, now, unicode)?
 }
 
-priv fn occurrence(cron: str, base: db.Timestamp) -> db.Timestamp fails { BadCron } {
-    match next_cron(cron, base) {
+priv fn occurrence(cron: str, base: db.Timestamp, unicode: i64) -> db.Timestamp fails { BadCron } {
+    match next_cron(cron, base, unicode) {
         .Ok(t) => t
         .Err(why) => fail BadCron { reason: why.clone() }
     }

@@ -24,6 +24,8 @@ pub linear struct Store {
     /// Whether the rotation sequence is known to exist, and when it was last looked for in vain.
     priv has_sequence: bool
     priv sequence_retry: Option<std.time.Timer>
+    /// What stopped the zombie sweep; see [[end_zombies]].
+    priv sweep_error: Option<db.Error>
 }
 
 /// The four texts the catalogue keeps of a query.
@@ -47,7 +49,7 @@ pub fn open(move target: db.Target, move options: db.Options, move config: Confi
         .Django => if postgres { .DjangoPostgres } else { .DjangoSqlite }
         .Standalone => if postgres { .StandalonePostgres } else { .StandaloneSqlite }
     }
-    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None }
+    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None, sweep_error: .None }
 }
 
 pub fn Store.close(move s: Store) needs { db.Native } {

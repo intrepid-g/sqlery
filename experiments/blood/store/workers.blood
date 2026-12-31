@@ -2,16 +2,21 @@
 namespace store
 
 /// The `(node, pid)` of a `worker_<node>_<pid>` name.
-priv fn address_of(worker_id: str) -> Option<(str, i64)> fails { db.Error } {
+priv fn address_of(s: Store, worker_id: str) -> Option<(str, i64)> fails { db.Error } {
     if !worker_id.starts_with("worker_") { return .None }
     let last = std.text.rfind(worker_id, "_") ?? 0
     if last < 7 { return .None }
-    .Some((worker_id[7..last].clone(), pid_of(worker_id[last + 1..worker_id.len()])?))
+    .Some((worker_id[7..last].clone(), pid_of(s, worker_id[last + 1..worker_id.len()])?))
 }
 
-priv fn pid_of(text: str) -> i64 fails { db.Error } {
-    let read: Option<i64> = try std.num.parse_i64(text)
-    let .Some(n) = read else { fail misuse("invalid literal for int() with base 10: '$text'") }
+priv fn pid_of(s: Store, text: str) -> i64 fails { db.Error } {
+    let .Some(number) = py_int(text, s.config.unicode) else { fail misuse("invalid literal for int() with base 10: ${quoted(text)}") }
+    let read: Option<i64> = (try std.num.parse_i64(number)).ok()
+    let .Some(n) = read else {
+        // PostgreSQL compares a number of any size, and finds no row.
+        if postgres(s) { return clipped(number) }
+        fail misuse("Python int too large to convert to SQLite INTEGER")
+    }
     n
 }
 
@@ -66,7 +71,7 @@ priv fn address(node: str, pid: i64) -> Vec<(str, db.Value)> { [("node_id", .Tex
 priv fn resolve_worker(mut s: Store, worker_id: str) -> Option<WorkerRow> needs { db.Native } fails { db.Error } {
     if !django(s) { return one_worker(mut s, "worker.by_id", [("worker_id", .Uuid(worker_key(worker_id)))])? }
     if (try std.Uuid.parse(worker_id)) is .Ok(id) { return one_worker(mut s, "worker.by_id", [("worker_id", .Uuid(id))])? }
-    let .Some(where) = address_of(worker_id)? else { return .None }
+    let .Some(where) = address_of(s, worker_id)? else { return .None }
     one_worker(mut s, "worker.by_address", address(where.0, where.1))?
 }
 
@@ -135,13 +140,10 @@ priv fn django_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native,
     if beat.total_busy_seconds is .Some(f) { params.push(("total_busy_seconds", .Float(f))) }
     if (try std.Uuid.parse(worker_id)) is .Ok(id) {
         params.push(("worker_id", .Uuid(id)))
-        if beat.total_busy_seconds.is_some() { fail misuse("a heartbeat by UUID cannot carry total_busy_seconds") }
-        if beat.status == "dead" {
-            if beat.current_job_id.is_some() || beat.jobs_processed.is_some() { fail misuse("a dead worker has no job and no count") }
-            let _ = q(mut s, "worker.mark_dead", params)?
-        } else {
-            let _ = q(mut s, if beat.jobs_processed.is_some() { "worker.released" } else { "worker.claimed" }, params)?
-        }
+        let count = if beat.jobs_processed.is_some() { ".count" } else { "" }
+        let busy = if beat.total_busy_seconds.is_some() { ".busy" } else { "" }
+        let name = if beat.status == "dead" { "worker.dead$count" } else if beat.jobs_processed.is_some() { "worker.released" } else { "worker.claimed" }
+        let _ = q(mut s, "$name$busy", params)?
         return
     }
     let node = s.config.hostname.clone()
@@ -149,9 +151,11 @@ priv fn django_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native,
     if worker_id == "daemon" || worker_id.starts_with("daemon_") {
         node = if worker_id.len() > 7 { worker_id[7..worker_id.len()].clone() } else { "" }
         pid = 0
-    } else if address_of(worker_id)? is .Some(where) {
-        node = where.0.clone()
-        pid = where.1
+    } else if worker_id == "worker" || worker_id.starts_with("worker_") {
+        // Unlike a claim, a heartbeat does without the node.
+        let last = std.text.rfind(worker_id, "_") ?? 0
+        node = if last > 7 { worker_id[7..last].clone() } else { "" }
+        pid = pid_of(s, if last > 0 { worker_id[last + 1..worker_id.len()] } else { worker_id })?
     }
     params.push(("node_id", .Text(node.clone())))
     params.push(("pid", .Int(pid)))

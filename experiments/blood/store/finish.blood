@@ -275,8 +275,14 @@ priv fn release_worker(mut s: Store, worker: Option<std.Uuid>, job_id: i64) need
 priv fn fail_dependents(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     let params: Vec<(str, db.Value)> = if postgres(s) { [("dependency_list", .Json("[$job_id]"))] } else { [] }
     let rows = q(mut s, "job.waiting_dependents", params)?
-    for job in move jobs_of(rows, s.times, .Live)? {
-        if !postgres(s) && !names_dependency(job, job_id) { continue }
+    let waiting = jobs_of(rows, s.times, .Live)?
+    if !postgres(s) {
+        // Python looks at all of them before it fails the first.
+        let those: Vec<Job> = []
+        for job in waiting { if names_dependency(job, job_id)? { those.push(job.clone()) } }
+        waiting = those
+    }
+    for job in move waiting {
         let id = job.id
         if django_failure(mut s, move job, "Dependency failed: job $job_id", "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? is .Done(_) {
             note(mut s, .Info, JOBS, "Failed dependent job $id because dependency $job_id failed")
@@ -284,8 +290,13 @@ priv fn fail_dependents(mut s: Store, job_id: i64) needs { db.Native, std.sys.Cl
     }
 }
 
-priv fn names_dependency(job: Job, id: i64) -> bool {
-    for x in items_of(job.dependencies) { if x is .Int(n) { if n == "$id" { return true } } }
+/// `id in job.dependencies`
+priv fn names_dependency(job: Job, id: i64) -> bool fails { db.Error } {
+    let items = members(job.dependencies)?
+    if items.len() == 0 { return false }
+    if (try db.Json.loads(job.dependencies ?? "null")) is .Ok(.Text(_)) { fail misuse("'in <string>' requires string as left operand, not int") }
+    let wanted = member(db.Json.int(id))
+    for x in items { if same_member(member(x), wanted) { return true } }
     false
 }
 

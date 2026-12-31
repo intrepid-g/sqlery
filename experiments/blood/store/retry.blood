@@ -14,7 +14,7 @@ pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { s
     let intervals = items_of(job.retry_intervals)
     let delay = if intervals.len() > 0 {
         let last = intervals.len().to_i64() - 1
-        real_of(intervals[(if job.retry_count < last { job.retry_count } else { last }).to_u64()])
+        real_of(intervals[(if job.retry_count < last { job.retry_count } else { last }).to_u64()], config.unicode)
     } else {
         let d = if job.retry_backoff == 0.0 { 1.0 } else { job.retry_backoff }
         for _ in 0..job.retry_count { d *= 2.0 }
@@ -29,11 +29,11 @@ pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { s
 }
 
 /// `float(x)` of a JSON value.
-priv fn real_of(x: db.Json) -> f64 {
+priv fn real_of(x: db.Json, unicode: i64) -> f64 {
     match x {
         .Int(n) => std.num.parse_f64(n) ?? 0.0
         .Float(f) => f
-        .Text(t) => std.num.parse_f64(t.trim()) ?? 0.0
+        .Text(t) => py_float(t, unicode) ?? 0.0
         .Bool(b) => if b { 1.0 } else { 0.0 }
         _ => 0.0
     }
@@ -82,10 +82,11 @@ priv fn dict_json(text: Option<str>) -> str {
 }
 
 /// `list(x or [])`
-priv fn list_json(text: Option<str>) -> str { db.Json.List(items_of(text)).dumps() }
+/// `list(column or [])`
+priv fn list_json(text: Option<str>) -> str fails { db.Error } { db.Json.List(members(text)?).dumps() }
 
 /// `re.sub(r":retry:\d+", "", name)`
-priv fn base_name(name: str) -> str {
+priv fn base_name(s: Store, name: str) -> str {
     let raw = std.bytes.of_str(name)
     let mark = ":retry:"
     let out = ""
@@ -94,7 +95,10 @@ priv fn base_name(name: str) -> str {
     while i < raw.len() {
         if raw[i] == ':' && i + mark.len() < raw.len() && name[i..].starts_with(mark) {
             let end = i + mark.len()
-            while end < raw.len() && raw[end] >= '0' && raw[end] <= '9' { end += 1 }
+            for c in name[end..].chars() {
+                if digit_value(c, s.config.unicode).is_none() { break }
+                end += std.text.from_scalar(c).len()
+            }
             if end > i + mark.len() {
                 out.push(name[from..i])
                 from = end
@@ -292,10 +296,10 @@ pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.N
     let spec = Spec {
         task_path: job.task_path.clone(), kwargs: dict_json(job.kwargs),
         queue_name: job.queue_name.clone(), priority: job.priority, scheduled_at: .Some(due),
-        job_name: if job.job_name is .Some(name) { if name == "" { .None } else { .Some("${base_name(name)}:retry:$next") } } else { .None },
+        job_name: if job.job_name is .Some(name) { if name == "" { .None } else { .Some("${base_name(s, name)}:retry:$next") } } else { .None },
         max_retries: job.max_retries, retry_backoff: job.retry_backoff, allow_parallel: job.allow_parallel, timeout_seconds: job.timeout_seconds,
-        retry_count: next, parent_job_id: .Some(job.id), retry_intervals: again_json(job.retry_intervals), dependencies: list_json(job.dependencies),
-        tags: list_json(job.tags), meta: again_json(job.meta), on_success_path: job.on_success_path.clone(), on_failure_path: job.on_failure_path.clone(),
+        retry_count: next, parent_job_id: .Some(job.id), retry_intervals: again_json(job.retry_intervals), dependencies: list_json(job.dependencies)?,
+        tags: list_json(job.tags)?, meta: again_json(job.meta), on_success_path: job.on_success_path.clone(), on_failure_path: job.on_failure_path.clone(),
         result_ttl: job.result_ttl, failure_ttl: job.failure_ttl,
     }
     let made = create_job(mut s, spec)?

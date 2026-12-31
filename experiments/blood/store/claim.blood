@@ -17,10 +17,12 @@ pub fn claim_job(mut s: Store, queues: [str], worker_id: str) -> Option<Job> nee
 // ---- what both modes ask -----------------------------------------------------------------------
 
 /// The static limits with those of the database over them. A table that cannot be read counts as empty.
-priv fn tag_limits(mut s: Store) -> Vec<TagLimit> needs { db.Native } {
+priv fn tag_limits(mut s: Store) -> Vec<TagLimit> needs { db.Native, std.sys.Clock, std.sys.Random } {
     let out: Vec<TagLimit> = []
     for t in s.config.tag_concurrency { out.push(TagLimit { tag: t.tag.clone(), limit: t.limit }) }
-    let found = try q(mut s, "tag_lock.limits", [])
+    // Standalone Python asks on a connection of its own, so that an error does not end the claim.
+    let apart = !django(s) && postgres(s) && s.depth > 0
+    let found = if apart { try limits_apart(mut s) } else { try q(mut s, "tag_lock.limits", []) }
     if found is .Ok(rows) {
         for i in 0..rows.len() {
             let tag = (try rows.text(i, 0)).ok() ?? ""
@@ -31,6 +33,14 @@ priv fn tag_limits(mut s: Store) -> Vec<TagLimit> needs { db.Native } {
         }
     }
     out
+}
+
+priv fn limits_apart(mut s: Store) -> db.Rows needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let rows = q(mut s, "tag_lock.limits", [])?
+    commit(mut s)?
+    rows
 }
 
 priv fn limit_of(limits: [TagLimit], tag: str) -> Option<i64> {
@@ -54,13 +64,15 @@ priv fn limited_tags(s: Store, tags: [str], limits: [TagLimit]) -> Vec<str> {
 priv struct Rate { priv count: i64, priv seconds: i64 }
 
 /// `parse_rate_limit`. The failure is the text of its `ValueError`.
-priv fn parse_rate(text: str) -> Result<Rate, str> {
-    let bad: Result<Rate, str> = .Err("Invalid rate limit format: '$text'. Expected format: '{count}/{unit}' where unit is s, m, h, or like 10s, 30m")
+priv fn parse_rate(raw: str, unicode: i64) -> Result<Rate, str> {
+    let text = ascii_digits(raw, unicode)
+    let bad: Result<Rate, str> = .Err("Invalid rate limit format: '$raw'. Expected format: '{count}/{unit}' where unit is s, m, h, or like 10s, 30m")
     // `$` also matches before a final newline.
     let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
     let slash: Option<u64> = try text.find("/")
     let .Some(at) = slash else { return bad }
     if at == 0 || at + 1 >= end { return bad }
+    if !text.is_char_boundary(end - 1) { return bad }
     let unit = text[end - 1..end]
     let count = text[0..at]
     let times = text[at + 1..end - 1]
@@ -69,15 +81,17 @@ priv fn parse_rate(text: str) -> Result<Rate, str> {
     let n: Option<i64> = try std.num.parse_i64(count)
     let k: Option<i64> = if times == "" { .Some(1) } else { try std.num.parse_i64(times) }
     let allowed = n ?? 9223372036854775807
-    let factor = k ?? 0
+    let factor = k ?? 1_000_000_000_000
+    if factor > 1_000_000_000_000 { factor = 1_000_000_000_000 }
     if allowed <= 0 { return .Err("Rate limit count must be positive, got $allowed. Example: '60/m' allows 60 requests per minute.") }
     if factor <= 0 { return .Err("Time multiplier must be positive, got $factor. Example: '1/10s' means 1 request per 10 seconds.") }
     .Ok(Rate { count: allowed, seconds: factor * one })
 }
 
-priv fn digits(text: str) -> bool {
-    for b in std.bytes.of_str(text) { if b < '0' || b > '9' { return false } }
-    text != ""
+/// The start of the window. Python has no time before the year 1.
+priv fn since(now: db.Timestamp, rate: Rate) -> db.Timestamp fails { db.Error } {
+    if rate.seconds > now.us / 1_000_000 + 62_135_596_800 { fail wrong("date value out of range") }
+    later(now, -rate.seconds.to_f64())
 }
 
 /// How many jobs with this tag run now or, with `since`, have started since then.
@@ -90,8 +104,7 @@ priv fn count_tag(mut s: Store, tag: str, since: Option<db.Timestamp>) -> i64 ne
     if s.target is .DjangoPostgres { return rows.int(0, 0)? }
     let n: i64 = 0
     for i in 0..rows.len() {
-        if rows.is_null(i, 0) { continue }
-        if texts(items_of(.Some(rows.text(i, 0)?))).contains(tag) { n += 1 }
+        if holds_tag(json_at(rows, i, 0)?, tag)? { n += 1 }
     }
     n
 }
@@ -230,7 +243,7 @@ priv fn django_claim(mut s: Store, queues: [str], worker_id: str) -> Option<Job>
 priv fn django_scan(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     let worker: Option<std.Uuid> = if resolve_worker(mut s, worker_id)? is .Some(w) { .Some(w.id) } else { .None }
     if worker.is_none() {
-        if address_of(worker_id)? is .Some(where) {
+        if address_of(s, worker_id)? is .Some(where) {
             let (w, created) = register(mut s, where.0, where.1, Beat { status: "idle" })?
             if created { note(mut s, .Info, "sqlery.django_sqlery.backend", "Auto-registered worker $worker_id on-demand") }
             worker = .Some(w.id)
@@ -353,7 +366,7 @@ priv fn find_job(jobs: [Job], id: i64) -> Option<view Job> {
 
 /// The concurrency and rate limits of the job's tags.
 priv fn tags_allow(mut s: Store, job: Job, mut limits: Option<Vec<TagLimit>>) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let tags = tags_of(job)
+    let tags = tags_of(job)?
     if tags.len() == 0 { return true }
     if limits.is_none() { limits = .Some(tag_limits(mut s)) }
     let .Some(known) = limits else { return true }
@@ -365,10 +378,10 @@ priv fn tags_allow(mut s: Store, job: Job, mut limits: Option<Vec<TagLimit>>) ->
     for tag in tags {
         let .Some(text) = rate_of(s, tag) else { continue }
         if text == "" { continue }
-        match parse_rate(text) {
+        match parse_rate(text, s.config.unicode) {
             .Err(why) => note(mut s, .Error, CLAIMING, "Invalid rate limit for tag '$tag': $why")
             .Ok(rate) => {
-                let started = count_tag(mut s, tag, .Some(later(db.Timestamp.now(), -rate.seconds.to_f64())))?
+                let started = count_tag(mut s, tag, .Some(since(db.Timestamp.now(), rate)?))?
                 if started >= rate.count {
                     note(mut s, .Debug, CLAIMING, "Rate limit exceeded for tag '$tag': $started/${rate.count} started in last ${rate.seconds}.0s")
                     return false
@@ -406,8 +419,7 @@ priv fn dependencies_allow(mut s: Store, job: Job) -> bool needs { db.Native, st
             block(mut s, job)?
             false
         }
-        .Failed(ids) => {
-            let shown = list_text(ids)
+        .Failed(shown) => {
             match django_failure(mut s, job.clone(), "Dependencies failed: $shown", "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? {
                 .Fenced(why) => note(mut s, .Debug, CLAIMING, "Job ${job.id} was modified concurrently; skipping: $why")
                 _ => note(mut s, .Info, CLAIMING, "Failed job ${job.id} due to failed dependencies: $shown")
@@ -417,16 +429,16 @@ priv fn dependencies_allow(mut s: Store, job: Job) -> bool needs { db.Native, st
     }
 }
 
-priv fn waits_of(job: Job) -> Vec<Vec<(str, db.Value)>> needs { std.sys.Clock } {
+priv fn waits_of(s: Store, job: Job) -> Vec<Vec<(str, db.Value)>> needs { std.sys.Clock } fails { db.Error } {
     let now = db.Timestamp.now()
     let out: Vec<Vec<(str, db.Value)>> = []
-    for dep in dependency_ids(job) { out.push([("job_id", .Int(job.id)), ("dependency_id", .Int(dep)), ("created_at", .Time(job.created_at)), ("blocked_at", .Time(now))]) }
+    for dep in dependency_ids(s, job)? { out.push([("job_id", .Int(job.id)), ("dependency_id", .Int(dep)), ("created_at", .Time(job.created_at)), ("blocked_at", .Time(now))]) }
     out
 }
 
 /// `ready.block`. Looks again after the commit: a dependency may have finished before the rows could be seen.
 priv fn block(mut s: Store, job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let waits = waits_of(job)
+    let waits = waits_of(s, job)?
     if waits.len() == 0 { return }
     {
         begin(mut s)?
@@ -521,7 +533,7 @@ priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked
             match judge(mut s, job)? {
                 .Met => {}
                 .Pending => wait = true
-                .Failed(ids) => { over = .Some("Dependencies failed: ${list_text(ids)}"); reason = "dependency_failed" }
+                .Failed(shown) => { over = .Some("Dependencies failed: $shown"); reason = "dependency_failed" }
             }
         }
         if over is .Some(error) {
@@ -532,7 +544,7 @@ priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked
             continue
         }
         if wait {
-            let waits = waits_of(job)
+            let waits = waits_of(s, job)?
             if waits.len() > 0 {
                 if delete_entry(mut s, slot, id)? == 1 {
                     let _ = many(mut s, "blocked.add", [], waits)?
@@ -575,7 +587,7 @@ priv fn try_lock(mut s: Store, key: str) -> bool needs { db.Native } fails { db.
 
 /// `_tag_limited`: a busy lock counts as a reached limit.
 priv fn tag_limited(mut s: Store, job: Job, now: db.Timestamp) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let tags = tags_of(job)
+    let tags = tags_of(job)?
     if tags.len() == 0 { return false }
     let limits = tag_limits(mut s)
     let limited = limited_tags(s, tags, limits)
@@ -583,7 +595,7 @@ priv fn tag_limited(mut s: Store, job: Job, now: db.Timestamp) -> bool needs { d
     for t in limited {
         if limit_of(limits, t) is .Some(limit) { if count_tag(mut s, t, .None)? >= limit { return true } }
         if rate_of(s, t) is .Some(text) {
-            if parse_rate(text) is .Ok(rate) { if count_tag(mut s, t, .Some(later(now, -rate.seconds.to_f64())))? >= rate.count { return true } }
+            if parse_rate(text, s.config.unicode) is .Ok(rate) { if count_tag(mut s, t, .Some(since(now, rate)?))? >= rate.count { return true } }
         }
     }
     false

@@ -1,30 +1,90 @@
-/// The order in which CPython walks a set of integers. A job whose dependencies are gone names them
-/// in that order in its error text, so it is part of what the database holds.
+/// The order in which CPython walks a set. A job whose dependencies are gone names them in that order in
+/// its error text, so it is part of what the database holds.
+///
+/// Python salts the hash of a string anew in every process, so where several texts are missing it has no
+/// order of its own; then this one is as good as any.
 namespace store
 
-priv struct IntSet { priv slots: Vec<Option<i64>>, priv used: u64 }
-
-priv fn IntSet.new(size: u64) -> IntSet { IntSet { slots: Vec.filled(size, Option.None), used: 0 } }
-
-/// `hash(n)` as the unsigned number the probe sequence starts from.
-priv fn int_hash(n: i64) -> u64 {
-    let prime: i64 = 2305843009213693951
-    let h = n % prime
-    (if h == -1 { -2 } else { h }).to_u64()
+/// What a dependency list may hold, as an element of a set.
+priv struct Member {
+    /// The unsigned number the probe sequence starts from.
+    priv hash: u64
+    priv kind: Kind
+    /// `repr`
+    priv shown: str
+    priv real: f64 = 0.0
 }
+
+@derive(Copy, Eq)
+priv enum Kind { Int, Float, Other }
+
+/// `==`: 1, 1.0 and True are one element.
+priv fn same_member(a: Member, b: Member) -> bool {
+    if a.hash != b.hash { return false }
+    if a.kind == b.kind && a.kind != .Float { return a.shown == b.shown }
+    a.kind != .Other && b.kind != .Other && a.real == b.real
+}
+
+priv fn member(x: db.Json) -> Member {
+    let shown = py_repr(x)
+    match x {
+        .Int(n) => Member { hash: int_hash(n), kind: .Int, shown, real: std.num.parse_f64(n) ?? 0.0 }
+        .Bool(b) => Member { hash: if b { 1 } else { 0 }, kind: .Float, shown, real: if b { 1.0 } else { 0.0 } }
+        .Float(f) => Member { hash: float_hash(f), kind: .Float, shown, real: f }
+        .Null => Member { hash: 0xfca86420, kind: .Other, shown }
+        _ => Member { hash: text_hash(shown), kind: .Other, shown }
+    }
+}
+
+priv const PRIME: u64 = 2305843009213693951
+
+/// -1 is no hash: CPython takes -2.
+@overflow(wrap)
+priv fn signed(h: u64, minus: bool) -> u64 { if !minus { h } else if h == 1 { 0 - 2 } else { 0 - h } }
+
+/// `hash(int(digits))`
+priv fn int_hash(digits: str) -> u64 {
+    let h: u64 = 0
+    for b in std.bytes.of_str(digits) { if b != '-' { h = (h * 5 % PRIME * 2 + (b - '0').to_u64()) % PRIME } }
+    signed(h, digits.starts_with("-"))
+}
+
+/// `hash(f)`: the fraction modulo the prime, in which a factor of two is a rotation of 61 bits.
+priv fn float_hash(f: f64) -> u64 {
+    let m = std.f64.abs(f)
+    if m == 0.0 || !m.is_finite() { return 0 }
+    let twos: i64 = 0
+    while m != m.trunc() { m *= 2.0; twos += 1 }
+    while m >= 9007199254740992.0 { m /= 2.0; twos -= 1 }
+    let h = m.to_u64()
+    let turn = std.i64.rem_floor(-twos, 61).to_u64()
+    if turn > 0 { h = ((h << turn) & PRIME) | (h >> (61 - turn)) }
+    signed(h, f < 0.0)
+}
+
+@overflow(wrap)
+priv fn text_hash(text: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in std.bytes.of_str(text) { h = (h ^ b.to_u64()) * 1099511628211 }
+    h
+}
+
+priv struct MemberSet { priv slots: Vec<Option<Member>>, priv used: u64 }
+
+priv fn MemberSet.new(size: u64) -> MemberSet { MemberSet { slots: Vec.filled(size, Option.None), used: 0 } }
 
 /// The slot that holds `n`, or the free one where it goes.
 @overflow(wrap)
-priv fn IntSet.find(set: IntSet, n: i64) -> u64 {
+priv fn MemberSet.find(set: MemberSet, n: Member) -> u64 {
     let mask = set.slots.len() - 1
-    let perturb = int_hash(n)
+    let perturb = n.hash
     let i = perturb & mask
     while true {
         let last = if i + 9 <= mask { i + 9 } else { i }
         for j in i..=last {
             match set.slots[j] {
                 .None => return j
-                .Some(x) => if x == n { return j }
+                .Some(x) => if same_member(x, n) { return j }
             }
         }
         perturb = perturb >> 5
@@ -33,47 +93,58 @@ priv fn IntSet.find(set: IntSet, n: i64) -> u64 {
     0
 }
 
-priv fn IntSet.resized(set: IntSet, least: u64) -> IntSet {
+priv fn MemberSet.resized(set: MemberSet, least: u64) -> MemberSet {
     let size: u64 = 8
     while size <= least { size = size << 1 }
-    let out = IntSet.new(size)
-    for slot in set.slots { if slot is .Some(n) { let j = out.find(n); out.slots[j] = .Some(n); out.used += 1 } }
+    let out = MemberSet.new(size)
+    for slot in set.slots { if slot is .Some(n) { let j = out.find(n); out.slots[j] = .Some(n.clone()); out.used += 1 } }
     out
 }
 
-priv fn IntSet.add(mut set: IntSet, n: i64) {
+priv fn MemberSet.add(mut set: MemberSet, n: Member) {
     let j = set.find(n)
     if set.slots[j].is_some() { return }
-    set.slots[j] = .Some(n)
+    set.slots[j] = .Some(n.clone())
     set.used += 1
     if set.used * 5 >= (set.slots.len() - 1) * 3 { set = set.resized(if set.used > 50000 { set.used * 2 } else { set.used * 4 }) }
 }
 
-priv fn IntSet.list(set: IntSet) -> Vec<i64> {
-    let out: Vec<i64> = []
-    for slot in set.slots { if slot is .Some(n) { out.push(n) } }
+priv fn MemberSet.list(set: MemberSet) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for slot in set.slots { if slot is .Some(n) { out.push(n.clone()) } }
     out
 }
 
+/// `repr(list(set(all) - set(gone)))`
+pub fn left_over(all: [db.Json], gone: [db.Json]) -> str {
+    let a: Vec<Member> = []
+    let b: Vec<Member> = []
+    for x in all { a.push(member(x)) }
+    for x in gone { b.push(member(x)) }
+    let out: Vec<str> = []
+    for m in set_minus(a, b) { out.push(m.shown.clone()) }
+    "[${listing(out)}]"
+}
+
 /// `list(set(all) - set(gone))`.
-priv fn set_minus(all: [i64], gone: [i64]) -> Vec<i64> {
-    let a = IntSet.new(8)
+priv fn set_minus(all: [Member], gone: [Member]) -> Vec<Member> {
+    let a = MemberSet.new(8)
     for n in all { a.add(n) }
-    let b = IntSet.new(8)
+    let b = MemberSet.new(8)
     for n in gone { b.add(n) }
     if a.used >> 2 > b.used {
         // CPython copies the larger set and discards from the copy.
         let copy = if a.used * 5 >= 7 * 3 { a.resized(a.used * 2) } else { a.resized(0) }
         if copy.slots.len() == a.slots.len() { copy = a.clone() }
         let dropped: u64 = 0
-        let left: Vec<i64> = []
-        for n in copy.list() { if b.slots[b.find(n)].is_some() { dropped += 1 } else { left.push(n) } }
+        let left: Vec<Member> = []
+        for n in copy.list() { if b.slots[b.find(n)].is_some() { dropped += 1 } else { left.push(n.clone()) } }
         if dropped <= (copy.slots.len() - 1) / 4 { return left }
-        let small = IntSet.new(copy.slots.len())
-        for i in 0..copy.slots.len() { if copy.slots[i] is .Some(n) { if left.contains(n) { small.slots[i] = .Some(n); small.used += 1 } } }
+        let small = MemberSet.new(copy.slots.len())
+        for i in 0..copy.slots.len() { if copy.slots[i] is .Some(n) { for m in left { if same_member(m, n) { small.slots[i] = .Some(n.clone()); small.used += 1 } } } }
         return small.resized(small.used * 4).list()
     }
-    let out = IntSet.new(8)
+    let out = MemberSet.new(8)
     for n in a.list() { if b.slots[b.find(n)].is_none() { out.add(n) } }
     out.list()
 }

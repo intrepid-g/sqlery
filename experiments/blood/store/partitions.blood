@@ -148,29 +148,39 @@ priv fn sub_daily(text: str) -> bool {
     false
 }
 
-/// `parse_interval`, in microseconds: a number and one unit of fixed length.
-priv fn interval_us(text: str) -> Option<i64> {
-    let t = text.trim().lower()
-    let raw = std.bytes.of_str(t)
+/// `parse_interval`, in microseconds: a number and one unit of fixed length. `re.IGNORECASE` takes the
+/// long s, the Kelvin sign and Turkish i's for their ASCII letters; the unit's name is then looked up in
+/// a table that knows only one of them.
+priv fn interval_us(raw: str, unicode: i64) -> Option<i64> fails { db.Error } {
+    let t = ""
+    for c in strip(ascii_digits(raw, unicode)).chars() {
+        let n: u32 = c
+        if n == 0x212a { t.push("k") } else if n < 128 { t.push(std.text.from_scalar(n).lower()) } else { t.push_char(c) }
+    }
+    let bytes = std.bytes.of_str(t)
     let at: u64 = 0
-    while at < raw.len() && ((raw[at] >= '0' && raw[at] <= '9') || raw[at] == '.') { at += 1 }
+    while at < bytes.len() && ((bytes[at] >= '0' && bytes[at] <= '9') || bytes[at] == '.') { at += 1 }
     let count = t[0..at]
     let dot: Option<u64> = try count.find(".")
     let good = if dot is .Some(d) { digits(count[0..d]) && digits(count[d + 1..]) } else { digits(count) }
     if !good { return .None }
-    let word = t[at..].trim()
-    let unit = if word.ends_with("s") { word[0..word.len() - 1].clone() } else { word.clone() }
+    let word = strip(t[at..])
+    let unit = word.clone()
+    if word.ends_with("s") { unit = word[0..word.len() - 1].clone() } else if word.ends_with("\u{17f}") { unit = word[0..word.len() - 2].clone() }
+    let folded = unit.replace("\u{17f}", "s").replace("\u{130}", "i").replace("\u{131}", "i")
+    if folded != unit && " second sec minute min hour day week ".contains(" $folded ") { fail misuse("KeyError: ${quoted(unit)}") }
     let seconds = match unit { "second" | "sec" => 1.0, "minute" | "min" => 60.0, "hour" => 3600.0, "day" => 86400.0, "week" => 604800.0, _ => return .None }
     let n = std.num.parse_f64(count) ?? 0.0
     if n <= 0.0 { return .None }
+    if n * seconds >= 86399999999999.0 { fail misuse("days=...; must have magnitude <= 999999999") }
     .Some(std.f64.round_ties_even(n * seconds * 1_000_000.0).to_i64())
 }
 
 /// `ensure_live_partitions`: covers now and at least a day ahead without gap or overlap.
 priv fn ensure_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let width = interval_us(if s.config.live_interval == "" { "1 hour" } else { s.config.live_interval }) ?? 0
+    let width = interval_us(if s.config.live_interval == "" { "1 hour" } else { s.config.live_interval }, s.config.unicode)? ?? 0
     if width < MINUTE {
-        note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_INTERVAL '${s.config.live_interval}': using 1 hour")
+        note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_INTERVAL ${quoted(s.config.live_interval)}: using 1 hour")
         width = 60 * MINUTE
     }
     if !hold(mut s, ENSURE_KEY)? { return 0 }
@@ -260,8 +270,8 @@ priv enum Fate { Dropped, Locked, Kept }
 
 /// `reclaim_drained_live_partitions`: empty ones whose time has passed, without anyone waiting for it.
 priv fn reclaim_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let parsed = interval_us(s.config.live_grace)
-    if parsed.is_none() { note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_GRACE '${s.config.live_grace}': using 1 hour") }
+    let parsed = interval_us(s.config.live_grace, s.config.unicode)?
+    if parsed.is_none() { note(mut s, .Warning, PARTITIONING, "invalid SQLERY_LIVE_PARTITION_GRACE ${quoted(s.config.live_grace)}: using 1 hour") }
     let grace = parsed ?? 60 * MINUTE
     if grace < MINUTE { grace = MINUTE }
     if !hold(mut s, RECLAIM_KEY)? { return 0 }

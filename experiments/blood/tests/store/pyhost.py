@@ -30,6 +30,7 @@ SETTINGS = {
     "SQLERY_PG_NOTIFY": opening.get("pg_notify", False),
     "RETRY_BACKOFF_MAX": opening.get("retry_backoff_max"),
     "SCHEDULER_JITTER_SECONDS" if DJANGO else "scheduler_jitter_seconds": opening.get("scheduler_jitter", 0),
+    **{"SQLERY_" + k.upper(): opening[old] for k, old in [("live_partition_interval", "live_interval"), ("live_partition_grace", "live_grace")] if old in opening},
     **opening.get("settings", {}),
 }
 

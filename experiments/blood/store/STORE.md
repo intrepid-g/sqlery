@@ -30,7 +30,7 @@ Every database operation of the native worker, as functions of namespace `store`
 
 `take_webhooks` returns, in the order Python sends them, the jobs with a `webhook_url` that the *store* failed: expired by ttl, failed because a dependency failed, failed as a zombie. Send the host `webhook` for each.
 
-- Call it after `claim_job`, `mark_job_success`, `mark_job_failed`, `settle_webhook`, `recover_zombie`, `maintain_ready_queue`, and after the outermost `leave`. An entry appears only once its transaction has committed and is dropped if that rolls back. Python sends from inside the claim's transaction, so also for an expiry that is then rolled back; this is the one difference.
+- Call it after `claim_job`, `mark_job_success`, `mark_job_failed`, `settle_webhook`, `recover_zombie`, `maintain_ready_queue`, and after the outermost `leave`. An entry appears only once its transaction has committed and is dropped if that rolls back. Python posts before the claim has committed; see "Webhooks" at the end.
 - The job given to `mark_job_success` or `mark_job_failed` is **not** in it: its living child delivers, or else the supervisor asks the host.
 - An event missing from `webhook_events` is still returned: the delivery then sends nothing, but it is what moves the job from the live table to history.
 - Never in it, because Python sends none: ancestors (`cascade_ancestor_status`), `mark_job_archived`, `settle_retry_pending`, strays settled by `maintain_ready_queue`, and everything in standalone mode, which has no webhooks.
@@ -88,8 +88,8 @@ Every database operation of the native worker, as functions of namespace `store`
 | `release_queue_leases(mut s, queues: [str], holder: str)` | |
 | `run_due_tasks(mut s, queues: [str]) -> Vec<Made>` | SCHED; sleeps for the configured jitter, as Python does. Follow with `maintain_ready_queue` when its interval is up, then `rotation_tick` |
 | `next_scheduled_run_at(mut s, queues: [str]) -> Option<db.Timestamp>` | |
-| `next_cron(expression: str, base: db.Timestamp) -> Result<db.Timestamp, str>` | pure; solar schedules too |
-| `calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp) -> db.Timestamp fails { BadCron }` | pure |
+| `next_cron(expression: str, base: db.Timestamp, unicode: i64) -> Result<db.Timestamp, str>` | pure; solar schedules too. `unicode` is `Config.unicode` |
+| `calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp, unicode: i64) -> db.Timestamp fails { BadCron }` | pure |
 
 ## Repair: ready.blood, sweeps.blood, rotation.blood, partitions.blood
 
@@ -98,6 +98,7 @@ Every database operation of the native worker, as functions of namespace `store`
 | `maintain_ready_queue(mut s, queues: [str], after_job_id: i64) -> Repair` | READY-3, READY-5. The interval is the caller's |
 | `find_zombies(mut s, queues: [str]) -> Vec<Zombie>` | MAINT-1. For each ask the host for the policy, then |
 | `recover_zombie(mut s, zombie: Zombie, policy: CrashPolicy) -> bool` | requeues or fails it |
+| `end_zombies(mut s)` | Call it after the last `recover_zombie`, also when there was none. Fails if the sweep could not judge every job: Python has by then recovered the ones before it, and raises. When it fails, do not log "Cleaned up N zombie running jobs" |
 | `rotation_tick(mut s, mut r: Rotator)` | READY-4; `Rotator.new()` once per process; never fails, `needs` as above |
 | `friendly(id: std.Uuid) -> str` | pure; the name people know a worker by |
 | `partition_tick(mut s, archive: bool) -> Option<Partitions>` | MAINT-3; `.None` when nothing is partitioned. In standalone mode it fails whenever a partition is missing (B17). Never inside `enter`. With `archive` true, history partitions are only detached: call the hook for each name in `archive`, then |
@@ -138,21 +139,31 @@ Every database operation of the native worker, as functions of namespace `store`
 | DBCON-5 | store |
 | DAEMON-1 to 5 | **not implemented**: the Python daemon does these. That includes promoting staged jobs (DAEMON-3) and retention cleanup (DAEMON-4), which no Python worker does either |
 
+## `Config.unicode`
+
+`int()`, `\d` and `isnumeric()` know the digits of every script, and which ones there are depends on the interpreter: CPython 3.13 has Unicode 15.1, 3.14 has 16.0. The host should send `int(unicodedata.unidata_version.split(".")[0])`. The default is 16. The two differ in seven scripts and one set of symbols.
+
 ## Where it differs from Python
 
-- Standalone mode sends no pre-ping. If a session's BEGIN finds the connection lost, it reconnects once.
-- Standalone tag limits are read in the claim's own transaction; a lone SELECT may run without one; `pg_notify` goes out after the commit on the same connection.
+What a user or another worker can observe:
+
+- **Webhooks of a claim that rolls back.** Django mode posts the webhook of a job that expired, or whose dependency failed, before the claim's transaction commits. If the claim then fails, the job is still queued although its receiver was told that it failed, and the next claim posts again. Blood posts once, after the commit. This is a defect of Python and is not copied. How often: one wrong post for each claim that fails after such a job, so never while claims succeed. It needs an error later in the same claim: a lost connection, a killed worker, a timeout, or a job that cannot be judged (a dependency id that is no number), and with that one at every poll until it is removed. The price of posting after the commit: if the worker dies between the two, the webhook is not sent and stays `pending` for `retry_failed_webhooks`, as with every job that fails while it runs.
+- libSQL: B16 (a write conflict kills the worker) is not copied.
+- The advisory lock of partition maintenance is released also after an error. Python keeps it until the connection closes, and no other worker maintains partitions until then.
+- Several *texts* among the missing dependencies of one job are named in an order that is random in Python too: it salts the hash of a string in every process.
+
+What is done differently with the same outcome:
+
+- Standalone mode sends no pre-ping. If a session's BEGIN, or a read outside a transaction, finds the connection lost, it reconnects once. `test_an_idle_connection_died`.
+- Standalone tag limits are read on the claim's connection, in a savepoint, where Python takes a second connection. Both see what is committed at that moment, and an error leaves the static limits (`test_tag_limits_change_during_a_claim`, `test_unreadable_tag_limits`). The claim holds its read lock on `sqlery_tag_lock` until it ends; only DDL on that table waits for it.
+- Standalone `pg_notify` goes out on the connection that has just committed, where Python takes another from its pool. If it died in between, a new one is made (`test_notify`, `test_notify_after_the_connection_died`).
 - Standalone: the `worker_id` of a deleted worker is cleared by one UPDATE instead of one per job.
 - Standalone: a ready entry just inserted for a new job is not updated to the same values again.
 - After an INSERT, rows are not read back where nothing uses them.
-- Webhooks: see above.
-- Dependency ids stored as text are not matched in Django mode.
-- libSQL: B16 (a write conflict kills the worker) is not copied.
-- The advisory lock of partition maintenance is released also after an error.
 
 Bugs of today's Python that are copied and are not in BUGS.md:
 
-- Django mode: a job blocked at the moment its dependency finishes can stay blocked until the leader's next `maintain_ready_queue`.
+- Django mode: a dependent can stay blocked after its dependency has finished, until the leader's next `maintain_ready_queue`: any write by another connection between the read and the write of its release makes SQLite refuse the write at once.
 - Standalone mode: `TAG_CONCURRENCY_LIMITS` is counted without a lock, so concurrent workers can exceed it. Both races are on SQLite only.
-- Django with `USE_TZ=False`: serial jobs of a queue with a holder, the zombie sweep and the dead-worker sweep fail with a `TypeError`; on SQLite retries, tag rate limits, cron and interval tasks fail too, and on partitioned PostgreSQL retries. All of it is in `meets_naive` in rows.blood. One difference: if the zombie sweep meets such a job after others, it returns those and fails at the next call.
+- Django with `USE_TZ=False`: serial jobs of a queue with a holder, the zombie sweep and the dead-worker sweep fail with a `TypeError`; on SQLite retries, tag rate limits, cron and interval tasks fail too, and on partitioned PostgreSQL retries. All of it is in `meets_naive` in rows.blood.
 - Django mode on PostgreSQL: one drained live partition that somebody has locked fails the whole partition pass instead of being skipped, because Django wraps the psycopg exceptions that `core/partitioning.py` catches.

@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,13 +25,13 @@ SOURCE = HERE.parents[3] / "src"
 URLS = {"pg15": os.environ.get("SQLERY_STORE_PG15"), "pg18": os.environ.get("SQLERY_STORE_PG18")}
 CELLS = ["django-sqlite", "django-libsql", "django-pg15", "django-pg18", "standalone-sqlite", "standalone-pg15", "standalone-pg18"]
 SQLITE_SETUP = ["PRAGMA foreign_keys = ON", "PRAGMA legacy_alter_table = ON", "PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"]
-WHO = {"pid": 4242, "hostname": "host-a", "node_id": "node-a"}
+WHO = {"unicode": int(unicodedata.unidata_version.split(".")[0]), "pid": 4242, "hostname": "host-a", "node_id": "node-a"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 AGE = re.compile(r"(?<=\()\d+(?=s (?:old|>))")  # how long a worker was silent, in the reason it is dead
 SLACK = 5.0  # seconds between the same step on the two sides
 MEASURED = ("duration_seconds", "/duration", "/ok")  # numbers that depend on when a step ran
 JSON_COLUMNS = {"kwargs", "tags", "retry_intervals", "meta", "dependencies", "runs", "webhook_events", "queues", "metadata", "task_kwargs", "payload"}
-RANDOM = re.compile(r"\d{16,}")  # the id of a job the store made
+RANDOM = re.compile(r"\d{13,}")  # the id of a job the store made
 
 
 INJECTED = re.compile(r"[^:]*\bboom\b.*")  # a failure a test injects, as each driver words it
@@ -122,7 +123,7 @@ class Side:
             out[table] = [dict(zip(names, row)) for row in cur.fetchall()]
         for table in ("sqlery_queued_job", "sqlery_job_history", "sqlery_scheduled_job"):
             for row in sorted(out[table], key=lambda r: (str(r.get("created_at")), r["id"])):
-                if row["id"] >= 2**50 and str(row["id"]) not in self.made:
+                if row["id"] >= 10**12 and str(row["id"]) not in self.made:
                     self.made[str(row["id"])] = f"job {len(self.made)} of {row.get('parent_job_id')} {row.get('scheduled_task_id')} {row['task_path']}"
         workers = {uid(w["id"]): f"worker {w['node_id']} {w['pid']}" for w in out["sqlery_worker"]}
         for rows in out.values():
@@ -149,7 +150,10 @@ def settle(key, value, workers):
     if key in ("worker_id", "id") and isinstance(value, (str, uuid.UUID)) and not str(value).startswith("job "):
         return workers.get(uid(value), uid(value))
     if key in JSON_COLUMNS:
-        value = json.loads(value, object_pairs_hook=list) if isinstance(value, str) else value
+        try:
+            value = json.loads(value, object_pairs_hook=list) if isinstance(value, str) else value
+        except json.JSONDecodeError:
+            pass  # psycopg has decoded a JSON string already
         return json.loads(UUID.sub(lambda m: workers.get(m[0], m[0]), json.dumps(value)))
     if isinstance(value, bool):
         return int(value)

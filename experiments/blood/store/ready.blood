@@ -86,27 +86,38 @@ priv fn writer_slot(mut s: Store) -> i64 needs { db.Native, std.sys.Clock } fail
 
 // ---- dependencies ------------------------------------------------------------------------------
 
-priv enum Verdict { Met, Pending, Failed(Vec<i64>) }
+/// `Failed` has the list of the failed or missing ones as Python shows it.
+priv enum Verdict { Met, Pending, Failed(str) }
 
 /// What a job's dependencies decide.
 priv fn judge(mut s: Store, job: Job) -> Verdict needs { db.Native } fails { db.Error } {
-    let ids = dependency_ids(job)
-    if ids.len() == 0 { return .Met }
-    if django(s) { judge_django(mut s, job.id, ids)? } else { judge_standalone(mut s, ids)? }
+    if django(s) {
+        let items = members(job.dependencies)?
+        return if items.len() == 0 { .Met } else { judge_django(mut s, job.id, items)? }
+    }
+    let ids = dependency_ids(s, job)?
+    if ids.len() == 0 { .Met } else { judge_standalone(mut s, ids)? }
 }
 
 /// `check_dependencies_met`: the first dependency that is not complete ends it; a missing one fails the job.
-priv fn judge_django(mut s: Store, job_id: i64, ids: [i64]) -> Verdict needs { db.Native } fails { db.Error } {
+/// An id written as text is found and still counts as missing: to Python `"5"` is not `5`.
+priv fn judge_django(mut s: Store, job_id: i64, items: [db.Json]) -> Verdict needs { db.Native } fails { db.Error } {
     let params: Vec<(str, db.Value)> = []
-    each("job_ids", ids, mut params)
+    let all: Vec<Member> = []
+    for x in items {
+        params.push(("job_ids", or_null_int(row_id(s, x)?)))
+        all.push(member(x))
+    }
     let rows = q(mut s, "any_job.ids", params)?
-    let found: Vec<i64> = []
-    for i in 0..rows.len() { found.push(rows.int(i, 0)?) }
-    let missing = set_minus(ids, found)
+    let found: Vec<Member> = []
+    for i in 0..rows.len() { found.push(member(db.Json.int(rows.int(i, 0)?))) }
+    let missing = set_minus(all, found)
     if missing.len() > 0 {
-        let shown = list_text(missing)
-        note(mut s, .Warning, JOBS, "Job $job_id has missing dependencies: {${shown[1..shown.len() - 1]}}")
-        return .Failed(missing)
+        let names: Vec<str> = []
+        for m in missing { names.push(m.shown.clone()) }
+        let shown = listing(names)
+        note(mut s, .Warning, JOBS, "Job $job_id has missing dependencies: {$shown}")
+        return .Failed("[$shown]")
     }
     let deps = q(mut s, "any_job.by_ids", params)?
     let failed: Vec<i64> = []
@@ -114,7 +125,7 @@ priv fn judge_django(mut s: Store, job_id: i64, ids: [i64]) -> Verdict needs { d
         let (id, status, _) = newest(mut s, int_of(deps, i, "id")?, text_of(deps, i, "status")?, "")?
         if status == "failed" { failed.push(id) } else if status != "success" { return .Pending }
     }
-    if failed.len() > 0 { .Failed(failed) } else { .Met }
+    if failed.len() > 0 { .Failed(list_text(failed)) } else { .Met }
 }
 
 /// Follows a failed or archived job to its newest retry: `(id, status, termination_reason)`.
@@ -147,7 +158,7 @@ priv fn judge_standalone(mut s: Store, ids: [i64]) -> Verdict needs { db.Native 
         if status == "success" { continue }
         if status == "failed" && !retry_pending(reason) { failed.push(id) } else { pending = true }
     }
-    if failed.len() > 0 { .Failed(failed) } else if pending { .Pending } else { .Met }
+    if failed.len() > 0 { .Failed(list_text(failed)) } else if pending { .Pending } else { .Met }
 }
 
 @derive(Copy, Eq, Show)
@@ -167,8 +178,8 @@ priv fn recheck(mut s: Store, job_id: i64, created_at: db.Timestamp) -> Recheck 
     if !waiting { unblock(mut s, job_id)?; commit(mut s)?; return .Gone }
     let out: Recheck = match judge(mut s, job)? {
         .Pending => .Blocked
-        .Failed(ids) => {
-            let error = "Dependencies failed: ${list_text(ids)}"
+        .Failed(shown) => {
+            let error = "Dependencies failed: $shown"
             if django(s) {
                 if django_failure(mut s, job.clone(), error, "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? is .Done(_) { .Failed } else { .Gone }
             } else {
