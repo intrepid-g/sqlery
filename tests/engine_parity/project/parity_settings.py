@@ -16,3 +16,11 @@ DATABASES = {"default": json.loads(os.environ["PARITY_DJANGO_DB"])}
 
 with open(os.environ["PARITY_CONFIG"]) as _f:
     DJANGO_SQL_JOBS = json.load(_f)
+
+# Django's own settings, of a scenario that needs others
+globals().update(DJANGO_SQL_JOBS.pop("DJANGO_SETTINGS", {}))
+
+if DJANGO_SQL_JOBS.pop("PARITY_HOOKS", False):
+    import parity_hooks
+
+    parity_hooks.install()

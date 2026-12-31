@@ -13,11 +13,13 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .databases import Database, Factory, base_env
-from .snapshot import Names, as_time, diff, take
+from .snapshot import ZONE, Names, as_time, diff, take
 
 REFERENCE = [sys.executable, "-m", "parity_worker"]
 
@@ -224,7 +226,13 @@ class Run:
             time_tol=self.spec.time_tol,
             delay_tol=self.spec.delay_tol,
         )
-        self.outcome.tables = take(self.db, names)
+        django = self._own_config().get("DJANGO_SETTINGS", {})
+        if not django.get("USE_TZ", True):
+            ZONE.set(ZoneInfo(django["TIME_ZONE"]))
+        try:
+            self.outcome.tables = take(self.db, names)
+        finally:
+            ZONE.set(timezone.utc)
         self.outcome.violations += names.violations
         if not self._split:
             for row in self.outcome.tables["sqlery_worker"]:
@@ -243,6 +251,8 @@ class Run:
 
         def role(e: dict) -> str:
             """The process an event came from, by what it does: engines divide it differently."""
+            if e["event"] == "webhook":
+                return "any"
             if e["pid"] in recorded:
                 return "child"
             if e["pid"] in parents and (e["pid"] in names.workers or e["ppid"] in names.workers):

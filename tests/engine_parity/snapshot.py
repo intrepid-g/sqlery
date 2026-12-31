@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import socket
@@ -49,12 +50,16 @@ class Names:
     violations: list[str] = field(default_factory=list)
 
 
+#: The zone of a naive time: UTC, or TIME_ZONE of a project with USE_TZ=False.
+ZONE: contextvars.ContextVar = contextvars.ContextVar("zone", default=timezone.utc)
+
+
 def as_time(value: Any) -> datetime | None:
     if value is None or value == "":
         return None
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=ZONE.get())
 
 
 def as_json(value: Any) -> Any:
@@ -235,10 +240,27 @@ class Normalizer:
             v = v.replace(friendly, f"<{label}>")
         v = v.replace(socket.gethostname(), "<hostname>")
         v = re.sub(r" at 0x[0-9a-f]{6,}", " at <address>", v)
-        # SQLAlchemy appends the statement with its values (times, tokens) to a database error
-        v = re.sub(r"\n\[SQL: .*", "\n<statement and parameters>", v, flags=re.S)
+        # SQLAlchemy appends the statement and its values to a database error
+        v = re.sub(r"(?m)^\[parameters: .*$", self._parameters, v)
         v = re.sub(r"\((\d+)s old", "(<age>s old", v)
         return re.sub(r"running for \d+s", "running for <age>s", v)
+
+    def _parameters(self, match) -> str:
+        """The values of a statement without those that differ between two runs of one engine."""
+        text = match[0]
+        text = re.sub(r"datetime\.datetime\([^()]*\)", "<time>", text)
+        text = re.sub(r"UUID\('[0-9a-f-]{36}'\)", "<uuid>", text)
+        text = re.sub(r"'[0-9a-f]{32}'", "<uuid>", text)  # SQLite
+        text = re.sub(r"'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?'", "<time>", text)
+        text = re.sub(r"\b\d+\.\d+(e-\d+)?\b", "<seconds>", text)
+        # a shortened value says how long it was, which depends on the digits of a duration
+        text = re.sub(r"\((\d+) (chars|characters) truncated\)", r"(<n> \2 truncated)", text)
+        text = re.sub(r"\.\.\. \(\d+ chars\)", "... (<n> chars)", text)
+        for pid, label in self.n.workers.items():
+            text = re.sub(rf"\b{pid}\b", f"<pid {label}>", text)
+        for pid in self.n.child_pids:
+            text = re.sub(rf"\b{pid}\b", "<child pid>", text)
+        return text
 
     def _pid(self, pid: int) -> str:
         return f"<pid {self.n.workers[pid]}>" if pid in self.n.workers else "<child pid>"

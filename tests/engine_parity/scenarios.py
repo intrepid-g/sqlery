@@ -1305,3 +1305,108 @@ def crowd(run: Run):
     _forget_split(run)
     serial = [s for s in run.intervals() if s[2].startswith("serial")]
     run.check("serial jobs overlap", all(a[1] <= b[0] for a, b in zip(serial, serial[1:])), serial)
+
+
+# --- refusals, webhooks and zones ----------------------------------------------------------------
+
+
+def _refuse(run: Run, table: str, when: str) -> None:
+    """The database refuses each new row of ``table`` for which ``when`` holds."""
+    if run.kind == "pg":
+        run.db.query(
+            "CREATE FUNCTION parity_no() RETURNS trigger AS $$ BEGIN "
+            "RAISE check_violation USING MESSAGE = 'parity: not this one', DETAIL = 'By rule.'; "
+            "END $$ LANGUAGE plpgsql"
+        )
+        run.db.query(
+            f"CREATE TRIGGER parity_no BEFORE INSERT ON {table} FOR EACH ROW WHEN ({when}) "
+            "EXECUTE FUNCTION parity_no()"
+        )
+    else:
+        run.db.query(
+            f"CREATE TRIGGER parity_no BEFORE INSERT ON {table} WHEN {when} "
+            "BEGIN SELECT RAISE(ABORT, 'parity: not this one'); END"
+        )
+
+
+@scenario("BODY-4", "DONE-2")
+def outcome_refused_by_server(run: Run):
+    """The database server itself refuses to store a success: the job fails with its words."""
+    _refuse(run, "sqlery_job_history", "NEW.output = 'forbidden'")
+    run.job("refused", "ok", kwargs={"value": "forbidden"})
+    run.job("after", "ok", priority=-1)
+    run.worker()
+    run.wait_done()
+
+
+@scenario("TTL-1", "HOOK-5", modes=DJANGO,
+          config={"WORKER_POLL_INTERVAL": 5, "PARITY_HOOKS": True})  # fmt: skip
+def expired_webhook_of_failed_claim(run: Run):
+    """A job expires in a claim that then fails: whom does its webhook tell, and how often?
+
+    Every post to hook.parity is logged. Only the first claim fails."""
+    hook = {"webhook_url": "http://hook.parity/", "webhook_events": ["failure"]}
+    run.job("expires", "ok", ttl=1, priority=9, **hook)
+    run.job("lives", "ok")
+    _refuse(run, "sqlery_job_attempt", "NEW.job_id > 0")
+    time.sleep(1.5)
+    run.worker()
+    time.sleep(2)
+    run.note("posts of the failed claim", len(run.events("webhook")))
+    run.note("after the failed claim", {k: run.row(k)["status"] for k in run.jobs})
+    run.db.query("DROP TRIGGER parity_no" + (" ON sqlery_job_attempt" if run.kind == "pg" else ""))
+    run.wait_done()
+
+
+@scenario("TAG-1", "MIX-1", modes=("standalone",), kinds=("sqlite",), multi=True, unordered=True,
+          config={"TAG_CONCURRENCY_LIMITS": {"api": 1}, "WORKER_POLL_INTERVAL": 0.05})  # fmt: skip
+def tag_limit_race(run: Run):
+    """SQLite has no lock for a tag: workers that claim at the same moment keep to its limit."""
+    for i in range(60):
+        run.job(f"t{i}", "ok", kwargs={"seconds": 0.05}, queue_name=f"q{i % 4}", tags=["api"])
+    for i in range(4):
+        run.worker(f"w{i + 1}", queues=[f"q{i}"], wait=i == 3)
+    run.wait_done(timeout=90)
+    for w in run.workers:
+        run.wait_idle(w)
+    _forget_split(run)
+    run.check("jobs sharing a limited tag overlap", run.overlaps() == 0, run.intervals())
+
+
+NAIVE = {"DJANGO_SETTINGS": {"USE_TZ": False, "TIME_ZONE": "America/New_York"}}
+
+
+@scenario("CLAIM-1", "RETRY-3", "SCHED-1", "TAG-2", "TTL-1", modes=DJANGO, time_tol=4,
+          config={**NAIVE, "TAG_RATE_LIMITS": {"slow": "1/4s"}})  # fmt: skip
+def naive_times(run: Run):
+    """USE_TZ=False: a serial queue, a delay, a retry, a rate limit, a ttl and a cron task."""
+    run.job("expires", "ok", ttl=1)
+    run.job("serial1", "ok", queue_name="serial", allow_parallel=False)
+    run.job("serial2", "ok", queue_name="serial", allow_parallel=False)
+    run.job("later", "ok", delay=3)
+    run.job("flaky", "fail_until", kwargs={"succeed_at": 1}, max_retries=1, retry_backoff=1.0)
+    run.job("rate1", "ok", tags=["slow"])
+    run.job("rate2", "ok", tags=["slow"])
+    run.scheduled("cron", "ok", cron_expression="0 0 1 1 *")
+    time.sleep(1.5)
+    run.worker(queues=["default", "serial"])
+    run.wait_event("start", "ok")
+    run.wait_done(timeout=40)
+    starts = sorted(e["t"] for e in run.events("start") if e["tag"].startswith("rate"))
+    run.check("the rate limit holds", starts[1] - starts[0] >= 3.5, starts)
+
+
+@scenario("MAINT-1", "CRASH-6", modes=DJANGO, config={**NAIVE, "WORKER_ALIVE_TIMEOUT": 3},
+          multi=True)  # fmt: skip
+def naive_times_sweep(run: Run):
+    """USE_TZ=False: a worker and its child die; the next worker finds the job by its silence."""
+    run.job("hit", "gated")
+    first = run.worker("w1")
+    run.wait_event("start", "hit")
+    child = run.child_of("hit")
+    first.kill()
+    kill(child)
+    time.sleep(4)
+    run.open_gate("body")
+    run.worker("w2")
+    run.wait_done(timeout=40)
