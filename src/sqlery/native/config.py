@@ -332,6 +332,7 @@ def _standalone_database() -> dict[str, Any]:
     dialect, driver = engine.dialect.name, engine.dialect.driver
     args, params = engine.dialect.create_connect_args(engine.url)
     if (dialect, driver) == ("postgresql", "psycopg") and not args:
+        params.pop("context", None)  # Python adapters
         listen = None
         if get_config("SQLERY_PG_NOTIFY", False):
             listen = libpq_url(get_config("DATABASE_URL", None))

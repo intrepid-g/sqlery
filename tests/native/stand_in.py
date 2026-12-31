@@ -32,14 +32,15 @@ class HostDied(Exception):
 class Host:
     """The parent's end of the host channel."""
 
-    def __init__(self):
+    def __init__(self, meanwhile):
+        """Start a host; call ``meanwhile`` while it imports the project."""
         self.config: dict = {}
         self.exited: dict[int, int] = {}  # pid -> code
         self._answers: dict[int, dict] = {}
         self._next = 0
-        self.start()
+        self.start(meanwhile)
 
-    def start(self) -> None:
+    def start(self, meanwhile=lambda: None) -> None:
         from sqlery.native import wire
 
         ours, theirs = socket.socketpair()
@@ -59,6 +60,7 @@ class Host:
         kind, hello = self._receive()
         assert kind == wire.HELLO and hello["protocol"][0] == wire.PROTOCOL[0]
         self.send(wire.WELCOME, {"protocol": list(wire.PROTOCOL), "pid": os.getpid()})
+        meanwhile()
         kind, body = self._receive()
         if kind == wire.REFUSE:
             sys.exit(f"sqlery.native: {body['reason']}")
@@ -580,18 +582,22 @@ def check_database(database: dict) -> None:
         connection.close()
 
 
-def main() -> None:
-    sys.path[:] = json.loads(os.environ["SQLERY_ENGINE_SYS_PATH"])
-    host = Host()
-    check_database(host.config["database"])
-
-    # The ordinary Python backend needs the project too. The native parent does not.
+def set_up_project() -> None:
+    """The ordinary Python backend needs the project too. The native parent does not."""
     from sqlery.core import worker_runner
-    from sqlery.native import launch
     from sqlery.native.host import run_bootstrap
 
     run_bootstrap()
     worker_runner.setup_project(create_schema=False)
+
+
+def main() -> None:
+    sys.path[:] = json.loads(os.environ["SQLERY_ENGINE_SYS_PATH"])
+    host = Host(set_up_project)
+    check_database(host.config["database"])
+
+    from sqlery.native import launch
+
     root = logging.getLogger()
     root.handlers[:] = [Forward(host)]
     root.setLevel(min(logging.INFO, host.config["log_levels"]["sqlery"]))
