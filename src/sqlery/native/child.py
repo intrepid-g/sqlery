@@ -391,10 +391,11 @@ def run_child(channel: wire.Channel, kind: str, settings: PoolSettings) -> int:
         except (wire.ChannelClosed, wire.ProtocolError):
             return 0  # the parent closed the pipe: shutdown
         job = rows.claimed_job(body)
-        if kind == "prefork" and (
-            time.monotonic() - cleaned_at >= WorkerProcess.FRESH_CONN_WAIT_SECONDS
-        ):
-            ping_db_connections()
+        if kind == "prefork":
+            waited = time.monotonic() - cleaned_at
+            # After a short wait only if the server has sent something: it may have ended the
+            # session since (#104).
+            ping_db_connections(only_signalled=waited < WorkerProcess.FRESH_CONN_WAIT_SECONDS)
         exit_code = executor.run_job_in_child(job)
         jobs_done += 1
         if backend.alone:

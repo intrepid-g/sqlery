@@ -28,6 +28,11 @@ priv const STOP_SECONDS: f64 = 2.0
 pub fn Worker.execute(mut w: Worker, move job: store.Job) -> bool needs { World } fails { db.Error } {
     let r = Running { job: move job, recorded: .None, failed: .None, ended: .None, heard: false, reported: false }
     defer w.after_job()
+    if w.was_lost {
+        // What closed the parent's connection probably closed the child's too; a new child opens its own (#104).
+        w.was_lost = false
+        w.stop_child()
+    }
     let again = true
     while true {
         if !w.need_child() {

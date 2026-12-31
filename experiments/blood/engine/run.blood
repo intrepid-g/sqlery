@@ -82,6 +82,7 @@ priv fn Worker.finish(mut w: Worker) needs { World } {
 priv fn Worker.wait_for_database(mut w: Worker, e: db.Error) needs { World } {
     w.log(ERROR, "Worker ${w.worker_id}: database connection lost (${e.message}); not claiming new jobs until it is back")
     w.lost = .Some(e.clone())
+    w.was_lost = true
     let attempt: i64 = 0
     while !w.stopping {
         w.sleep(store.reconnect_delay(attempt, w.set.reconnect_base, w.set.reconnect_max), true)

@@ -66,6 +66,8 @@ pub linear struct Worker {
     /// The last pass did some work: an empty claim may only mean that siblings hold the entries.
     pub hot: bool
     pub quick_retries: i64
+    /// The connection was lost since a child last got a job (#104).
+    pub was_lost: bool
     /// When the claim began whose job has not gone to a child yet (#105).
     pub claim_since: Option<db.Timestamp>
     pub last_maintenance: Option<f64>
@@ -80,7 +82,7 @@ pub fn Worker.new(move opened: store.Store, move set: Settings, move host: Host,
         worker_id: worker_id.clone(), stopping: false, beat_asked: false, lost: .None, stale: false, current: .None, processed: 0,
         busy_seconds: 0.0, owned: [], lease, rotator: store.Rotator.new(), loop_at: now, last_tick: .None, last_renew: 0.0,
         schedule_at: 0.0, last_ready_sweep: .None, ready_cursor: 0, last_recovery: .None, idle_delay: .None, idle_delay_at: 0.0,
-        idle_dirty: false, paused_until: .None, pause_read_at: .None, inside: false, hot: false, quick_retries: 0, claim_since: .None,
+        idle_dirty: false, paused_until: .None, pause_read_at: .None, inside: false, hot: false, quick_retries: 0, was_lost: false, claim_since: .None,
         last_maintenance: .None, waited_beat: now,
     }
 }
@@ -292,6 +294,7 @@ pub fn Worker.again(mut w: Worker, mut attempt: i64, e: db.Error, what: str) nee
         w.log(ERROR, "Worker ${w.worker_id}: gave up $what on shutdown: ${e.message}")
         fail e.clone()
     }
+    w.was_lost = true
     let delay = store.reconnect_delay(attempt, w.set.reconnect_base, w.set.reconnect_max)
     attempt += 1
     w.log(WARNING, "Worker ${w.worker_id}: DB connection lost while $what (${e.message}); reconnecting in ${fixed(delay)}s (attempt $attempt)")

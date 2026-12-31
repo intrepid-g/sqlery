@@ -1030,6 +1030,44 @@ def claim_whose_answer_is_lost(run: Run):
     run.note("executions", len(run.events("start")))
 
 
+@scenario("DBCON-1", modes=DJANGO, kinds=PG)
+def child_connection_cut_before_its_next_job(run: Run):
+    """#104: the server ends the child's session just before the child gets its second job."""
+    run.db.query(
+        "CREATE FUNCTION parity_cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+        " IF NEW.child_pid IS NOT NULL AND EXISTS"
+        " (SELECT 1 FROM sqlery_job_attempt WHERE finished_at IS NOT NULL) THEN"
+        " PERFORM pg_terminate_backend(pid, 5000) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        " AND application_name <> 'parity-harness' AND backend_type = 'client backend';"
+        " END IF; RETURN NEW; END $$"
+    )
+    run.db.query(
+        "CREATE TRIGGER parity_cut BEFORE UPDATE OF child_pid ON sqlery_job_attempt"
+        " FOR EACH ROW EXECUTE FUNCTION parity_cut()"
+    )
+    run.job("first", "gated_connected")
+    run.job("second", "gated_connected")
+    run.open_gate("body")
+    run.worker()
+    run.wait_done(timeout=40)
+    run.note("executions", len(run.events("start")))
+
+
+@scenario("DBCON-1", modes=DJANGO, kinds=PG)
+def new_child_after_the_parent_lost_its_connection(run: Run):
+    """#104: what closed the parent's connection probably closed the child's too."""
+    run.worker()
+    run.job("before", "ok")
+    run.wait_done()
+    run.wait_idle()
+    run.cut_connections()
+    run.job("after", "ok")
+    run.wait_done(timeout=40)
+    pids = [e["pid"] for e in run.events("start")]
+    run.note("children", len(set(pids)))
+
+
 def _cut_and_call_back(run: Run, **fields):
     """Each job loses the connections during its body. ``late``: a beat notices before it ends."""
     run.worker()
