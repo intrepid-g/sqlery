@@ -54,6 +54,15 @@ async def _async_nap(seconds: float = 0.3) -> str:
     return "done"
 
 
+_all_running: asyncio.Barrier | None = None
+
+
+async def _meet_the_others() -> str:
+    """Ends only once every party of ``_all_running`` runs at the same time."""
+    await asyncio.wait_for(_all_running.wait(), timeout=5)
+    return "done"
+
+
 async def _plus_one(previous: int) -> int:
     return previous + 1
 
@@ -297,18 +306,15 @@ def test_no_signal_dot_signal_in_source():
 
 
 async def test_jobs_run_concurrently(backend, make_job, session_factory):
-    """Four jobs that each await 0.3 s overlap on one worker instead of queueing up."""
-    import time
-
+    """Four jobs run at the same moment on one worker instead of queueing up."""
+    # Old: four naps of 0.3 s had to end within 0.9 s, which a slow machine missed (0.98 s)
+    # although the jobs did overlap. Now each job waits for the other three.
+    global _all_running
+    _all_running = asyncio.Barrier(4)
     for _ in range(4):
-        await make_job(
-            task_path=f"{__name__}._async_nap", kwargs={"seconds": 0.3}, allow_parallel=True
-        )
+        await make_job(task_path=f"{__name__}._meet_the_others", kwargs={}, allow_parallel=True)
     worker = AsyncWorker(backend=backend, queues=["default"], poll_interval=0.01)
-    started = time.monotonic()
-    await asyncio.wait_for(worker.run(max_jobs=4), timeout=10)
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.9, f"jobs ran one after another ({elapsed:.2f}s)"
+    await asyncio.wait_for(worker.run(max_jobs=4), timeout=30)
     async with session_factory() as s:
         rows = (await s.execute(select(JobAll))).scalars().all()
     assert [r.status for r in rows] == ["success"] * 4
