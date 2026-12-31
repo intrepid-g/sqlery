@@ -27,9 +27,21 @@ OUTCOME_HANDED_OVER = {
     "seen/stderr/w1[1]: reference='FAILED hit' candidate='SUCCESS hit'",
 }
 
-#: The second approved difference, that the webhook of an expired job is sent only after the claim
-#: has committed, shows in no scenario: it takes a claim that fails after such a job.
-APPROVED: dict[str, set[str]] = {"crash_commit_child": OUTCOME_HANDED_OVER}
+_POST = "['webhook', {'job': 'expires', 'about': 'failure', 'error': 'Job expired after 1s in queue'}, 'any']"
+
+#: "Told after the commit": a job expires in a claim that then fails and rolls back. Today its
+#: webhook is posted inside that claim, and once more by the claim that succeeds; the native
+#: engine posts once, after the commit.
+TOLD_AFTER_COMMIT = {
+    "seen/posts of the failed claim: reference=1 candidate=0",
+    "seen/events/expires: 2 rows/items vs 1",
+    f"seen/events/expires[1]: only in reference: {_POST}",
+}
+
+APPROVED: dict[str, set[str]] = {
+    "crash_commit_child": OUTCOME_HANDED_OVER,
+    "expired_webhook_of_failed_claim": TOLD_AFTER_COMMIT,
+}
 
 
 def unapproved(spec: Scenario, found: list[str]) -> list[str]:
