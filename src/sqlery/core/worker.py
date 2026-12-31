@@ -467,7 +467,8 @@ class JobExecutor:
                     ), lost)
                     return 1
 
-                run_failure_callback(failed_job)
+                # Old: run_failure_callback(failed_job)  (no exception for the callback, #85)
+                run_failure_callback(failed_job, exc=e)
 
                 # Handle retry in child (it has the DB connection)
                 if will_retry:
