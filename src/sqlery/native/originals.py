@@ -84,6 +84,7 @@ _DJANGO = (
     "sqlery.django_sqlery.ready",
     "sqlery.django_sqlery.registries",
     "sqlery.django_sqlery.settings",
+    "sqlery.django_sqlery.timezone",
     "sqlery.django_sqlery.utils",
 )
 _STANDALONE = (

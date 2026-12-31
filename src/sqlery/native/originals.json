@@ -3549,6 +3549,83 @@
    ]
   ]
  },
+ "sqlery.django_sqlery.timezone": {
+  "AwareDateTimeField.deconstruct": [
+   [
+    [
+     "",
+     [],
+     {},
+     {
+      "__class__": "sqlery.django_sqlery.timezone.AwareDateTimeField"
+     }
+    ]
+   ]
+  ],
+  "AwareDateTimeField.descriptor_class": "sqlery.django_sqlery.timezone._AwareAttribute",
+  "AwareDateTimeField.get_db_prep_value": [
+   [
+    [
+     "",
+     [
+      "False"
+     ],
+     {},
+     {
+      "__class__": "sqlery.django_sqlery.timezone.AwareDateTimeField"
+     }
+    ]
+   ]
+  ],
+  "AwareDateTimeField.get_prep_value": [
+   [
+    [
+     "",
+     [],
+     {},
+     {
+      "__class__": "sqlery.django_sqlery.timezone.AwareDateTimeField"
+     }
+    ]
+   ]
+  ],
+  "AwareDateTimeField.pre_save": [
+   [
+    [
+     "",
+     [],
+     {},
+     {
+      "__class__": "sqlery.django_sqlery.timezone.AwareDateTimeField"
+     }
+    ]
+   ]
+  ],
+  "AwareDateTimeField.value_from_object": [
+   [
+    [
+     "",
+     [],
+     {},
+     {
+      "__class__": "sqlery.django_sqlery.timezone.AwareDateTimeField"
+     }
+    ]
+   ]
+  ],
+  "to_aware": [
+   [
+    [
+     "",
+     [
+      "False"
+     ],
+     {},
+     {}
+    ]
+   ]
+  ]
+ },
  "sqlery.django_sqlery.utils": {},
  "sqlery.fastapi_sqlery.attempt_sql": {
   "open_attempt_exists": [
