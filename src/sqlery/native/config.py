@@ -284,7 +284,7 @@ def _django_database() -> dict[str, Any]:
         return _database(
             engine,
             conninfo=_conninfo(params),
-            listen_conninfo=_django_listen_conninfo(connection.settings_dict),
+            listen_conninfo=_django_listen_conninfo(connection),
             setup=_pg_setup(),
             session_zone=connection.timezone_name,
         )
@@ -311,19 +311,15 @@ def _django_database() -> dict[str, Any]:
     )
 
 
-def _django_listen_conninfo(settings_dict: dict) -> str | None:
+def _django_listen_conninfo(connection: Any) -> str | None:
     if not get_config("SQLERY_PG_NOTIFY", False):
         return None
-    # B11: without OPTIONS, as WorkerProcess._open_listen_conn.
-    return _conninfo(
-        {
-            "dbname": settings_dict.get("NAME", ""),
-            "host": settings_dict.get("HOST", "") or None,
-            "port": settings_dict.get("PORT", "") or None,
-            "user": settings_dict.get("USER", "") or None,
-            "password": settings_dict.get("PASSWORD", "") or None,
-        }
-    )
+    from ..core.pg_notify import django_pg_dsn
+
+    try:
+        return django_pg_dsn(connection)
+    except Exception:  # psycopg's text may quote the password
+        raise Unsupported("libpq does not accept the connection options") from None
 
 
 def _standalone_database() -> dict[str, Any]:

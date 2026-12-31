@@ -72,7 +72,7 @@ failure:  job -> body -> outcome -> [failed, retry_pending] -> stored -> on_fail
 |---|---|
 | Child dies before `outcome` | parent: crash policy (CRASH-1..3) |
 | Child dies after `outcome` | the outcome counts; callbacks are lost, as today; a retry marked but not created is created by the sweep (RETRY-8) |
-| Child exits 0 without `outcome` | today: B1. Parity says keep it; the owner should decide |
+| Child exits 0 without `outcome` | a crash (#78), unless it had sent `done` |
 | Parent dies during the body | child sees end-of-file or `EPIPE` when it sends `outcome`, stores the result itself, runs callbacks, creates the retry, exits (CRASH-5) |
 | Parent dies while storing | unknown whether it committed. The child stores again; the attempt's compare-and-set makes the second write a no-op, but the child must then read the job back: closed by *this* outcome means go on with the callbacks, anything else means fenced |
 | Host dies | running children go on; the parent starts a new host for the next spawn |

@@ -178,6 +178,26 @@ def test_django_database(tmp_path, database, reason):
     assert reason in refusal(("django", tmp_path), NATIVE_DATABASE=json.dumps(database))
 
 
+def test_listen_connects_as_the_orm_does(tmp_path):
+    """#84: OPTIONS are in the DSN for LISTEN; what only Django and psycopg know is not."""
+    options = {"sslmode": "disable", "application_name": "a b", "connect_timeout": 7}
+    database = {**PG, "OPTIONS": {**options, "prepare_threshold": 3}}
+    code = (
+        "from sqlery.core import worker_runner as w; w.setup_project(create_schema=False)\n"
+        "from sqlery.native import config; from psycopg.conninfo import conninfo_to_dict\n"
+        "found = config._django_database(); import json\n"
+        "print(json.dumps([conninfo_to_dict(found[k]) for k in ('conninfo', 'listen_conninfo')]))"
+    )
+    extra = {"NATIVE_SETTINGS": json.dumps({"SQLERY_PG_NOTIFY": True})}
+    done = run(("django", tmp_path), "-c", code, NATIVE_DATABASE=json.dumps(database), **extra)
+    ours, listen = json.loads(done.stdout)
+    assert options.items() <= {**listen, "connect_timeout": int(listen["connect_timeout"])}.items()
+    assert "prepare_threshold" not in listen
+    assert {k: v for k, v in ours.items() if k != "client_encoding"} == {
+        k: v for k, v in listen.items() if k != "client_encoding"
+    }
+
+
 def test_django_router(tmp_path):
     assert "a database router sends" in refusal(("django", tmp_path), NATIVE_ROUTER="1")
 

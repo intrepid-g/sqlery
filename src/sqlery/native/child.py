@@ -18,7 +18,7 @@ from ..compat import JobFencingError, get_backend, is_django_mode
 from ..core.attempts import AttemptHandle
 from ..core.pool import PoolSettings, ping_db_connections
 from ..core.retry import is_retry_pending, retry_countdown
-from ..core.utils import reject_unawaited_coroutine
+from ..core.utils import reject_unawaited_coroutine, storable_text
 from ..core.worker import JobExecutor, WorkerProcess, finish_pool_job
 from . import rows, wire
 from .driver_errors import raise_as_today
@@ -144,9 +144,11 @@ class ParentBackend:
         attempt=None,
     ):
         will_retry = is_retry_pending(termination_reason)
+        # As mark_failed does before it stores them (#83); a frame takes no lone surrogate.
+        error, traceback = storable_text(str(error)), storable_text(traceback)
         body = {
             "ok": False,
-            "error": str(error),
+            "error": error,
             "traceback": traceback,
             "will_retry": will_retry,
             "delay": self.executor.planned_delay() if will_retry else None,

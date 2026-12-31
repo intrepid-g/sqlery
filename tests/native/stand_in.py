@@ -444,6 +444,7 @@ def make_worker(host: Host):
                     reply = self._create_retry(body, state)
                 else:
                     child.recycling = body["recycle"]
+                    self._reported = True  # an exit with 0 is no crash now (#78)
                     if kind == "prefork":
                         return True, body["exit"]
                     continue
@@ -609,8 +610,8 @@ def set_up_project() -> None:
 
 def main() -> None:
     sys.path[:] = json.loads(os.environ["SQLERY_ENGINE_SYS_PATH"])
+    set_up_project()  # beside the host, which prepares at the same time
     host = Host()
-    set_up_project()
     check_database(host.config["database"])
 
     from sqlery.native import launch

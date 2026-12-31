@@ -234,6 +234,38 @@ def test_lone_surrogate_is_a_failure_before_it_is_sent(rig):
     assert not outcome["ok"] and "surrogates not allowed" in outcome["error"]
 
 
+def test_an_error_text_that_no_database_takes_is_sent_as_it_is_stored(rig):
+    """#83: the retry and the error survive; only the characters are replaced."""
+    outcome = run(rig, rig.spawn(), rig.claim("unstorable_error", max_retries=1))
+    assert outcome["error"] == "nul \ufffd and half ? a character"
+    assert "ValueError: nul \ufffd and half ? a character" in outcome["traceback"]
+    assert outcome["will_retry"]
+
+
+def test_a_coroutine_has_run_before_its_outcome(rig):
+    outcome = run(rig, rig.spawn(), rig.claim("later"))
+    assert outcome["ok"] and outcome["output"] == "ran"
+
+
+def test_exit_with_0_in_the_body_is_not_reported(rig):
+    """#78: the parent sees an exit with 0 and no ``done``."""
+    child = rig.spawn()
+    child.send(wire.JOB, rig.claim("leave_with_0"))
+    assert child.receive() is None
+    assert rig.expect(wire.EXITED)["code"] == 0
+
+
+@pytest.mark.parametrize("template", ["django"], indirect=True)
+@pytest.mark.parametrize("zone", ["America/New_York", "Asia/Kolkata", "UTC", None])
+def test_times_are_those_of_the_models(start, zone):
+    """#88: aware also with USE_TZ=False, and equal down to the kind of time zone."""
+    rig = start(**({"NATIVE_LOCAL_TIME": zone} if zone else {}))
+    assert rig.config["times"]["kind"] == ("naive" if zone else "aware")
+    outcome = run(rig, rig.spawn(), rig.claim("moments"))
+    ours, theirs = json.loads(outcome["output"])
+    assert ours == theirs
+
+
 def test_system_exit_ends_the_child_without_an_outcome(rig):
     child = rig.spawn()
     child.send(wire.JOB, rig.claim("leave"))
