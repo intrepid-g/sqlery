@@ -282,7 +282,9 @@ priv fn fence_of(job: store.Job) -> store.Fence {
 }
 
 /// Stores what the child reports and says what became of it. A lost connection is waited out, the
-/// outcome is kept; Python runs no callback then (DONE-8). Fails only when it had to be given up.
+/// outcome is kept. Python runs no callback when the connection of the child is lost (DONE-8): the
+/// child says so. That the parent's own is lost means nothing, unless no new one can be had: then
+/// the child of Python could not have stored it either. Fails only when it had to be given up.
 priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db.Json needs { World } fails { db.Error, Broken } {
     let ok = flag_of(body, "ok")?
     let will_retry = !ok && flag_of(body, "will_retry")?
@@ -290,11 +292,15 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
     let traceback = if ok { "" } else { text_of(body, "traceback")? }
     let reason = if will_retry { store.pending_reason("") } else { "" }
     let id = r.job.id
-    let kept = false
+    let kept = given(body, "connection_lost") && flag_of(body, "connection_lost")?
+    if kept { w.log(WARNING, "Job $id: the child lost its DB connection while recording its outcome; the worker keeps it") }
+    let renewed = false
     let attempt: i64 = 0
     while true {
+        let reached = false
         let done = try {
             w.connected()?
+            reached = true
             if ok {
                 store.mark_job_success(mut w.db, id, output, fence_of(r.job))?
             } else {
@@ -304,6 +310,11 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
             e => {
                 w.collect()
                 if !e.is_connection_lost() { return rejection(e, w.set.django, w.db.take_refused()) }
+                if reached && !renewed {
+                    renewed = true
+                    w.lost = .Some(e.clone())
+                    continue
+                }
                 if !kept { w.log(WARNING, "Job $id: DB connection lost while recording its outcome (${e.message}); the worker keeps it") }
                 kept = true
                 w.again(mut attempt, e, "persisting job $id")?
@@ -324,6 +335,8 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
                 if ok && row.parent_job_id is .Some(_) { w.cascade(id) }
                 r.recorded = .Some(ok)
                 let answer = stored(.Some(row.clone()), kept, w.set.django)
+                // Storing sends the webhook, and here the parent of Python stores, not the child.
+                if kept && w.set.django && (row.webhook_url ?? "") != "" { w.deliver(id, if ok { "success" } else { "failure" }) }
                 if will_retry {
                     if kept {
                         let delay: Option<f64> = if given(body, "delay") { .Some(number_of(body, "delay")?.value) } else { .None }

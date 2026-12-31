@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import select
 import signal
 import sys
 import time
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 
 from ..compat import JobFencingError, get_backend, is_django_mode
 from ..core.attempts import AttemptHandle
+from ..core.db_resilience import discard_connections, is_connection_lost
 from ..core.pool import PoolSettings, ping_db_connections
 from ..core.retry import is_retry_pending, retry_countdown
 from ..core.utils import reject_unawaited_coroutine, storable_text
@@ -32,6 +34,42 @@ def expect(channel: wire.Channel, kind: int) -> dict:
     if got != kind:
         raise wire.ProtocolError(f"{wire.name_of(got)} where {wire.name_of(kind)} was due")
     return body
+
+
+def own_connection_lost() -> bool:
+    """Whether today's child could not store an outcome now, as its own connection is gone.
+
+    Django keeps one connection for the whole job. After a failure the executor has closed it, so
+    there a new one is opened, which today's child needs too. A connection that is open costs no
+    round trip: an idle one has nothing to read unless the server ended it.
+    Standalone, the pool replaces a dead connection by itself (``pool_pre_ping``): only a database
+    that cannot be reached loses the outcome, and the parent finds that out.
+    """
+    if not is_django_mode():
+        return False
+    from django.db import connections, router
+
+    from ..django_sqlery.models import QueuedJob
+
+    connection = connections[router.db_for_write(QueuedJob)]
+    if connection.vendor != "postgresql":
+        return False
+    try:
+        raw = connection.connection
+        if raw is None:
+            connection.ensure_connection()
+        elif raw.closed or _readable(raw.fileno()):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+    except Exception as e:
+        return is_connection_lost(e)
+    return False
+
+
+def _readable(fd: int) -> bool:
+    poller = select.poll()  # select() takes no descriptor above 1023
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(0))
 
 
 class RetryExists(Exception):
@@ -168,6 +206,7 @@ class ParentBackend:
         ok = body["ok"]
         if not self.alone:
             body["seconds"] = time.monotonic() - self.started
+            body["connection_lost"] = own_connection_lost()
             unsendable = None
             try:
                 reply = self._ask(wire.OUTCOME, body)
@@ -179,6 +218,7 @@ class ParentBackend:
             if reply is not None:
                 self._raise_if_refused(reply)
                 if not reply.get("callbacks", True):
+                    discard_connections()  # as JobExecutor._hand_over does
                     raise StoredWithoutCallbacks(0 if ok else 1)
                 job = rows.finished_job(reply.get("row"), job if ok else None)
                 self._send_webhook(job, "success" if ok else "failure")

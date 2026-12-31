@@ -230,6 +230,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 | `will_retry` | bool | when not `ok`: budget and exception policy allow a retry. Store the failure with reason `retry_pending` (RETRY-2) |
 | `delay` | number or null | with `will_retry`: seconds until the retry, backoff, caps, jitter and `Retry(countdown=)` applied. Used only when the parent creates the retry itself (`callbacks: false`) |
 | `seconds` | number | time the body took; informative |
+| `connection_lost` | bool, default false | the child's own database connection is gone, so today's child could not have stored this. The parent stores it and answers `callbacks: false` |
 
 `stored`: the answer to `outcome`, and to `retry`.
 
@@ -237,7 +238,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 |---|---|---|
 | `result` | `stored`, `fenced`, `rejected` | |
 | `row` | object or null | answer to `outcome`, when stored: the job's row as it now reads; null when the job was deleted meanwhile |
-| `callbacks` | bool, default true | false: stored after the connection was lost (DONE-8). The child runs no callback, webhook or signal and goes to `done`. For a failure with `will_retry` the parent has created the retry too |
+| `callbacks` | bool, default true | false: the child had lost its connection, or the parent could not open a new one at once (DONE-8). The child runs no callback, webhook or signal and goes to `done`. The parent has had the webhook sent (`call`), as today. For a failure with `will_retry` the parent has created the retry too |
 | `retry_id` | int | answer to `retry`, when stored |
 | `created_at` | time | with `retry_id`: the retry's |
 | `existed` | bool, default false | with `retry_id`: somebody had created it before. The child then sends no `task_retry`, as today |
@@ -252,7 +253,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 - `fenced`: another attempt owns the job. The child runs no callback and goes to `done` (DONE-3, DONE-4).
 - `rejected`: the database refused the *data* and nothing was written. After a success the child sends a second `outcome` with `ok: false`. After a failure it gives up and goes to `done` with exit 1.
 - After `stored` the child may send another `outcome` with `ok: false`: the hard limit struck during the webhook or a callback, and today's code then tries to record the failure. Store it like any other; the attempt is closed, so the answer is `fenced`.
-- Connection lost: the parent does not answer until it has stored the outcome (DBCON-4), then answers with `callbacks: false`.
+- Connection lost: the parent does not answer until it has stored the outcome (DBCON-4). It answers `callbacks: false` if the child reported `connection_lost`, or if the first new connection could not be opened. A connection of the parent that died and was replaced at once changes nothing: today's child stores through its own.
 
 `retry`: create the retry now. Sent after `on_failure`, only when `will_retry` and only after `stored`.
 
@@ -404,7 +405,7 @@ The forked host does only step 5: the launcher has done the others.
 | Host sends an invalid frame | close the socket, SIGKILL the host, as "host ends" | |
 | `spawned` with `error` | log, wait a poll interval, try again; the job stays claimed | |
 | Host and parent end | | as "parent ends" |
-| Database unreachable | keep the outcome, reconnect, then `stored` with `callbacks: false` | waits. A revoke or the safety net may still end it |
+| Database unreachable, no new connection | keep the outcome, reconnect, then `stored` with `callbacks: false` | waits. A revoke or the safety net may still end it |
 
 If the forked host ends before `config`, that is a start-up failure: the parent exits 1. If a fresh host ends before `config`, wait as after a lost database (`DB_RECONNECT_BACKOFF_*`) and start another.
 

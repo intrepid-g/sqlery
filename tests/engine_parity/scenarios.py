@@ -1018,6 +1018,43 @@ def connections_cut_while_running(run: Run):
     run.note("executions", len(run.events("start", "hit")))
 
 
+def _cut_and_call_back(run: Run, **fields):
+    """Each job loses the connections during its body. ``late``: a beat notices before it ends."""
+    run.worker()
+    for ending, task in (("success", "gated"), ("failure", "gated_failure")):
+        for moment, wait in (("early", 0), ("late", 2.5)):
+            name = f"{moment}_{ending}"
+            run.job(
+                name, task, kwargs={"name": name}, on_success_path="parity_tasks.on_success",
+                on_failure_path="parity_tasks.on_failure", **fields,
+            )  # fmt: skip
+            run.wait_event("start", name)
+            run.child_of(name)
+            run.cut_connections()
+            time.sleep(wait)
+            run.open_gate(name)
+            run.wait_done(name, timeout=40)
+            run.wait_idle(timeout=40)
+
+
+@scenario("DBCON-2", "DONE-8", kinds=PG)
+def callbacks_after_cut_connections(run: Run):
+    """The child's own connection decides whether callbacks run, whoever notices the loss."""
+    _cut_and_call_back(run)
+
+
+@scenario("DBCON-2", "DONE-8", kinds=PG, config={"WORKER_POOL": "fork"})
+def callbacks_after_cut_connections_fork(run: Run):
+    _cut_and_call_back(run)
+
+
+@scenario("DBCON-2", "DONE-8", "HOOK-1", modes=DJANGO, kinds=PG, config={"PARITY_HOOKS": True})  # fmt: skip
+def webhooks_after_cut_connections(run: Run):
+    """The webhook is sent even when the callbacks are not."""
+    hook = {"webhook_url": "http://hook.parity/", "webhook_events": ["success", "failure"]}
+    _cut_and_call_back(run, **hook)
+
+
 @scenario("DBCON-1", "DBCON-4", "DONE-8", kinds=PG, time_tol=8)
 def database_outage(run: Run):
     """The database is away for seconds: while a job completes, and while the worker is idle."""
