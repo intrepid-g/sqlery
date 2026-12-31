@@ -180,10 +180,7 @@ def _become_engine(
         :data:`HOST_DONE` in the host, later; otherwise why the engine did not start, with the
         host gone and this process as it was.
     """
-    from ..core.db_resilience import discard_connections
-    from ..core.fork_safety import ForkSafeExecutor
-
-    discard_connections()  # every alias, idle or not: neither process may inherit a session
+    _discard_connections()
     for handler in (*logging.getLogger().handlers, sys.stdout, sys.stderr):
         if handler is not None:
             handler.flush()
@@ -193,7 +190,7 @@ def _become_engine(
     # A signal for the worker's process group must not end the host before it ignores signals.
     before = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
     try:
-        pid = ForkSafeExecutor.auto_configure().fork()
+        pid = os.fork()
     except OSError as e:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
         ours.close()
@@ -222,6 +219,26 @@ def _become_engine(
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
         ours.close()
         _wait_for_host(pid)
+
+
+def _discard_connections() -> None:
+    """Close every connection, idle or not: neither process may inherit a session.
+
+    ``discard_connections`` and ``ForkSafeExecutor`` import the standalone mode (FastAPI,
+    SQLAlchemy) to look for its engine. In a Django project that would only delay the start.
+    """
+    if "sqlery.fastapi_sqlery.database" in sys.modules:
+        from ..core.db_resilience import discard_connections
+
+        discard_connections()
+        return
+    from django.db import connections
+
+    for connection in connections.all(initialized_only=True):
+        try:
+            connection.close()
+        except Exception:
+            connection.connection = None
 
 
 def _wait_for_host(pid: int) -> None:
