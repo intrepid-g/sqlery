@@ -383,9 +383,9 @@ The forked host does only step 5: the launcher has done the others.
 
 ## 8. When something ends
 
-"Ended without an outcome" always means, in this order: read the job back from the database, as today. `success`: it succeeded. `failed` or `archived`: it failed and that is recorded. Otherwise (still running): if the child has **reported** the job and `code` is 0, nothing is done and the run counts as a success (the child's result was refused, the job belongs to another worker); else it is a crash, also with `code` 0, and the crash policy (CRASH-1..3) applies with `code` in the texts (#78).
+"Ended without an outcome" always means, in this order: read the job back from the database, as today. `success`: it succeeded. `failed` or `archived`: it failed and that is recorded. Otherwise (still running): if the child has **reported** the job and `code` is 0, nothing is done and the run counts as a success (the child's result was refused, the job belongs to another worker); else it is a crash, also with `code` 0, and the crash policy (CRASH-1..3) applies with `code` in the texts (#78). The read matters: a child that lost its channel stores its outcome itself.
 
-**Reported means: a whole `done` frame for this job has arrived.** For a `prefork` child `code` is then the `exit` of that frame, for a `fork` child the one of `exited`. `outcome` alone is no report: a child that sent one, was refused (`fenced`) and then exits with 0 before `done` has crashed. That is the order of the Python child, which reports after the callbacks. Remember it per job, not per child. The read matters: a child that lost its channel stores its outcome itself.
+**Reported means: a whole `done` frame for this job has arrived.** For a `prefork` child `code` is then the `exit` of that frame, for a `fork` child the one of `exited`. `outcome` alone is no report: a child that sent one, was refused (`fenced`) and then exits with 0 before `done` has crashed. That is the order of the Python child, which reports after the callbacks. Remember it per job, not per child.
 
 | What happens | Parent | Child |
 |---|---|---|
