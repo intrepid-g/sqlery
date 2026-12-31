@@ -133,7 +133,7 @@ A task that cannot be imported gives the global values, as today. Never an error
 
 | `name` | Fields | When |
 |---|---|---|
-| `webhook` | `job_id` (int), `event` (`success` or `failure`) | Django: the parent itself gave a job with a `webhook_url` its final state (timeout, revoke, crash, ttl, a dependent that fails, cancelled). Not for an outcome a living child waits for: the child delivers that one |
+| `webhook` | `job_id` (int), `event` (`success` or `failure`) | Django: the parent itself gave a job with a `webhook_url` its final state (timeout, revoke, crash, ttl, a dependent that fails, cancelled). Not for an outcome a living child waits for: the child delivers that one. Send it also when `webhook_events` leaves the event out: the call then sends nothing but moves the job to history |
 | `archive` | `partition` (string) | `SQLERY_PARTITION_ARCHIVE_HOOK` is set and the partition is detached and committed; `DROP` follows whatever the answer is |
 
 `returned`: `id`, `error` (string or null). For `archive` the parent logs the error as today: `archive_hook failed for partition <name>: <error> — proceeding with DROP`. A helper that dies answers `helper process exited with status <code>`.
@@ -197,7 +197,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 | `callbacks` | bool, default true | false: stored after the connection was lost (DONE-8). The child runs no callback, webhook or signal and goes to `done`. For a failure with `will_retry` the parent has created the retry too |
 | `retry_id` | int | answer to `retry`, when stored |
 | `created_at` | time | with `retry_id`: the retry's |
-| `existed` | bool, default false | with `retry_id`: somebody had created it before |
+| `existed` | bool, default false | with `retry_id`: somebody had created it before. The child then sends no `task_retry`, as today |
 | `staged` | bool, default false | with `retry_id`: it waits in `sqlery_scheduled_job` |
 | `error` | string | when fenced or rejected: the exception's text |
 | `error_type` | string | when rejected: class name as a traceback prints it, such as `psycopg.DataError` |
@@ -293,6 +293,7 @@ It holds the database password. It exists only on the socket: never in arguments
 | `WORKER_MAX_MEMORY_PER_CHILD` | int or null, KiB | E, C | null |
 | `WORKER_DB_REUSE_MAX` | int or null (never) | E, C | tasks per child, else 100 |
 | `DEFAULT_TIMEOUT_SECONDS` | number or null (none) | C | 600 |
+| `DEFAULT_TIMEOUT_SECONDS_LOCK` | number or null | S / C: the queue lock's view of a running job without a timeout (QLOCK-3) | 600 |
 | `REVOKE_POLL_INTERVAL` | number, 0 off | C | 2.0 |
 | `RETRY_BACKOFF_MAX` | number or null | C | null |
 | `RETRY_JITTER` | bool | C | false |
