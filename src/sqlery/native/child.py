@@ -62,8 +62,9 @@ def own_connection_loss() -> Exception | None:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
     except Exception as e:
-        if is_connection_lost(e):
-            return e
+        if not is_connection_lost(e):
+            raise  # the job's time limit, say: it fails the job, as during today's store
+        return e
     return None
 
 
