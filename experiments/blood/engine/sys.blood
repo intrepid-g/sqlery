@@ -4,7 +4,6 @@ namespace engine
 pub extern service Sys {
     fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
     fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
-    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open"
     fn close(fd: i32) -> i32 = "close"
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
@@ -12,6 +11,7 @@ pub extern service Sys {
     /// Each entry is a `struct pollfd`: the descriptor, then `events` and `revents` above bit 32 and 48.
     fn poll(mut fds: [u64], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     fn signalfd(fd: i32, @ptr mask: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
+    fn current_mask(how: i32, set: u64, @ptr mut old: [u64]) -> i32 fails { std.os.Errno } = "sigprocmask"
     fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
     fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
     /// `memmove` of nothing gives its first argument back: the address of a buffer.

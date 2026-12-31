@@ -64,7 +64,7 @@ test "descriptors travel with their frame" {
         assert !c.pending()
         let code = "import socket,os,json\ns=socket.socket(fileno=9)\nseen=b''\nfds=[]\nwhile seen.count(b'}')<3:\n d,f,_,_=socket.recv_fds(s,65536,2)\n seen+=d\n fds+=[(len(seen)-len(d),x) for x in f]\nassert len(fds)==2\nassert os.read(fds[0][1],5)==b'hello'\nos.write(fds[1][1],b'got both')"
         let _ = write_some(w, b"hello")
-        let pid = spawn(["python3", "-c", code], [std.bytes.of_str("PATH=/usr/bin:/bin")], [(theirs, 9)])?
+        let pid = spawn(["python3", "-c", code], [std.bytes.of_str("PATH=/usr/bin:/bin")], [(theirs, 9)], Vec.filled(16, 0))?
         close(theirs)
         let out = std.bytes.Bytes.new()
         assert read_some(r2, mut out) is .Bytes(_)

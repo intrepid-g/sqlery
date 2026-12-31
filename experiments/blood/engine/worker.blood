@@ -206,7 +206,7 @@ pub fn Worker.need_host(mut w: Worker) -> bool needs { World } {
                 if w.stopping { return false }
             }
             attempt += 1
-            let started: Option<Host> = try start_host()
+            let started: Option<Host> = try start_host(w.host.mask.clone())
             match move started {
                 .Some(h) => { w.host = move h }
                 .None => {

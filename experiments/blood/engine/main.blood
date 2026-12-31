@@ -16,8 +16,9 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Rand
 priv struct Fatal { priv reason: str }
 
 priv fn start() -> u8 needs { World } fails { Fatal } {
+    let mask = blocked_signals()
     block_pipe_signal() catch { std.os.Errno { code } => fail Fatal { reason: "sqlery engine: sigprocmask: errno $code" } }
-    let host = start_host() catch {
+    let host = first_host(mask) catch {
         Broken { reason } => fail Fatal { reason: "sqlery engine: $reason" }
         std.os.Errno { code } => fail Fatal { reason: "sqlery engine: could not start the Python host: errno $code" }
         std.Malformed { .. } => fail Fatal { reason: "sqlery engine: the environment holds a NUL" }
@@ -61,6 +62,13 @@ priv fn start() -> u8 needs { World } fails { Fatal } {
     w.host.stop()
     w.end()
     0
+}
+
+priv fn first_host(mask: Vec<u64>) -> Host needs { World } fails { Broken, std.os.Errno, std.Malformed } {
+    match move adopt_host(mask)? {
+        .Some(h) => h
+        .None => start_host(mask)?
+    }
 }
 
 /// START-7.

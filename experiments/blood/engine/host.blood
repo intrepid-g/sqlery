@@ -19,12 +19,14 @@ pub struct Host {
     priv answers: Map<i64, db.Json>
     /// The exit status of every child that ended and was not asked about yet.
     priv exits: Map<i64, i64>
+    /// The signal mask this process was started with; a host gets the same.
+    pub mask: Vec<u64>
 }
 
 pub fn Host.none() -> Host {
     Host {
         channel: Channel.new(-1, -1), pid: 0, alive: false, ready: false, config: .None, fault: "", next_id: 1, answers: Map.new(),
-        exits: Map.new(),
+        exits: Map.new(), mask: Vec.filled(16, 0),
     }
 }
 
@@ -39,8 +41,21 @@ priv fn host_command() -> Vec<str> needs { std.sys.Env } fails { Broken } {
     argv
 }
 
-/// Starts a host. It is not ready before its `config` frame.
-pub fn start_host() -> Host needs { World } fails { Broken, std.os.Errno, std.Malformed } {
+/// The host the launcher has forked: `SQLERY_ENGINE_HOST=<fd>,<pid>`. `.None`: there is none.
+pub fn adopt_host(mask: Vec<u64>) -> Option<Host> needs { World } fails { Broken, std.os.Errno } {
+    let .Some(raw) = std.sys.Env.var("SQLERY_ENGINE_HOST") else { return .None }
+    let parts: Vec<str> = []
+    for p in raw.split(",") { parts.push(p.clone()) }
+    let fd = if parts.len() == 2 { (try std.num.parse_i64(parts[0])).ok() ?? -1 } else { -1 }
+    let pid = if parts.len() == 2 { (try std.num.parse_i64(parts[1])).ok() ?? -1 } else { -1 }
+    if fd < 3 || pid < 2 { fail Broken { reason: "SQLERY_ENGINE_HOST is not <fd>,<pid>" } }
+    close_on_exec(fd.to_i32())?
+    unblock(fd.to_i32())?
+    .Some(Host { channel: Channel.new(fd.to_i32(), fd.to_i32()), pid: pid.to_i32(), alive: true, mask: mask.clone(), ..Host.none() })
+}
+
+/// Starts a fresh host. It is not ready before its `config` frame.
+pub fn start_host(mask: Vec<u64>) -> Host needs { World } fails { Broken, std.os.Errno, std.Malformed } {
     let argv = host_command()?
     let env: Vec<Vec<u8>> = []
     for v in std.sys.Env.vars_bytes() {
@@ -48,17 +63,15 @@ pub fn start_host() -> Host needs { World } fails { Broken, std.os.Errno, std.Ma
         line.push_bytes(v.key.view_of())
         line.push_byte('=')
         line.push_bytes(v.value.view_of())
-        if !line.view_of().starts_with(b"SQLERY_ENGINE_FDS=") { env.push(line.into_vec()) }
+        if !line.view_of().starts_with(b"SQLERY_ENGINE_FDS=") && !line.view_of().starts_with(b"SQLERY_ENGINE_HOST=") { env.push(line.into_vec()) }
     }
     env.push(std.bytes.of_str("SQLERY_ENGINE_FDS=$HOST_FD,$HOST_FD"))
     let (ours, theirs) = socket_pair()?
     defer close(theirs)
     errdefer close(ours)
     unblock(ours)?
-    let nowhere = Sys.open(c"/dev/null", O_CLOEXEC)?
-    defer close(nowhere)
-    let pid = spawn(argv, env, [(nowhere, 0), (theirs, HOST_FD)])?
-    Host { channel: Channel.new(ours, ours), pid, alive: true, ..Host.none() }
+    let pid = spawn(argv, env, [(theirs, HOST_FD)], mask)?
+    Host { channel: Channel.new(ours, ours), pid, alive: true, mask: mask.clone(), ..Host.none() }
 }
 
 /// Reads what the host has sent and files it.

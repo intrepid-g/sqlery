@@ -129,6 +129,15 @@ pub fn open_signals() -> i32 needs { Sys } fails { std.os.Errno } {
     Sys.signalfd(-1, mask_of([SIGINT, SIGTERM, SIGUSR1]), O_NONBLOCK | O_CLOEXEC)?
 }
 
+/// The signals blocked now, for a host started later.
+pub fn blocked_signals() -> Vec<u64> needs { Sys } {
+    let mask: Vec<u64> = Vec.filled(16, 0)
+    let _ = Sys.current_mask(0, 0, mut mask) catch { std.os.Errno { .. } => -1 }
+    mask
+}
+
+pub fn close_on_exec(fd: i32) needs { Sys } fails { std.os.Errno } { let _ = Sys.fcntl(fd, 2, 1)? }
+
 /// A write into a closed pipe is an error from here on, not the end of the worker.
 pub fn block_pipe_signal() needs { Sys } fails { std.os.Errno } { let _ = Sys.sigprocmask(0, mask_of([SIGPIPE]), 0)? }
 
@@ -156,8 +165,8 @@ pub fn open_pidfd(pid: i32) -> i32 needs { Sys } {
 }
 
 /// A child process with `give` as further descriptors: `(ours, its number)`. Nothing else is
-/// inherited but 0 to 2, and its signal mask is empty.
-pub fn spawn(argv: [str], env: Vec<Vec<u8>>, give: [(i32, i32)]) -> i32 needs { Sys } fails { std.os.Errno, std.Malformed } {
+/// inherited but 0 to 2, and it blocks the signals of `mask`.
+pub fn spawn(argv: [str], env: Vec<Vec<u8>>, give: [(i32, i32)], mask: Vec<u64>) -> i32 needs { Sys } fails { std.os.Errno, std.Malformed } {
     provide { std.mem.Arena } {
         let args: Vec<std.ffi.CStr> = []
         for a in argv { args.push(std.ffi.CStr.from_str(a)?) }
@@ -183,7 +192,7 @@ pub fn spawn(argv: [str], env: Vec<Vec<u8>>, give: [(i32, i32)]) -> i32 needs { 
         let attr: Vec<u64> = Vec.filled(64, 0)
         let _ = Sys.attr_init(mut attr)
         defer { let _ = Sys.attr_destroy(mut attr) }
-        let _ = Sys.attr_mask(mut attr, mask_of([]))
+        let _ = Sys.attr_mask(mut attr, mask)
         let _ = Sys.attr_flags(mut attr, 8)
         let pid: i32 = 0
         let code = Sys.spawn(mut pid, args[0], actions, attr, arg_list, env_list)

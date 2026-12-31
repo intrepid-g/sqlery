@@ -147,6 +147,7 @@ pub fn read_settings(body: db.Json, pid: i32) -> (Settings, store.Config) needs 
         tag_concurrency: move concurrency
         tag_rates: move rates
         registries: flag_of(s, "ENABLE_REGISTRIES")?
+        unicode: if given(s, "UNICODE") { int_of(s, "UNICODE")? } else { 16 }
         pg_notify: flag_of(s, "SQLERY_PG_NOTIFY_ENQUEUE")?
         default_timeout: if maybe(s, "DEFAULT_TIMEOUT_SECONDS_LOCK")? is .Some(t) { t.value } else { 0.0 }
         retry_backoff_max: if maybe(s, "RETRY_BACKOFF_MAX")? is .Some(n) { .Some(n.value) } else { .None }

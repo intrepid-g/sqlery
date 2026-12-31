@@ -4,7 +4,7 @@ test "a child gets its descriptors, a clean signal mask and nothing else" {
     provide { Sys } {
         let (r, w) = pipe()?
         let signals = open_signals()?
-        let pid = spawn(["sh", "-c", "grep SigBlk /proc/self/status >&9; ls /proc/self/fd | tr '\n' ' ' >&9"], [std.bytes.of_str("PATH=/usr/bin:/bin")], [(w, 9)])?
+        let pid = spawn(["sh", "-c", "grep SigBlk /proc/self/status >&9; ls /proc/self/fd | tr '\n' ' ' >&9"], [std.bytes.of_str("PATH=/usr/bin:/bin")], [(w, 9)], Vec.filled(16, 0))?
         close(w)
         let out = std.bytes.Bytes.new()
         while true {
@@ -33,7 +33,7 @@ test "signals and pidfds end a wait" {
         assert take_signals(signals) == [SIGUSR1]
         wait(mut watches, 0.0)
         assert !watches[0].readable()
-        let pid = spawn(["sleep", "0.05"], [std.bytes.of_str("PATH=/usr/bin:/bin")], [])?
+        let pid = spawn(["sleep", "0.05"], [std.bytes.of_str("PATH=/usr/bin:/bin")], [], Vec.filled(16, 0))?
         let fd = open_pidfd(pid)
         assert fd >= 0
         let ended = [Watch { fd, want: READABLE }]

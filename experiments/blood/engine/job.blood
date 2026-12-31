@@ -31,8 +31,7 @@ pub fn Worker.execute(mut w: Worker, move job: store.Job) -> bool needs { World 
         if !w.need_child() {
             // Stopping, and no child could be had: the job never started, so another worker may take it.
             w.connected()?
-            let id = w.worker_id.clone()
-            let _ = store.release_claimed_job(mut w.db, r.job, id)?
+            let _ = store.release_job(mut w.db, r.job.id)?
             return false
         }
         w.record_child(r.job)

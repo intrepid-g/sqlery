@@ -139,8 +139,8 @@ priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
     w.hot = false
     if !store.can_execute_job(mut w.db, job)? {
         w.log(INFO, "Worker ${w.worker_id}: Job ${job.id} blocked by running job (allow_parallel=${if job.allow_parallel { "True" } else { "False" }}) - releasing")
-        let id = w.worker_id.clone()
-        let _ = store.release_claimed_job(mut w.db, job, id)?
+        let _ = store.release_job(mut w.db, job.id)?
+        w.collect()
         w.beat("idle", .None)
         w.hot = w.rest()
         return
@@ -472,7 +472,7 @@ priv fn Worker.maintain(mut w: Worker) needs { World } {
     let zombies = try { "${w.sweep_zombies()?}" } catch { e => w.step_failed("zombies_failed", e) }
     let dead = try {
         w.connected()?
-        "${store.cleanup_dead_workers(mut w.db)?}"
+        "${store.cleanup_dead_workers(mut w.db, [], .None)?}"
     } catch { e => w.step_failed("dead_workers", e) }
     let partitions = try { w.sweep_partitions()? } catch { e => w.step_failed("partitions", e) }
     w.collect()
@@ -496,6 +496,8 @@ priv fn Worker.sweep_zombies(mut w: Worker) -> i64 needs { World } fails { db.Er
         if store.recover_zombie(mut w.db, z, policy)? { count += 1 }
         w.collect()
     }
+    store.end_zombies(mut w.db)?
+    if count > 0 { w.log_as("sqlery.core.daemon", INFO, "Cleaned up $count zombie running jobs") }
     count
 }
 
