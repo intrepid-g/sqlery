@@ -341,6 +341,16 @@ def test_prepared_only_on_request(probe, server, table):
     assert p.rows(names) == [[["int", "0"]]] and q.rows(names) == [[["int", "2"]]]
     q.ask("reconnect")
     assert q.rows("SELECT $1::int8 + 1", ["int", "1"]) == [[["int", "2"]]]
+    for _ in range(3):  # a statement whose runs fail is prepared once
+        with pytest.raises(Failed):
+            q.run("INSERT INTO t VALUES ($1, 1)", ["int", "1"])
+    assert q.rows(names) == [[["int", "2"]]]
+    assert len(q.run("SELECT * FROM t WHERE id = $1", ["int", "1"])["columns"]) == 3
+    table.execute("ALTER TABLE t ADD COLUMN more int")
+    with pytest.raises(Failed) as e:
+        q.run("SELECT * FROM t WHERE id = $1", ["int", "1"])
+    assert e.value.code == "0A000"
+    assert len(q.run("SELECT * FROM t WHERE id = $1", ["int", "1"])["columns"]) == 4
 
 
 def test_notices_stay_quiet(probe, server):

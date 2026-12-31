@@ -95,7 +95,7 @@ priv fn shut(engine: Engine, handle: u64) needs { Native } {
 }
 
 priv fn run_raw(engine: Engine, handle: u64, sql: str, params: [Value], writer: Writer) -> Rows needs { Native } fails { Error } {
-    if engine is .Postgres { postgres_run(handle, sql, params, .None, false)? } else { sqlite_run(engine, handle, sql, params, writer)? }
+    if engine is .Postgres { postgres_run(handle, sql, params, .None)? } else { sqlite_run(engine, handle, sql, params, writer)? }
 }
 
 /// Frees what the connection holds. The server or SQLite rolls an open transaction back.
@@ -140,12 +140,21 @@ priv fn run_named(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native
     // The types belong to the statement: 1 and 2^40 are prepared apart.
     let key = sql.clone()
     for p in params { key.push(" ${oid_of(p)}") }
-    if c.prepared.get_cloned(key) is .Some(n) { return postgres_run(c.handle, sql, params, .Some("_db_$n"), false)? }
-    c.next_name += 1
-    let n = c.next_name
-    let rows = postgres_run(c.handle, sql, params, .Some("_db_$n"), true)?
-    c.prepared.insert(key, n)
-    rows
+    let n = c.prepared.get_cloned(key) ?? 0
+    if n == 0 {
+        c.next_name += 1
+        n = c.next_name
+        postgres_prepare(c.handle, sql, params, "_db_$n")?
+        c.prepared.insert(key.clone(), n)
+    }
+    match move (try postgres_run(c.handle, sql, params, .Some("_db_$n"))) {
+        .Ok(rows) => rows
+        .Err(e) => {
+            // A migration changed the statement's columns, or someone deallocated it: the next run prepares it again.
+            if e.code == "0A000" || e.code == "26000" { let _ = c.prepared.remove(key) }
+            fail e
+        }
+    }
 }
 
 priv fn run_kept(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {

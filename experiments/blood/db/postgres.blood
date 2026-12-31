@@ -131,7 +131,7 @@ priv fn parameter_text(value: Value) -> Option<str> {
 
 /// Runs `sql`. Without parameters it goes by the simple protocol and may hold several statements;
 /// the last one's rows come back. With parameters it is one unnamed statement, or the prepared one `name`.
-priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>, fresh: bool) -> Rows needs { Native } fails { Error } {
+priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>) -> Rows needs { Native } fails { Error } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
         if params.len() == 0 { return finish(conn, Libpq.send(conn, text))? }
@@ -150,8 +150,18 @@ priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>, fr
         let n = params.len().to_i32()
         let .Some(label) = name else { return finish(conn, Libpq.send_params(conn, text, n, types, values, 0, 0, 0))? }
         let c = std.ffi.CStr.from_str(label) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "bad statement name") }
-        if fresh { let _ = finish(conn, Libpq.send_prepare(conn, c, text, n, types))? }
         finish(conn, Libpq.send_prepared(conn, c, n, values, 0, 0, 0))?
+    }
+}
+
+/// Prepares `sql` as `name`, for parameters of the types in `params`.
+priv fn postgres_prepare(conn: u64, sql: str, params: [Value], name: str) needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
+        let label = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "bad statement name") }
+        let types: Vec<u32> = []
+        for p in params { types.push(oid_of(p)) }
+        let _ = finish(conn, Libpq.send_prepare(conn, label, text, params.len().to_i32(), types))?
     }
 }
 
