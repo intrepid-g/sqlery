@@ -2,7 +2,7 @@
 
 > Database-backed Python job queue and cron scheduler (PostgreSQL or SQLite, no broker) with a Celery/RQ-like API, for Django and for standalone code (FastAPI, Flask, scripts).
 
-Version 0.37.2+python, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
+Version 0.38.0rc1+blood, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
 
 Every snippet below was run against SQLite on sqlery 0.28.0 unless marked UNVERIFIED.
 

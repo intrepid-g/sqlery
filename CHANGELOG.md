@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.38.0rc1-blood] - 2026-12-31
+
+### Added
+
+- **Preview: a second worker engine, written in Blood.** It is off by default. Switch it on with `SQLERY_WORKER_ENGINE=native`, or `WORKER_ENGINE: "native"` in Django's `DJANGO_SQL_JOBS`. Your tasks stay Python; the engine claims the jobs, supervises the processes and writes the results. If it cannot run your configuration, the worker logs the reason and uses the Python engine.
+- The engine is only in the wheel on the release page (Linux x86-64, glibc 2.28 or later). An installation from git has the Python engine only.
+
 ## [0.37.2-python] - 2026-12-31
 
 ### Fixed
