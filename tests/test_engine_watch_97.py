@@ -6,12 +6,14 @@ Real faults of real processes are in ``tests/native/test_engine_watch.py``.
 import json
 import signal
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from sqlery.core import engine_watch as ew
-from tests.test_ready_queue_139 import StandaloneMode, mode  # noqa: F401
+from tests.pg_url import sqlalchemy_pg_url
+from tests.test_ready_queue_139 import PG_URL, StandaloneMode, mode, needs_pg  # noqa: F401
 
 NODE = "node-97"
 
@@ -383,6 +385,67 @@ def test_without_the_migration_the_engine_runs_and_nothing_is_written(watched, m
     ew.Watch().look()
     assert ew.build_report()["available"] is False
     assert ew.reset() == []
+
+
+@pytest.mark.parametrize("server", ["sqlite", pytest.param("pg", marks=needs_pg)])
+def test_alembic_adds_what_the_models_say(server, tmp_path, monkeypatch):
+    """From an existing schema at the previous head, up, down and up again."""
+    pytest.importorskip("alembic.config")
+    import sqlalchemy as sa
+    from alembic.config import Config
+
+    from alembic import command
+    from sqlery.core.models import EngineAlarm, EngineRun
+
+    schema = "sqlery_alembic_97"
+    if server == "pg":
+        base = sa.create_engine(sqlalchemy_pg_url(PG_URL))
+        with base.begin() as conn:
+            conn.execute(sa.text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+            conn.execute(sa.text(f"CREATE SCHEMA {schema}"))
+        url = sa.make_url(sqlalchemy_pg_url(PG_URL)).update_query_dict(
+            {"options": f"-csearch_path={schema}"}
+        ).render_as_string(hide_password=False)
+    else:
+        url = f"sqlite:///{tmp_path / 'old.db'}"
+    engine = sa.create_engine(url)
+    tables = [EngineRun.__table__, EngineAlarm.__table__]
+
+    def shape():
+        found = sa.inspect(engine)
+        return {
+            t.name: (
+                {(c["name"], str(c["type"]), c["nullable"]) for c in found.get_columns(t.name)},
+                {(i["name"], tuple(i["column_names"]), bool(i["unique"]))
+                 for i in found.get_indexes(t.name)},
+            )
+            for t in tables
+            if found.has_table(t.name)
+        }
+
+    root = Path(__file__).resolve().parent.parent
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "alembic"))
+    monkeypatch.setenv("SQLERY_DATABASE_URL", url)
+    try:
+        for table in tables:
+            table.create(engine)
+        wanted = shape()
+        for table in tables:
+            table.drop(engine)
+        command.stamp(config, "20261129_0025")
+        command.upgrade(config, "head")
+        assert shape() == wanted
+        command.downgrade(config, "20261129_0025")
+        assert shape() == {}
+        command.upgrade(config, "head")
+        assert shape() == wanted
+    finally:
+        engine.dispose()
+        if server == "pg":
+            with base.begin() as conn:
+                conn.execute(sa.text(f"DROP SCHEMA {schema} CASCADE"))
+            base.dispose()
 
 
 # --- dashboards ---

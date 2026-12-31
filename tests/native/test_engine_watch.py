@@ -417,6 +417,22 @@ def test_pool_under_load_loses_no_job_in_either_switch(project):
     assert project.report()["alarms"] == []
 
 
+def test_native_worker_runs_on_a_database_without_the_migration(project):
+    with sqlite3.connect(project.env["NATIVE_DB"], timeout=10) as db:
+        db.execute("DROP TABLE sqlery_engine_run")
+        db.execute("DROP TABLE sqlery_engine_alarm")
+    db.close()
+    worker = project.start(STAND_IN)
+    project.beating(worker)
+    ctl(project.env, "enqueue", job={"task_path": "native_tasks.mark", "kwargs": {"n": 1}})
+    eventually(lambda: Path(project.env["NATIVE_EVENTS"]).exists())
+    worker.terminate()
+    assert worker.wait(WAIT) == 0
+    assert "Worker engine: native" in project.log()
+    # A standalone worker creates the tables that are missing when it starts.
+    assert ("Run sqlery's migrations" in project.log()) == (project.mode == "django")
+
+
 def test_no_engine_without_its_record(project):
     """The database is away when the launcher asks: the worker starts in Python."""
     code = (
