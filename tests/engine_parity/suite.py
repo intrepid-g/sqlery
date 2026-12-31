@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import scenarios  # noqa: F401  (registers the scenarios)
+from .approved import unapproved
 from .databases import Factory
 from .runner import REFERENCE, SCENARIOS, Engine, Outcome, Run, Scenario
 
@@ -55,9 +56,11 @@ def sides(spec: Scenario, reference: Engine, candidate: Engine) -> dict[str, lis
 
 class Suite:
     def __init__(
-        self, root: Path, pg_url: str | None, restart_command: str | None = None, keep=False
-    ):
+        self, root: Path, pg_url: str | None, restart_command: str | None = None, keep=False,
+        native=False,
+    ):  # fmt: skip
         self.root, self.keep, self.restart_command = root, keep, restart_command
+        self.native = native  # the candidate is the native engine: see approved.py
         self.factory = Factory(root, pg_url)
         self._count = 0
         self.panics = 0
@@ -110,6 +113,8 @@ class Suite:
             actual = self.once(spec, mode, kind, engines)
             seconds += actual.seconds
             found = expected.compare(actual)
+            if self.native and not actual.error and candidate in engines:
+                found = unapproved(spec, found)
             if found:
                 problems[side] = found
         return Verdict(spec.id, mode, kind, "fail" if problems else "pass", problems, seconds)

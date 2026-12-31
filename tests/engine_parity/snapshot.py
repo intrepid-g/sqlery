@@ -213,6 +213,12 @@ class Normalizer:
         return self.k_text(v, {}, "") if isinstance(v, str) else v
 
     def k_text(self, v, row, where):
+        def as_set(m):
+            # texts come out of a Python set in an order that differs in every process
+            return m[1] + ", ".join(sorted(m[2].split(", "))) + "]" if "'" in m[2] else m[0]
+
+        v = re.sub(r"(Dependencies failed: \[)(.*?)\]", as_set, v)
+
         def number(m):
             n = int(m[0])
             if n in self.n.jobs:
