@@ -1,0 +1,244 @@
+/// Drives `store` from the Python tests. The first line opens the store, each further one calls a function.
+namespace store_probe
+
+priv fn get(request: db.Json, key: str) -> str {
+    match request.field(key) {
+        .Some(.Text(s)) => s.clone()
+        _ => ""
+    }
+}
+
+priv fn maybe_number(request: db.Json, key: str) -> Option<i64> {
+    match request.field(key) {
+        .Some(.Int(n)) => (try std.num.parse_i64(n)).ok()
+        _ => .None
+    }
+}
+
+priv fn number(request: db.Json, key: str, fallback: i64) -> i64 { maybe_number(request, key) ?? fallback }
+
+priv fn maybe_real(request: db.Json, key: str) -> Option<f64> {
+    match request.field(key) {
+        .Some(.Int(n)) => (try std.num.parse_f64(n)).ok()
+        .Some(.Float(x)) => .Some(x)
+        _ => .None
+    }
+}
+
+priv fn real(request: db.Json, key: str, fallback: f64) -> f64 { maybe_real(request, key) ?? fallback }
+
+priv fn flag(request: db.Json, key: str) -> bool { request.field(key) is .Some(.Bool(true)) }
+
+priv fn names(request: db.Json, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if request.field(key) is .Some(.List(items)) { for x in items { if x is .Text(t) { out.push(t.clone()) } } }
+    out
+}
+
+priv fn numbers(request: db.Json, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if request.field(key) is .Some(.List(items)) { for x in items { if x is .Int(n) { out.push(std.num.parse_i64(n) ?? 0) } } }
+    out
+}
+
+priv fn moment(request: db.Json, key: str) -> Option<db.Timestamp> {
+    let text = get(request, key)
+    if text == "" { .None } else { (try db.Timestamp.parse(text)).ok() }
+}
+
+priv fn entry(key: str, move value: db.Json) -> db.Entry { db.Entry { key: key.clone(), value } }
+priv fn or_int(x: Option<i64>) -> db.Json { if x is .Some(n) { db.Json.int(n) } else { .Null } }
+priv fn or_text(x: Option<str>) -> db.Json { if x is .Some(t) { .Text(t.clone()) } else { .Null } }
+priv fn or_time(x: Option<db.Timestamp>) -> db.Json { if x is .Some(t) { .Text(t.isoformat()) } else { .Null } }
+priv fn or_uuid(x: Option<std.Uuid>) -> db.Json { if x is .Some(u) { .Text(u.text()) } else { .Null } }
+priv fn or_real(x: Option<f64>) -> db.Json { if x is .Some(f) { .Float(f) } else { .Null } }
+
+priv fn shown(j: store.Job) -> db.Json {
+    .Object([
+        entry("id", db.Json.int(j.id)), entry("created_at", .Text(j.created_at.isoformat())), entry("task_path", .Text(j.task_path.clone())),
+        entry("queue_name", .Text(j.queue_name.clone())), entry("priority", db.Json.int(j.priority)), entry("status", .Text(j.status.clone())),
+        entry("version", db.Json.int(j.version)), entry("parent_job_id", or_int(j.parent_job_id)), entry("retry_count", db.Json.int(j.retry_count)),
+        entry("worker_id", or_uuid(j.worker_id)), entry("worker_pid", or_int(j.worker_pid)), entry("child_pid", or_int(j.child_pid)),
+        entry("started_at", or_time(j.started_at)), entry("finished_at", or_time(j.finished_at)), entry("duration_seconds", or_real(j.duration_seconds)),
+        entry("output", .Text(j.output.clone())), entry("error", .Text(j.error.clone())), entry("traceback", .Text(j.traceback.clone())),
+        entry("termination_reason", .Text(j.termination_reason.clone())), entry("history", .Bool(j.place is .History)),
+        entry("attempt", if j.attempt is .Some(a) { db.Json.int(a.id) } else { .Null }),
+    ])
+}
+
+priv fn or_job(x: Option<store.Job>) -> db.Json { if x is .Some(j) { shown(j) } else { .Null } }
+
+priv fn stored(x: store.Stored) -> db.Json {
+    match x {
+        .Done(j) => .Object([entry("done", shown(j))])
+        .Fenced(why) => .Object([entry("fenced", .Text(why.clone()))])
+        .Missing => .Null
+    }
+}
+
+priv fn worker(w: store.WorkerRow) -> db.Json {
+    .Object([
+        entry("node_id", .Text(w.node_id.clone())), entry("pid", db.Json.int(w.pid)), entry("status", .Text(w.status.clone())),
+        entry("current_job_id", or_int(w.current_job_id)), entry("jobs_processed", db.Json.int(w.jobs_processed)),
+    ])
+}
+
+priv fn texts(items: [str]) -> db.Json {
+    let out: Vec<db.Json> = []
+    for x in items { out.push(.Text(x.clone())) }
+    .List(out)
+}
+
+priv fn level(x: store.Level) -> str {
+    match x {
+        .Debug => "Debug"
+        .Info => "Info"
+        .Warning => "Warning"
+        .Error => "Error"
+    }
+}
+
+priv fn config(request: db.Json) -> store.Config {
+    let limits: Vec<store.TagLimit> = []
+    if request.field("tag_concurrency") is .Some(.Object(items)) { for e in items { if e.value is .Int(n) { limits.push(store.TagLimit { tag: e.key.clone(), limit: std.num.parse_i64(n) ?? 0 }) } } }
+    let rates: Vec<store.TagRate> = []
+    if request.field("tag_rates") is .Some(.Object(items)) { for e in items { if e.value is .Text(t) { rates.push(store.TagRate { tag: e.key.clone(), rate: t.clone() }) } } }
+    store.Config {
+        integration: if get(request, "mode") == "django" { .Django } else { .Standalone },
+        node_id: get(request, "node_id"), hostname: get(request, "hostname"), pid: number(request, "pid", 1),
+        alive_timeout: real(request, "alive_timeout", 30.0), tag_concurrency: limits, tag_rates: rates,
+        default_timeout: real(request, "default_timeout", 600.0), rotation: flag(request, "rotation"),
+        retry_backoff_max: maybe_real(request, "retry_backoff_max"), retry_jitter: flag(request, "retry_jitter"),
+    }
+}
+
+priv fn times_of(request: db.Json) -> db.Times needs { db.Native, std.sys.Fs } fails { db.NoZone } {
+    let paths = names(request, "zone_paths")
+    let name = get(request, "zone")
+    match request.field("use_tz") {
+        .Some(.Bool(true)) => db.Times.aware(if name == "" { db.Zone.utc() } else { db.Zone.load(name, paths)? })
+        .Some(.Bool(false)) => db.Times.naive(db.Zone.load(name, paths)?, .Some(name))
+        _ => db.Times.utc()
+    }
+}
+
+priv fn opened(request: db.Json) -> store.Store needs { db.Native, std.sys.Fs } fails { db.Error, db.NoZone } {
+    let at = get(request, "target")
+    let target: db.Target = match get(request, "engine") {
+        "postgres" => .Postgres(at)
+        "libsql" => .Libsql(at)
+        _ => .Sqlite(at)
+    }
+    let django = get(request, "mode") == "django"
+    let options = db.Options { setup: names(request, "setup"), writer: if django { .Django } else { .SqlAlchemy }, uri: django, times: times_of(request)? }
+    store.open(target, options, config(request))?
+}
+
+priv fn fence(request: db.Json, held: Option<store.Job>) -> store.Fence {
+    let out = store.Fence { version: maybe_number(request, "version") }
+    if flag(request, "held") { if held is .Some(j) { out.version = .Some(j.version); out.attempt = j.attempt.clone() } }
+    if request.field("attempt_id") is .Some(.Int(n)) {
+        out.attempt = .Some(store.Attempt {
+            id: std.num.parse_i64(n) ?? 0, token: get(request, "token"), job_id: number(request, "job_id", 0), claimed_at: db.Timestamp { us: 0 },
+            worker_id: .None, worker_pid: .None, child_pid: .None,
+        })
+    }
+    out
+}
+
+priv fn call(mut s: store.Store, request: db.Json, mut held: Option<store.Job>) -> db.Json needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let id = number(request, "job_id", 0)
+    let queues = names(request, "queues")
+    let who = get(request, "worker_id")
+    match get(request, "op") {
+        "enter" => s.enter()?
+        "leave" => s.leave()?
+        "abort" => s.abort()
+        "reconnect" => s.reconnect()?
+        "claim" => {
+            let job = store.claim_job(mut s, queues, who)?
+            held = job.clone()
+            return or_job(job)
+        }
+        "can_execute" => if held is .Some(j) { return .Bool(store.can_execute_job(mut s, j)?) }
+        "child_pid" => if held is .Some(j) { store.update_job_child_pid(mut s, j, number(request, "child_pid", 0))? }
+        "claimable" => return .Bool(store.has_claimable_ready(mut s, queues)?)
+        "due_delay" => return or_real(store.next_due_delay(mut s, queues)?)
+        "success" => return stored(store.mark_job_success(mut s, id, get(request, "output"), fence(request, held))?)
+        "failed" => return stored(store.mark_job_failed(mut s, id, get(request, "error"), get(request, "traceback"), get(request, "reason"), fence(request, held))?)
+        "cascade" => store.cascade_ancestor_status(mut s, id, get(request, "status"))?
+        "archived" => store.mark_job_archived(mut s, id)?
+        "settle_retry" => store.settle_retry_pending(mut s, id)?
+        "get_job" => return or_job(store.get_job_by_id(mut s, id)?)
+        "revoked" => return .Bool(store.is_job_revoke_requested(mut s, id)?)
+        "abandoned" => return db.Json.int(store.count_abandoned_attempts(mut s, id)?)
+        "release" => return .Bool(store.release_job(mut s, id)?)
+        "delete_worker" => return db.Json.int(store.delete_worker_registration(mut s, who)?)
+        "beat" => store.update_worker_heartbeat(mut s, who, store.Beat {
+            status: get(request, "status"), current_job_id: maybe_number(request, "current_job_id"),
+            jobs_processed: maybe_number(request, "jobs_processed"), total_busy_seconds: maybe_real(request, "total_busy_seconds"),
+        })?
+        "paused" => return or_time(store.get_worker_paused_until(mut s, who)?)
+        "workers" => {
+            let out: Vec<db.Json> = []
+            for w in store.get_worker_heartbeats(mut s, flag(request, "active_only"))? { out.push(worker(w)) }
+            return .List(out)
+        }
+        "reap" => return db.Json.int(store.cleanup_dead_workers(mut s, numbers(request, "started"), moment(request, "watched_since"))?)
+        "lease" => return texts(store.claim_queue_leases(mut s, queues, get(request, "holder"), real(request, "ttl", 10.0))?)
+        "renew" => store.renew_queue_leases(mut s, queues, get(request, "holder"), real(request, "ttl", 10.0))?
+        "unlease" => store.release_queue_leases(mut s, queues, get(request, "holder"))?
+        _ => fail db.Error { engine: .Postgres, kind: .Usage, code: "", message: "no such op" }
+    }
+    .Null
+}
+
+/// The next line of stdin, or `.None` at its end.
+priv fn line(mut pending: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    while true {
+        let end = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
+        if end < pending.len() {
+            let text = pending.to_str_range(0, end)?
+            pending.consume(end + 1)
+            return .Some(text)
+        }
+        if std.sys.Stdio.read_in(mut pending)? == 0 { return .None }
+    }
+    .None
+}
+
+priv fn reply(move value: db.Json) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${value.dumps()}\n")? }
+
+priv fn serve() needs { db.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed, db.Error, db.NoZone } {
+    let pending = std.bytes.Bytes.new()
+    let .Some(first) = line(mut pending)? else { return }
+    let s = opened(db.Json.loads(first)?)?
+    defer s.close()
+    reply(.Null)?
+    let held: Option<store.Job> = .None
+    while line(mut pending)? is .Some(text) {
+        let request = db.Json.loads(text)?
+        let got: db.Json = match move (try call(mut s, request, mut held)) {
+            .Ok(value) => .Object([entry("ok", value)])
+            .Err(e) => .Object([entry("error", .Text(e.message.clone())), entry("code", .Text(e.code.clone())), entry("lost", .Bool(e.is_connection_lost()))])
+        }
+        let log: Vec<db.Json> = []
+        for r in s.take_log() { log.push(.List([.Text(r.logger.clone()), .Text(level(r.level).clone()), .Text(r.message.clone())])) }
+        let hooks: Vec<db.Json> = []
+        for w in s.take_webhooks() { hooks.push(.List([db.Json.int(w.job_id), .Text(w.event.clone())])) }
+        reply(.Object([entry("result", got), entry("log", .List(log)), entry("webhooks", .List(hooks))]))?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, db.Native } {
+        try {
+            serve()?
+            0
+        } catch {
+            db.Error { message, .. } => { std.sys.Stdio.eprintln("store_probe: $message"); 1 }
+            db.NoZone { reason, .. } => { std.sys.Stdio.eprintln("store_probe: $reason"); 1 }
+            _ => { std.sys.Stdio.eprintln("store_probe: bad input"); 1 }
+        }
+    }
+}
