@@ -5,3 +5,4 @@ RUN apt-get update -qq && apt-get install -y -qq make bison flex perl bzip2 binu
 COPY native /src/native
 RUN /src/native/build.sh /tmp/build /usr/local && rm -rf /tmp/build
 USER 1000
+RUN mkdir -p /home/ubuntu/.cache

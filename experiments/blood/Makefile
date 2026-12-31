@@ -8,6 +8,7 @@ BLOOD   = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -v $(C
 image:
 	docker build -t $(IMAGE) db
 check:
+	$(BLOOD) pkg fetch
 	$(BLOOD) check
 	$(BLOOD) lint
 	$(BLOOD) test
