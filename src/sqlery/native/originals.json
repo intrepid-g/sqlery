@@ -4273,6 +4273,7 @@
  "sqlery.sql": {
   "CATALOGUE_PATH": "<pathlib.PosixPath>",
   "_TOKEN": "re('(?<!:):(?P<name>[a-z_][a-z0-9_]*)(?P<list>\\\\[\\\\])?(?P<cast>::(?:TIMESTAMP WITH TIME ZONE|[A-Z]+))?|\\\\{(?P<columns>[a-z_]+)\\\\.\\\\*\\\\}|\\\\{(?P<repeat>[a-z_]+)\\\\}', 32)",
+  "_WRITTEN": "tuple('identifier', 'literal')",
   "catalogue": [
    [
     [
