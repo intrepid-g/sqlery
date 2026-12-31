@@ -7,6 +7,7 @@ Provides database-agnostic operations that work across both backends:
 
 import logging
 import os
+from contextlib import contextmanager
 
 from django.db import connection, transaction
 
@@ -37,6 +38,40 @@ def is_postgresql():
 def is_sqlite():
     """Check if using SQLite database."""
     return get_database_vendor() == 'sqlite'
+
+
+@contextmanager
+def write_atomic(using: str | None = None, savepoint: bool = True):
+    """``transaction.atomic()`` for a transaction that writes (#89).
+
+    On SQLite it starts with ``BEGIN IMMEDIATE``, which takes the write lock (waiting up to
+    ``busy_timeout``) before anything is read. A transaction that only reads at first cannot
+    write any more once another connection has committed: "database is locked", at once.
+    Inside an open transaction, and on any other database, it is a plain ``atomic()``.
+
+    Args:
+        using: Database alias.
+        savepoint: As for ``transaction.atomic()``.
+    """
+    conn = transaction.get_connection(using)
+    if conn.vendor != "sqlite" or conn.in_atomic_block:
+        with transaction.atomic(using=using, savepoint=savepoint):
+            yield
+        return
+    conn.ensure_connection()  # sets the transaction mode that OPTIONS asks for
+    configured = conn.transaction_mode
+    conn.transaction_mode = "EXCLUSIVE" if configured == "EXCLUSIVE" else "IMMEDIATE"
+    block = transaction.atomic(using=using, savepoint=savepoint)
+    try:
+        block.__enter__()
+    finally:
+        conn.transaction_mode = configured
+    try:
+        yield
+    except BaseException as exc:
+        block.__exit__(type(exc), exc, exc.__traceback__)
+        raise
+    block.__exit__(None, None, None)
 
 
 def assert_in_atomic_block(caller: str) -> None:

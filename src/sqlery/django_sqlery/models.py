@@ -12,7 +12,7 @@ from datetime import timedelta
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import models, router, transaction
+from django.db import models, router
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -34,7 +34,7 @@ from sqlery.contract import database as db_contract
 from sqlery.contract import worker as worker_contract
 
 from . import lean
-from .db_compat import is_sqlite
+from .db_compat import is_sqlite, write_atomic
 
 
 def _generate_job_id() -> int:
@@ -424,7 +424,7 @@ class QueuedJobQuerySet(models.QuerySet):
         terminal update, with ``fields`` (``error``, ``termination_reason``, ``finished_at``...),
         is applied to the jobs that were running. They move to history like any final state.
         """
-        with transaction.atomic(using=self.db):
+        with write_atomic(using=self.db):
             ids = list(self.running().values_list("id", flat=True))
             if not ids:
                 return 0
@@ -464,7 +464,7 @@ class QueuedJobQuerySet(models.QuerySet):
             return super().update(**kwargs)
         from . import ready
 
-        with transaction.atomic(using=self.db):
+        with write_atomic(using=self.db):
             rows = list(
                 self.values_list("id", "created_at", "queue_name", "priority", "scheduled_at")
             )
@@ -491,7 +491,7 @@ class QueuedJobQuerySet(models.QuerySet):
         from . import history, ready
 
         keep_live = _is_retry_marker(kwargs.get("termination_reason"))
-        with transaction.atomic(using=self.db):
+        with write_atomic(using=self.db):
             rows = list(self.values_list("id", "created_at", "status"))
             ids = [r[0] for r in rows]
             # Entries first, then the job rows: the lock order of a claim.
@@ -916,7 +916,7 @@ class QueuedJob(models.Model):
         ):
             return super().save(*args, **kwargs)
 
-        with transaction.atomic(using=kwargs.get("using")):
+        with write_atomic(using=kwargs.get("using")):
             # Lock order everywhere is ready entry first, then the job row (what a claim
             # does), so edits to an existing entry come before the job write.
             entry_updated = False if adding else ready.before_save(self)
@@ -926,7 +926,7 @@ class QueuedJob(models.Model):
     def _save_terminal(self, adding, args, kwargs):
         from . import history, ready
 
-        with transaction.atomic(using=kwargs.get("using")):
+        with write_atomic(using=kwargs.get("using")):
             if adding:
                 if self.finished_at is None:
                     self.finished_at = timezone.now()
@@ -974,7 +974,7 @@ class QueuedJob(models.Model):
         from . import ready
 
         job_id, parent_job_id = self.id, self.parent_job_id
-        with transaction.atomic(using=kwargs.get("using")):
+        with write_atomic(using=kwargs.get("using")):
             ready.remove([job_id])  # entries first: the lock order of a claim
             result = super().delete(*args, **kwargs)
         ready.release_dependents_quietly(job_id, parent_job_id)
@@ -994,7 +994,7 @@ class QueuedJob(models.Model):
         # import os  # moved to top-level
         expected_version = self.version
 
-        with transaction.atomic():
+        with write_atomic():
             rows = QueuedJob.objects.filter(
                 id=self.id,
                 created_at=self.created_at,  # checklist item 3
@@ -1106,7 +1106,7 @@ class QueuedJob(models.Model):
             **columns,
         }
 
-        with transaction.atomic():
+        with write_atomic():
             fenced = (attempt or attempt_of(self)) is not None
             self._close_attempt(attempt, OUTCOME_SUCCESS)
             if self._awaits_webhook("success"):
@@ -1222,7 +1222,7 @@ class QueuedJob(models.Model):
         }
         in_place = _is_retry_marker(termination_reason) or self._awaits_webhook("failure")
 
-        with transaction.atomic():
+        with write_atomic():
             if was_queued:
                 # Failed before it ran (cancelled, expired, dependency failed): it is no
                 # longer claimable, so its ready / blocked entries go with the failure. Entries

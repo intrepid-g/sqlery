@@ -151,18 +151,17 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
         registered Worker row (async workers use arbitrary ids); an unresolvable id claims
         with ``worker=None``.
         """
-        from django.db import transaction
-
         from sqlery.core.claiming import claim_next_job_with_queue_priority
 
         from .backend import DjangoBackend
+        from .db_compat import write_atomic
 
         backend = DjangoBackend()
         try:
             worker_row = backend._resolve_worker(str(worker_id))
         except (ValueError, TypeError):
             worker_row = None
-        with transaction.atomic():
+        with write_atomic():
             return claim_next_job_with_queue_priority(worker_row, backend, queues=queues)
 
     # ----- cleanup routing (async mirror of DjangoBackend.cleanup_jobs) -----
@@ -211,9 +210,9 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
 
         from . import ready
         from .backend import DjangoBackend
-        from .db_compat import lock_unclaimed
+        from .db_compat import lock_unclaimed, write_atomic
 
-        with transaction.atomic():
+        with write_atomic():
             job = QueuedJob.objects.waiting().filter(id=job_id).first()
             if job is None:
                 return
@@ -234,16 +233,16 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
         and the transaction rolls back: the job row is untouched. Without a handle every
         open attempt of the job is closed.
         """
-        from django.db import transaction
         from django.db.models import F
 
         from . import history
+        from .db_compat import write_atomic
 
         # Write-path pruning: fetch created_at first so PG prunes to one partition.
         row = QueuedJob.objects.filter(id=job_id).values("created_at").first()
         values = dict(values)
         status = values.pop("status")
-        with transaction.atomic():
+        with write_atomic():
             # The claim wrote nothing to the job row: when it started and who ran it come
             # from the open attempt, read before it is closed.
             running = JobAttempt.open_for(job_id)
@@ -377,7 +376,16 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
             "status": metadata.get("status", "idle"),
             "queues": metadata.get("queues", []),
         }
-        await Worker.objects.aupdate_or_create(pk=worker_id, defaults=defaults)
+        from asgiref.sync import sync_to_async
+
+        from .db_compat import write_atomic
+
+        def register():
+            with write_atomic():
+                Worker.objects.update_or_create(pk=worker_id, defaults=defaults)
+
+        # Old: await Worker.objects.aupdate_or_create(...)  (reads before it writes, #89)
+        await sync_to_async(register)()
 
     async def aunregister_worker(self, worker_id) -> None:
         await Worker.objects.filter(pk=worker_id).adelete()
