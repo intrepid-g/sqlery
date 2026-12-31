@@ -266,7 +266,7 @@ priv fn insource(mut c: Channel, value: db.Json) -> db.Json fails { Broken } {
         let id = whole(entries[0].value) ?? -1
         for i in 0..c.blobs.len() {
             if c.blobs[i].id == id && c.blobs[i].complete {
-                let b = c.blobs.swap_remove(i)
+                let b = c.blobs.swap_remove(i) catch { std.NotFound => fail Broken { reason: "an unknown blob" } }
                 return .Text(b.data.to_str() catch { std.Malformed { .. } => fail Broken { reason: "a blob that is not UTF-8" } })
             }
         }

@@ -48,6 +48,13 @@ pub fn pipe() -> (i32, i32) needs { Sys } fails { std.os.Errno } {
     (fds[0], fds[1])
 }
 
+/// Two connected stream sockets that close on exec.
+pub fn socket_pair() -> (i32, i32) needs { Sys } fails { std.os.Errno } {
+    let fds: Vec<i32> = Vec.filled(2, -1)
+    let _ = Sys.socketpair(1, 1 | O_CLOEXEC, 0, mut fds)?
+    (fds[0], fds[1])
+}
+
 pub fn unblock(fd: i32) needs { Sys } fails { std.os.Errno } { let _ = Sys.fcntl(fd, F_SETFL, O_NONBLOCK)? }
 
 pub fn close(fd: i32) needs { Sys } { if fd >= 0 { let _ = Sys.close(fd) } }
@@ -140,12 +147,12 @@ pub fn open_pidfd(pid: i32) -> i32 needs { Sys } {
 
 /// A child process with `give` as further descriptors: `(ours, its number)`. Nothing else is
 /// inherited but 0 to 2, and its signal mask is empty.
-pub fn spawn(argv: [str], env: [str], give: [(i32, i32)]) -> i32 needs { Sys } fails { std.os.Errno, std.Malformed } {
+pub fn spawn(argv: [str], env: Vec<Vec<u8>>, give: [(i32, i32)]) -> i32 needs { Sys } fails { std.os.Errno, std.Malformed } {
     provide { std.mem.Arena } {
         let args: Vec<std.ffi.CStr> = []
         for a in argv { args.push(std.ffi.CStr.from_str(a)?) }
         let vars: Vec<std.ffi.CStr> = []
-        for v in env { vars.push(std.ffi.CStr.from_str(v)?) }
+        for v in env { vars.push(std.ffi.CStr.from_bytes(v)?) }
         let arg_list: Vec<u64> = []
         for a in args { arg_list.push(a.as_ptr()) }
         arg_list.push(0)

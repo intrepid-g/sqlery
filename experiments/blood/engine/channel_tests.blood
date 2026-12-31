@@ -1,0 +1,79 @@
+namespace engine
+
+test "strings of any length cross, in both directions of one frame" {
+    provide { Sys } {
+        let (r, w) = pipe()?
+        unblock(r)?
+        unblock(w)?
+        let a = Channel.new(-1, w)
+        let b = Channel.new(r, -1)
+        let long = "é"
+        while long.len() < 3000000 { long = "$long$long" }
+        let nul = "a\0b \"q\" ☃"
+        a.send(OUTCOME, .Object([entry("ok", .Bool(true)), entry("output", text(long)), entry("small", text(nul))]))
+        a.send(DONE, .Object([entry("exit", int(0)), entry("peak_kib", .Null), entry("x", .Float(30.0))]))
+        let got: Vec<Frame> = []
+        while got.len() < 2 {
+            a.flush()
+            b.fill()
+            while b.next()? is .Some(f) { got.push(Frame { kind: f.kind, body: f.body.clone() }) }
+        }
+        assert got[0].kind == OUTCOME
+        assert text_of(got[0].body, "output")? == long
+        assert text_of(got[0].body, "small")? == nul
+        assert flag_of(got[0].body, "ok")?
+        assert int_of(got[1].body, "exit")? == 0
+        assert !given(got[1].body, "peak_kib")
+        assert !given(got[1].body, "missing")
+        assert number_of(got[1].body, "x")?.text == "30.0"
+        assert !a.pending()
+        a.close()
+        b.fill()
+        assert b.ended
+        b.close()
+    }
+}
+
+test "what breaks the protocol is refused" {
+    provide { Sys } {
+        let cases: Vec<Vec<u8>> = [[255, 0, 0, 0, 1], [0, 0, 0, 2, 1, '[', ']'], [0, 0, 0, 1, 1, '{'], [0, 0, 0, 5, 127, 0, 0, 0, 7, 2]]
+        for bad in cases {
+            let (r, w) = pipe()?
+            unblock(r)?
+            let _ = write_some(w, bad)
+            let c = Channel.new(r, w)
+            c.fill()
+            let refused = try { let _ = c.next()?; false } catch { Broken { .. } => true }
+            assert refused
+            c.close()
+        }
+    }
+}
+
+test "descriptors travel with their frame" {
+    provide { Sys } {
+        let (ours, theirs) = socket_pair()?
+        unblock(ours)?
+        let c = Channel.new(ours, ours)
+        let (r, w) = pipe()?
+        let (r2, w2) = pipe()?
+        c.send(LOG, .Object([entry("message", text("first"))]))
+        c.send_with(SPAWN, .Object([entry("id", int(1))]), r, w2)
+        c.send(LOG, .Object([entry("message", text("last"))]))
+        c.flush()
+        assert !c.pending()
+        let code = "import socket,os,json\ns=socket.socket(fileno=9)\nseen=b''\nfds=[]\nwhile seen.count(b'}')<3:\n d,f,_,_=socket.recv_fds(s,65536,2)\n seen+=d\n fds+=[(len(seen)-len(d),x) for x in f]\nassert len(fds)==2\nassert os.read(fds[0][1],5)==b'hello'\nos.write(fds[1][1],b'got both')"
+        let _ = write_some(w, b"hello")
+        let pid = spawn(["python3", "-c", code], [std.bytes.of_str("PATH=/usr/bin:/bin")], [(theirs, 9)])?
+        close(theirs)
+        let out = std.bytes.Bytes.new()
+        assert read_some(r2, mut out) is .Bytes(_)
+        assert out.to_str()? == "got both"
+        let status: i32 = -1
+        let _ = Sys.waitpid(pid, mut status, 0)?
+        assert status == 0
+        close(r2)
+        close(w)
+        c.close()
+    }
+}
