@@ -885,6 +885,8 @@ class WorkerProcess:
             pool, max_tasks_per_child, max_memory_per_child, db_reuse_max
         )
         self._pool_child: _PoolChild | None = None
+        # This process lost its DB connection since it last gave the child a job (#104).
+        self._connection_was_lost = False
         # An outcome the job's child could not persist (connection lost), set while waiting.
         self._handed_over: UnpersistedOutcome | None = None
         # What the job's child said it recorded as the outcome (#172).
@@ -1630,6 +1632,7 @@ class WorkerProcess:
             f"Worker {self.worker_id}: database connection lost ({error}); "
             f"not claiming new jobs until it is back"
         )
+        self._connection_was_lost = True
         base, cap = reconnect_backoff_settings()
         attempt = 0
         while not self.shutdown_requested:
@@ -1671,6 +1674,7 @@ class WorkerProcess:
                     f"Worker {self.worker_id}: DB connection lost while {what} ({e}); "
                     f"reconnecting in {delay:.2f}s (attempt {attempt})"
                 )
+                self._connection_was_lost = True
                 discard_connections()
                 time.sleep(delay)
 
@@ -1699,6 +1703,11 @@ class WorkerProcess:
         except Exception as e:
             logger.warning(f"Job {job.id} cannot be sent to the prefork child ({e}); forking it")
             return self._fork_and_execute(job)
+        if self._connection_was_lost:
+            # What closed our connection probably closed the child's too, and the child probes
+            # only after a longer wait: this job would fail on it. A new child reconnects (#104).
+            self._connection_was_lost = False
+            self._stop_pool_child()
         pool = self._ensure_pool_child()
         self._record_child_pid(job, pool.pid)  # before the child gets the job
         try:
@@ -1799,6 +1808,9 @@ class WorkerProcess:
             # proved the connection if that was only a moment ago (#67).
             if time.monotonic() - cleaned_at >= self.FRESH_CONN_WAIT_SECONDS:
                 ping_db_connections()
+            else:
+                # The server may have cut it since, with or without the parent noticing (#104).
+                ping_db_connections(only_signalled=True)
             exit_code = self.executor.run_job_in_child(job)
             jobs_done += 1
             # Like Celery: the job always completes, then the limits decide.
