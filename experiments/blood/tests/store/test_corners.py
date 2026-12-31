@@ -103,6 +103,9 @@ def test_other_digits(cell):
         p.job(n, tags=[tag], queue_name="tags")
     for _ in range(9):
         p.do("claim", fails=None, queues=["tags"], worker_id=ME)
+    for s in p.sides:  # due at once, not a second after each side made them
+        s.db.execute("UPDATE sqlery_queued_job SET scheduled_at = NULL WHERE queue_name = 'q'")
+        s.db.execute("UPDATE sqlery_job_ready SET scheduled_at = NULL WHERE queue_name = 'q'")
     for name in ("worker_n_٤٢", "worker_n_ 42", "worker_n_4_2", "worker_n_²", "worker_n_+7", "worker_n_-7", "worker_n_", "worker_7", "worker_n_99999999999", "worker_n_" + "9" * 20):
         if cell.engine == "libsql" and len(name) > 25:
             continue  # its binding stores 10**20 as a float; a process id never gets there
