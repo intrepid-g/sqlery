@@ -60,7 +60,7 @@ class Crowd:
         except Exception as e:
             self.errors.append(repr(e))
 
-    def run(self, seconds=60, fail=lambda id: False, stranded=False):
+    def run(self, seconds=60, fail=lambda id: False):
         self.last = time.monotonic()
         until = self.last + seconds
         threads = [threading.Thread(target=self.work, args=(s, me, n, until, fail)) for n, (s, me) in enumerate(self.workers)]
@@ -68,13 +68,6 @@ class Crowd:
             t.start()
         for t in threads:
             t.join()
-        if self.left() and stranded:
-            # SQLite: a child is blocked while its parent finishes, and neither sees the other. Today's
-            # Python does the same; the leader's sweep repairs it.
-            assert self.home.db.execute("SELECT count(*) FROM sqlery_job_ready").fetchone()[0] == 0
-            self.workers[0][0].send({"op": "repair"})
-            assert self.home.db.execute("SELECT count(*) FROM sqlery_job_ready").fetchone()[0] > 0
-            return self.run(seconds, fail, stranded)
         for s, _ in self.workers:
             s.stop()
         assert not self.errors, self.errors
@@ -99,7 +92,7 @@ def test_race_of_dependents(cell, tmp_path):
     p, r = cell.begin(), random.Random(3)
     for i in range(1, 161):
         p.job(i, dependencies=[i - 1] if i % 4 else [], created_at=ago(1000 + r.random()), priority=r.randrange(3))
-    Crowd(p, tmp_path).run(stranded=p.django and not p.pg)
+    Crowd(p, tmp_path).run()
 
 
 def test_race_under_limits(cell, tmp_path):
@@ -108,8 +101,7 @@ def test_race_under_limits(cell, tmp_path):
         p.job(i, tags=["one"] if i % 3 else ["free"], allow_parallel=True)
     crowd = Crowd(p, tmp_path, tag_concurrency={"one": 1})
     crowd.run()
-    if p.django or p.pg:  # standalone SQLite counts without a lock, in today's Python too
-        assert not crowd.overlaps({i for i in range(1, 121) if i % 3})
+    assert not crowd.overlaps({i for i in range(1, 121) if i % 3})
 
 
 def test_race_for_the_queue_lock(cell, tmp_path):

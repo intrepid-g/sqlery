@@ -531,7 +531,7 @@ def test_a_delay_beyond_the_calendar(cell, count):
 @pytest.mark.parametrize("use_tz", [True, False])
 @pytest.mark.parametrize("zone", ["America/New_York", "Asia/Kolkata", "UTC"])
 def test_time_zones(cell, use_tz, zone):
-    """Every step in Django's other time settings. Where today's Python fails, so must Blood."""
+    """Every step in Django's other time settings."""
     if not cell.django:
         pytest.skip("standalone mode has no such settings")
     p = cell.begin(use_tz=use_tz, zone=zone, alive_timeout=30)
@@ -558,7 +558,7 @@ def test_time_zones(cell, use_tz, zone):
         ("run_due", {"queues": ["q"]}), ("repair", {}), ("zombies", {}), ("reap", {}),
     ]:  # fmt: skip
         try:
-            p.do(op, fails=None, **args)
+            p.do(op, **args)
         except AssertionError as e:
             wrong.append(str(e))
     assert not wrong, '\n\n'.join(wrong)

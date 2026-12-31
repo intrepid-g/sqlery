@@ -145,23 +145,23 @@ def test_heartbeat_by_uuid(cell, status):
     p.do("beat", worker_id=str(UUID(int=77)), status=status, total_busy_seconds=1.0)
 
 
-# ---- the zombie sweep stops half way ------------------------------------------------------------
+# ---- the zombie sweep with USE_TZ off -----------------------------------------------------------
 
 
-def test_zombies_found_before_an_error(cell):
-    """With USE_TZ off Python handles the jobs of dead workers and then fails, in the same sweep."""
+def test_zombies_with_and_without_a_dead_worker(cell):
+    """Before #88 Python handled the jobs of dead workers and then failed, in the same sweep."""
     if not cell.django:
         pytest.skip("standalone mode has no such setting")
-    p = cell.begin(use_tz=False, zone="UTC", alive_timeout=30)
+    p = cell.begin(use_tz=False, zone="America/New_York", alive_timeout=30)
     dead, silent = p.worker(1, status="dead"), p.worker(2, last_heartbeat=ago(9999))
     for n, worker in enumerate([dead, dead, silent, dead], 1):
         p.job(n, ready=False)
         p.attempt(n, worker_id=worker)
-    p.do("zombies", fails=True)
-    p.do("zombies", fails=True)
+    p.do("zombies")
+    p.do("zombies")
     p.job(5, ready=False, priority=9)
     p.attempt(5, worker_id=dead)
-    p.do("zombies", fails=True, acks_late=True)
+    p.do("zombies", acks_late=True)
 
 
 # ---- limits that change, or cannot be read ------------------------------------------------------
