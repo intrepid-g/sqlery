@@ -1,26 +1,26 @@
-FROM python:3.13-slim
+# One cell of the CI matrix (.github/workflows/test.yml), used by tests/docker.sh.
+# Old: python:3.13-slim with pip, Python 3.13 and the newest Django only.
+FROM buildpack-deps:bookworm
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/app
+ARG PYTHON=3.13
+ARG DJANGO=6.1
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=. UV_LINK_MODE=copy UV_PYTHON_INSTALL_DIR=/opt/python \
+    PATH=/app/.venv/bin:$PATH
 
+RUN uv python install ${PYTHON}
+# Not root, as on the CI machines: file permission tests mean nothing to root.
+RUN useradd --create-home --uid 1000 tester && mkdir /app && chown tester /app
+USER tester
 WORKDIR /app
 
-# Build dependencies for psycopg
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends gcc libpq-dev && \
-    rm -rf /var/lib/apt/lists/*
+# Dependencies first, so that a change of the source does not install them again.
+COPY --chown=tester pyproject.toml README.md ./
+RUN mkdir -p src/sqlery && touch src/sqlery/__init__.py \
+    && uv venv --python ${PYTHON} \
+    && uv pip install -e ".[dev,libsql]" \
+    && uv pip install "django==${DJANGO}.*"
 
-# Install build tool first (layer cached independently of source)
-RUN pip install --no-cache-dir hatchling
-
-# Install sqlery from source with all extras + dev deps
-COPY pyproject.toml README.md /app/
-COPY src /app/src
-RUN pip install --no-cache-dir "/app[all,dev]"
-
-# Copy test suite and project config (for pytest.ini_options)
-COPY tests /app/tests
-COPY pyproject.toml /app/pyproject.toml
-
+COPY --chown=tester . .
+RUN uv pip install --no-deps -e .
 CMD ["pytest", "tests/", "-v", "--tb=short"]
