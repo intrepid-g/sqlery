@@ -372,3 +372,11 @@ A host that ends before `config` is a start-up failure: the parent exits 1. If a
 - `countdown` became `delay`: the task's own cap and jitter live in Python, so the child computes the final number with today's code. For retries the parent creates alone, `policy_is` gives the same three inputs.
 - Killing goes through the host while it lives. A pidfd reaches one process, and the group must get the signal.
 - `call` runs in a forked helper: both calls need a database connection, and the host has none.
+
+## Visible differences from the Python worker
+
+They follow from the split itself, so the parity harness reports them for any parent that speaks this protocol:
+
+- `crash_commit_child`: a child killed while its outcome waits for the database. Today the outcome dies with the child and the job is failed or requeued. Here the parent already has it and stores it, without callbacks (section 8, "after `outcome`, before `done`").
+- `crash_import_child`, `crash_import_both`: after a crash the task's policy is read by importing its module, today in the worker process, here in the host. A module that records its PID at import shows another one.
+- The project is imported twice before the first claim: by the launcher, which checks it, and by the host. Start-up is longer by one import.
