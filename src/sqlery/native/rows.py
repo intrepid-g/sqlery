@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from ..compat import is_django_mode
@@ -33,11 +33,13 @@ def time_value(text: str | None) -> datetime | None:
         return value
     from django.conf import settings
     from django.db import connection
-    from django.utils import timezone
+    from django.utils.timezone import get_default_timezone
 
     if settings.USE_TZ:
         return value.astimezone(connection.timezone)
-    return timezone.make_naive(value, timezone.get_default_timezone())
+    # Aware all the same, with the fixed offset that AwareDateTimeField gives it (#88).
+    value = value.astimezone(get_default_timezone())
+    return value.replace(tzinfo=timezone(value.utcoffset()), fold=0)
 
 
 def _value(column: str, value: Any) -> Any:

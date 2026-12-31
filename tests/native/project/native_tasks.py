@@ -130,3 +130,30 @@ def pragmas():
             cursor.execute(f"PRAGMA {name}")
             out[name] = cursor.fetchone()[0]
     return out
+
+
+def unstorable_error():
+    raise ValueError("nul \x00 and half \ud800 a character")
+
+
+async def later():
+    event("coroutine")
+    return "ran"
+
+
+def leave_with_0():
+    os._exit(0)
+
+
+def moments():
+    """The times of this job as its object has them, and as a query of the project reads them."""
+    from sqlery.core.worker import _current_job_var
+    from sqlery.django_sqlery.models import JobAttempt, QueuedJob
+
+    job = _current_job_var.get()
+    stored = QueuedJob.objects.get(id=job.id)
+    attempt = JobAttempt.objects.get(job_id=job.id)
+    return [
+        [repr(job.created_at), repr(job.started_at)],
+        [repr(stored.created_at), repr(attempt.claimed_at)],
+    ]

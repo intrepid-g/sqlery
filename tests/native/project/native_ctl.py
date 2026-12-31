@@ -2,6 +2,7 @@
 and a JSON answer on stdout."""
 
 import json
+import os
 import sys
 
 
@@ -38,6 +39,8 @@ def main(command: str, options: dict):
         "database": {"engine": "sqlite"},
         "times": {"kind": "aware", "zone": "UTC"},
     }
+    if zone := os.environ.get("NATIVE_LOCAL_TIME"):
+        config["times"] = {"kind": "naive", "zone": zone}
     backend = get_backend()
     if command == "enqueue":
         return backend.create_job(**{**JOB, **options["job"]}).id

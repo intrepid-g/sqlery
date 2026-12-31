@@ -5,7 +5,8 @@ import os
 
 SECRET_KEY = "native-tests"
 BASE_DIR = os.path.dirname(os.environ["NATIVE_DB"])
-USE_TZ = True
+USE_TZ = "NATIVE_LOCAL_TIME" not in os.environ
+TIME_ZONE = os.environ.get("NATIVE_LOCAL_TIME", "UTC")
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",

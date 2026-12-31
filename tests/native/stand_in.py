@@ -444,6 +444,7 @@ def make_worker(host: Host):
                     reply = self._create_retry(body, state)
                 else:
                     child.recycling = body["recycle"]
+                    self._reported = True  # an exit with 0 is no crash now (#78)
                     if kind == "prefork":
                         return True, body["exit"]
                     continue

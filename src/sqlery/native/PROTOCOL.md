@@ -78,7 +78,7 @@ body             a JSON object in UTF-8, or for type 127 a blob piece
 
 - A body is a JSON **object**. Unknown fields are ignored. A field that is missing where no default is given here is an invalid frame. `null` and "missing" mean the same where a default is given.
 - Integers are written without fraction or exponent and fit `i64`. A number described as *number* may be either; whether it was an integer is kept (`30` is not `30.0`), because error texts show it.
-- Both sides may write any character escaped (`\u0000`, `😀`) or as UTF-8. **No string ever holds a lone surrogate**: the child refuses to send one, with the exception Python's database drivers raise today. NUL is allowed.
+- Both sides may write any character escaped (`\u0000`, `😀`) or as UTF-8. **No string ever holds a lone surrogate.** In `error` and `traceback` the child has replaced it by `?`, and NUL by U+FFFD, as Python does before it stores a failure (#83). In `output` it refuses to send one, with the exception Python's database drivers raise today, and the job fails with that. NUL is allowed, also in `output`: PostgreSQL then refuses it (`rejected`).
 - **Blobs.** A string whose UTF-8 is longer than 65536 bytes is sent before the frame that uses it, and stands in that frame as `{"$blob": <id>}`. Shorter strings may be sent so as well. It may replace any string value at any depth. User data can never be confused with it: user JSON only travels inside strings. A `blob` body is `u32` big-endian id, `u8` last (0 or 1), then 0 to 1048576 bytes. Pieces of one blob are in order; pieces may split a UTF-8 character; the joined bytes must be UTF-8. An id is used by one string and one frame, then forgotten. The sender numbers from 1, per direction and per channel. Blobs of one frame may be interleaved only with each other: nothing but blobs comes between the first piece and the frame that uses them.
 - **Limits.** JSON body: 16 MiB (16777216). Blob body: 1048581. One joined blob: 1 GiB (1073741824), which is also PostgreSQL's limit for a value. A length above the limit is an error as soon as the header is read; do not allocate for it. A sender whose string is over 1 GiB must not send it: the child treats it as data the database refused.
 - **Errors.** An unknown type, a type sent in the wrong direction, a length over the limit, a body that is not a JSON object, a missing field, an unknown blob id or an unused blob all end the channel. The reader stops reading and closes it. What follows is the crash case of that channel (section 8).
@@ -248,7 +248,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 
 - `stored` for an `outcome` is sent after the commit **and** after everything today's `mark_job_success` / `mark_job_failed` does: worker row idle, dependents released or failed, ancestors marked (DONE). Not the webhook.
 - `fenced`: another attempt owns the job. The child runs no callback and goes to `done` (DONE-3, DONE-4).
-- `rejected`: the database refused the *data* and nothing was written. After a success the child sends a second `outcome` with `ok: false`. After a failure it gives up and goes to `done` with exit 1 (B15).
+- `rejected`: the database refused the *data* and nothing was written. After a success the child sends a second `outcome` with `ok: false`. After a failure it gives up and goes to `done` with exit 1.
 - After `stored` the child may send another `outcome` with `ok: false`: the hard limit struck during the webhook or a callback, and today's code then tries to record the failure. Store it like any other; the attempt is closed, so the answer is `fenced`.
 - Connection lost: the parent does not answer until it has stored the outcome (DBCON-4), then answers with `callbacks: false`.
 
@@ -268,7 +268,7 @@ The parent creates the retry from the job's row (RETRY-3, 4, 7), archives the or
 | `recycle` | bool | the child exits by itself now (POOL-3); always true for `fork` |
 | `peak_kib` | int or null | peak memory, when a limit is set |
 
-A child may send `done` **without any accepted outcome** (storing the failure was impossible, B15). That is a child that ended with status `exit` as far as the job is concerned: go to section 8, "ended without an outcome".
+A child may send `done` **without any accepted outcome** (storing the failure was impossible). That is a child that ended with status `exit` as far as the job is concerned: go to section 8, "ended without an outcome".
 
 ## 5. One job
 
@@ -305,7 +305,7 @@ It holds the database password. It exists only on the socket: never in arguments
 |---|---|---|
 | `engine` | `postgresql`, `sqlite`, `libsql` | |
 | `conninfo` | string or null | PostgreSQL: for `PQconnectdb`, as `psycopg.conninfo.make_conninfo` writes it |
-| `listen_conninfo` | string or null | PostgreSQL with `SQLERY_PG_NOTIFY`: for the LISTEN connection. In Django mode without `OPTIONS` (B11) |
+| `listen_conninfo` | string or null | PostgreSQL with `SQLERY_PG_NOTIFY`: for the LISTEN connection. In Django mode with the parameters of the ORM connection, `OPTIONS` included (#84). Never build it from `conninfo` |
 | `path` | string or null | SQLite, libSQL: absolute path, or a `file:` URI when `uri` |
 | `uri` | bool | open `path` as a URI |
 | `busy_ms` | int | busy timeout before `setup` runs |
@@ -317,7 +317,7 @@ It holds the database password. It exists only on the socket: never in arguments
 
 | Field | Type | |
 |---|---|---|
-| `kind` | `utc`, `aware`, `naive` | standalone; Django with `USE_TZ=True`; with `USE_TZ=False` |
+| `kind` | `utc`, `aware`, `naive` | standalone; Django with `USE_TZ=True`; with `USE_TZ=False`. `naive` is about what the database holds: SQLite and libSQL have the local time of `zone` as text, PostgreSQL the instant. In the protocol every *time* is an instant in UTC whatever the kind, and the child gives the job aware datetimes (#88) |
 | `zone` | string | for `aware` `DATABASES[..]["TIME_ZONE"]` or `UTC`; for `naive` `settings.TIME_ZONE` |
 | `tzpath` | list of string | `zoneinfo.TZPATH` |
 | `tzdata` | string or null | the `zoneinfo` directory of the `tzdata` package |
@@ -383,11 +383,13 @@ The forked host does only step 5: the launcher has done the others.
 
 ## 8. When something ends
 
-"Ended without an outcome" always means, in this order: read the job back from the database, as today. `success`: it succeeded. `failed` or `archived`: it failed and that is recorded. Otherwise (still running): with `code` 0 nothing is done and the run counts as a success (B1); else the crash policy (CRASH-1..3) with `code` in the texts. The read matters: a child that lost its channel stores its outcome itself.
+"Ended without an outcome" always means, in this order: read the job back from the database, as today. `success`: it succeeded. `failed` or `archived`: it failed and that is recorded. Otherwise (still running): if the child has **reported** the job and `code` is 0, nothing is done and the run counts as a success (the child's result was refused, the job belongs to another worker); else it is a crash, also with `code` 0, and the crash policy (CRASH-1..3) applies with `code` in the texts (#78).
+
+**Reported means: a whole `done` frame for this job has arrived.** For a `prefork` child `code` is then the `exit` of that frame, for a `fork` child the one of `exited`. `outcome` alone is no report: a child that sent one, was refused (`fenced`) and then exits with 0 before `done` has crashed. That is the order of the Python child, which reports after the callbacks. Remember it per job, not per child. The read matters: a child that lost its channel stores its outcome itself.
 
 | What happens | Parent | Child |
 |---|---|---|
-| Child ends before `outcome` | ended without an outcome | |
+| Child ends before `outcome`, with any status | ended without an outcome, not reported: a crash unless the job turns out to be recorded | |
 | Child ends after `outcome`, before `done` | the outcome counts; callbacks may be lost, as today. A retry not yet asked for is created by the sweep (RETRY-8) | |
 | `outcome` or `done` cut off in the middle | the same as not sent | |
 | Child sends an invalid frame | close its pipes, `kill` with SIGKILL, ended without an outcome (or the outcome counts, if there was one) | |

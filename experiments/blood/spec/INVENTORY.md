@@ -78,9 +78,9 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | POOL-8 | A child that died while idle is noticed and replaced; the job is not lost. | `core/worker.py:1730-1739` |
 | BODY-1 | The task is imported by dotted path in the child. With `ALLOWED_TASK_MODULES` a path outside it is refused; that is an ordinary failure. | `core/utils.py:99-130` |
 | BODY-2 | Arguments are `kwargs`; its key `_args` holds the positional ones. | `core/worker.py:330-505` |
-| BODY-3 | A coroutine is run with `asyncio.run`, after `invoke_task` has returned. The success signals and the result cache therefore see the coroutine object, not its result **(B4)**. | `core/worker.py:330-505` |
+| BODY-3 | A returned coroutine is run with `asyncio.run` inside `invoke_task`, before the signals and the cache write, which see its result or its exception (#80; before: B4). | `core/worker.py:330-505` |
 | BODY-4 | Results: `None` is stored as `""`, a string as it is, anything else as JSON with `default=str`. | `core/result.py:58-75` |
-| BODY-5 | Failure stores `str(exc)` and the full traceback. `runs` keeps the first 2000 (D) or 1000 (S) characters. | `django_sqlery/models.py:1325-1347`, `core/models.py:261-276` |
+| BODY-5 | Failure stores `str(exc)` and the full traceback, with NUL and lone surrogates replaced (#83). `runs` keeps the first 2000 (D) or 1000 (S) characters. | `django_sqlery/models.py:1325-1347`, `core/models.py:261-276` |
 | BODY-6 | User code owns stdin, stdout and stderr. The pipes to the parent are other descriptors, so noise or closing 0-2 does no harm. | `core/worker.py:1741-1767` |
 | BODY-7 | `checkpoint()` stores into `meta._checkpoint` at once; the retry reads it. | `core/checkpoint.py:47-76`, `django_sqlery/backend.py:2036-2046` |
 | BODY-8 | `meta._cache_key` / `_cache_ttl`: a stored result is returned without running the body; a new one is stored after it. | `core/cache.py:47-70`, `core/cache.py:102-130` |
@@ -136,7 +136,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | CRASH-6 | Both killed: the attempt stays open until MAINT-1. | `core/daemon.py:883-964` |
 | CRASH-7 | Killed inside the claim: the transaction rolls back; the job is still queued. | see CLAIM-3 |
 | CRASH-8 | A running job that is released is claimed again, possibly while the old body still runs; DONE-3 rejects the older result. | `django_sqlery/backend.py:1853-1869` |
-| CRASH-9 | A child that ends with status 0 without a report is taken for a success: the job stays `running` for good **(B1)**. | `core/worker.py:1576` |
+| CRASH-9 | A child that ends with status 0 before it has reported the job is a crash (`Child process exited with status 0`; #78; before: B1). With a report and no recorded outcome (superseded) nothing is done. | `core/worker.py:1576` |
 | REVOKE-1 | Revoking a queued job cancels it (history, `cancelled`). | `core/result.py:222-241`, `django_sqlery/backend.py:688-729` |
 | REVOKE-2 | Revoking a running one with `terminate` sets a flag in `meta`; the parent reads it every `REVOKE_POLL_INTERVAL` (2 s, 0 = never), stops the child, fails the job with `Revoked by user`. No retry. | `core/worker.py:1350-1617`, `django_sqlery/backend.py:447-455` |
 | REVOKE-3 | Stopping means SIGTERM to the process group, up to 5 s, then SIGKILL. | `core/worker.py:1853-1887` |
@@ -157,7 +157,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | WAKE-1 | Idle wait: `WORKER_POLL_INTERVAL` (5 s) in slices of 1 s. | `core/worker.py:2016-2064` |
 | WAKE-2 | Shortened to the next delayed job (+ 50 ms, at least 100 ms), as known at the last tick. | `core/worker.py:2081-2093` |
 | WAKE-3 | `SQLERY_PG_NOTIFY`: an extra autocommit connection LISTENs on one channel per queue; a NOTIFY ends the wait. | `core/worker.py:1889-1963`, `core/pg_notify.py:87-119` |
-| WAKE-4 | A lost LISTEN connection falls back to polling and is reopened, at most every 30 s. D builds its DSN from NAME, HOST, PORT, USER, PASSWORD and leaves out `OPTIONS` **(B11)**. | `core/worker.py:1998-2014` |
+| WAKE-4 | A lost LISTEN connection falls back to polling and is reopened, at most every 30 s. D uses the parameters of the ORM connection, `OPTIONS` included (`django_pg_dsn`, #84; before: B11). | `core/worker.py:1998-2014` |
 | LEASE-1 | One leader per queue: `sqlery_daemon_lease`. Taken at start, deleted on a clean stop. | `django_sqlery/backend.py:1962-2004`, `fastapi_sqlery/backend.py:1004-1171` |
 | LEASE-2 | An expired lease is taken over by whoever ticks first. | same |
 | LEASE-3 | Renewed at half its life when idle, and twice a second while a child runs. | `core/worker.py:2154-2199`, `core/worker.py:1350-1617` |
