@@ -1,6 +1,5 @@
 """Django-agnostic worker execution logic: prefork pool or fork-per-job (#161)."""
 
-import asyncio
 import contextvars
 import errno
 import inspect
@@ -249,11 +248,7 @@ class JobExecutor:
                 _token = _current_job_var.set(job)
                 try:
                     result = invoke_task(task_func, job, positional_args, kwargs)
-                    # REGRESSION 2026-05-25: @async_job silently "succeeded" without running
-                    # Root cause: coroutine returned by async task was never awaited
-                    # Fix: detect coroutine result and run it to completion via asyncio.run()
-                    if inspect.iscoroutine(result):
-                        result = asyncio.run(result)
+                    # Old: a returned coroutine was run here; invoke_task does it now (#80)
                 finally:
                     _current_job_var.reset(_token)
 
@@ -389,8 +384,7 @@ class JobExecutor:
             _token = _current_job_var.set(job)
             try:
                 result = invoke_task(task_func, job, positional_args, kwargs)
-                if inspect.iscoroutine(result):
-                    result = asyncio.run(result)
+                # Old: a returned coroutine was run here; invoke_task does it now (#80)
             finally:
                 _current_job_var.reset(_token)
 
