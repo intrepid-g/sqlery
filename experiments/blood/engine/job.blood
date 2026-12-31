@@ -90,7 +90,7 @@ priv fn Worker.start_child(mut w: Worker) -> str needs { World } fails { std.os.
             let pid = int_of(body, "pid") catch { Broken { .. } => 0 }
             if pid > 0 {
                 w.child = Child {
-                    channel: Channel.new(result_r, job_w), pid: pid.to_i32(), pidfd: open_pidfd(pid.to_i32()), code: w.host.exit_of(pid.to_i32()),
+                    channel: Channel.new(result_r, job_w), pid: pid.to_i32(), pidfd: open_pidfd(pid.to_i32()), host: w.host.pid, code: w.host.exit_of(pid.to_i32()),
                     recycling: false, busy: false,
                 }
                 return ""
@@ -138,11 +138,11 @@ pub fn Worker.stop_child(mut w: Worker) needs { World } {
 
 /// SIGTERM to the child's group, five seconds, SIGKILL (LIMIT-3).
 priv fn Worker.kill_child(mut w: Worker) needs { World } {
-    w.host.signal(w.child.pid, SIGTERM)
+    w.signal_child(SIGTERM)
     let end = monotonic() + 5.0
     while w.child.code is .None && monotonic() < end { w.turn(end - monotonic(), false) }
     if w.child.code is .Some(_) { return }
-    w.host.signal(w.child.pid, SIGKILL)
+    w.signal_child(SIGKILL)
     let last = monotonic() + 5.0
     while w.child.code is .None && monotonic() < last { w.turn(last - monotonic(), false) }
     if w.child.code is .None { w.child.code = .Some(1) }
@@ -244,7 +244,7 @@ priv fn Worker.read_child(mut w: Worker, mut r: Running) needs { World } fails {
     }
     if reason is .Some(why) {
         w.log(ERROR, "Child PID ${w.child.pid} broke the protocol (${why}); killing it")
-        w.host.signal(w.child.pid, SIGKILL)
+        w.signal_child(SIGKILL)
         w.child.channel.close()
         r.ended = .Some(1)
     }

@@ -14,6 +14,8 @@ pub struct Child {
     pub channel: Channel
     pub pid: i32
     pub pidfd: i32
+    /// The host that forked it: only that one can wait for it and signal it safely.
+    pub host: i32
     /// The status it ended with, a signal counting as 1 (B5).
     pub code: Option<i64>
     /// It ends by itself after the job it just reported.
@@ -22,7 +24,7 @@ pub struct Child {
     pub busy: bool
 }
 
-pub fn Child.none() -> Child { Child { channel: Channel.new(-1, -1), pid: 0, pidfd: -1, code: .None, recycling: false, busy: false } }
+pub fn Child.none() -> Child { Child { channel: Channel.new(-1, -1), pid: 0, pidfd: -1, host: 0, code: .None, recycling: false, busy: false } }
 
 pub linear struct Worker {
     pub db: store.Store
@@ -146,8 +148,8 @@ pub fn Worker.turn(mut w: Worker, seconds: f64, listen: bool) needs { World } {
     let notify = -1i32
     if listen && w.listen is .Some(c) { notify = c.fd() ?? -1 }
     let host = if w.host.alive { w.host.channel.from } else { -1 }
-    // With a host its `exited` frame counts, which carries the status.
-    let end = if w.host.alive || w.child.code is .Some(_) { -1 } else { w.child.pidfd }
+    // While its host lives, the `exited` frame counts, which carries the status.
+    let end = if w.child_has_host() || w.child.code is .Some(_) { -1 } else { w.child.pidfd }
     let watches: Vec<Watch> = [
         Watch { fd: w.signals, want: READABLE },
         Watch { fd: host, want: if w.host.channel.pending() { READABLE | WRITABLE } else { READABLE } },
@@ -161,8 +163,17 @@ pub fn Worker.turn(mut w: Worker, seconds: f64, listen: bool) needs { World } {
     if watches[1].readable() { w.hear() }
     if watches[2].readable() { w.child.channel.fill() }
     if watches[4].readable() { w.child.code = .Some(1) }
+    // A kernel without pidfd: end-of-file has to do.
+    if w.child.pid > 0 && w.child.pidfd < 0 && w.child.channel.ended && w.child.code is .None && !w.child_has_host() { w.child.code = .Some(1) }
     w.host.channel.flush()
     w.child.channel.flush()
+}
+
+priv fn Worker.child_has_host(w: Worker) -> bool { w.host.alive && w.child.host == w.host.pid }
+
+/// Signals the group of the child; whichever process can still tell that the PID is the child's.
+pub fn Worker.signal_child(mut w: Worker, signal: i32) needs { World } {
+    if w.child_has_host() { w.host.signal(w.child.pid, signal) } else if w.child.code is .None { let _ = send_signal(-w.child.pid, signal) }
 }
 
 priv fn Worker.on_signal(mut w: Worker, signal: i32) needs { World } {
@@ -172,14 +183,14 @@ priv fn Worker.on_signal(mut w: Worker, signal: i32) needs { World } {
     }
     w.log(INFO, "Worker ${w.worker_id} received signal $signal, shutting down...")
     w.stopping = true
-    if w.child.busy && w.child.pid > 0 { w.host.signal(w.child.pid, SIGTERM) }
+    if w.child.busy && w.child.pid > 0 { w.signal_child(SIGTERM) }
 }
 
 /// Reads the host's frames; notes the end of the child and of the host itself.
 priv fn Worker.hear(mut w: Worker) needs { World } {
     let was = w.host.alive
     w.host.listen()
-    if w.child.pid > 0 && w.child.code is .None { w.child.code = w.host.exit_of(w.child.pid) }
+    if w.child.pid > 0 && w.child.code is .None && w.child.host == w.host.pid { w.child.code = w.host.exit_of(w.child.pid) }
     if was && !w.host.alive { w.log(ERROR, "The Python host PID ${w.host.pid} is gone (${w.host.fault}); the next child gets a new one") }
 }
 

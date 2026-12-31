@@ -101,7 +101,12 @@ priv fn Host.take(mut h: Host, f: Frame) needs { Sys } fails { Broken } {
             h.ready = true
         }
         REFUSE => fail Broken { reason: "sqlery.native: ${text_of(f.body, "reason")?}" }
-        SPAWNED | POLICY_IS | RETURNED => { h.answers.insert(int_of(f.body, "id")?, f.body.clone()) }
+        SPAWNED => {
+            // An earlier child with this PID is history.
+            if given(f.body, "pid") { let _ = h.exits.remove(int_of(f.body, "pid")?) }
+            h.answers.insert(int_of(f.body, "id")?, f.body.clone())
+        }
+        POLICY_IS | RETURNED => { h.answers.insert(int_of(f.body, "id")?, f.body.clone()) }
         EXITED => { h.exits.insert(int_of(f.body, "pid")?, int_of(f.body, "code")?) }
         _ => fail Broken { reason: "an unexpected frame ${f.kind}" }
     }
@@ -166,12 +171,8 @@ pub fn Host.answer(mut h: Host, id: i64) -> Option<db.Json> { h.answers.remove(i
 /// How child `pid` ended, once.
 pub fn Host.exit_of(mut h: Host, pid: i32) -> Option<i64> { h.exits.remove(pid.to_i64()) }
 
-/// Signals the group of a child.
+/// Signals the group of a child of this host.
 pub fn Host.signal(mut h: Host, pid: i32, signal: i32) needs { World } {
-    if h.alive {
-        h.channel.send(KILL, .Object([entry("pid", int(pid.to_i64())), entry("signal", int(signal.to_i64()))]))
-        h.channel.flush()
-    } else {
-        let _ = send_signal(-pid, signal)
-    }
+    h.channel.send(KILL, .Object([entry("pid", int(pid.to_i64())), entry("signal", int(signal.to_i64()))]))
+    h.channel.flush()
 }
