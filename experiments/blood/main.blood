@@ -1,0 +1,181 @@
+/// Prototype: claim and complete sqlery jobs, with the SQL the Python worker sends.
+namespace claimer
+
+@derive(Show)
+pub enum Fault {
+    Unsupported(str),
+    Lost(str),
+}
+
+priv struct Job {
+    priv id: str,
+    priv version: str,
+    priv attempt_id: str,
+    priv token: str,
+    priv claimed_at: str,
+    priv task_path: str,
+    priv kwargs: str,
+}
+
+priv fn now_text() -> str needs { std.sys.Clock } {
+    pg.Timestamptz.from_timestamp(std.sys.Clock.wall()).to_text()
+}
+
+priv fn cell(row: Vec<Option<Vec<u8>>>, i: u64) -> str fails { std.Malformed } {
+    match row[i] {
+        .Some(b) => std.text.from_utf8_slice(b.view_of())?
+        .None => ""
+    }
+}
+
+priv fn run(mut c: pg.Conn, sql: str, id: u64, params: [pg.Param]) -> pg.QueryResult needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    c.query(sql, params, id, .Auto)?
+}
+
+/// One claim. `.None` when no job is due. Only plain parallel jobs: anything with a rule to
+/// check is refused, so the prototype can't run a job it should not.
+priv fn claim(mut c: pg.Conn, queue: str) -> Option<Job> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { pg.Error, std.Malformed, std.os.Errno, Fault } {
+    let now = now_text()
+    let _ = c.simple_query("BEGIN")?
+    let entry = run(mut c, Q_NEXT, I_NEXT, [pg.Param.text(queue), pg.Param.text(now), pg.Param.text("1")])?
+    if entry.rows.len() == 0 {
+        let _ = c.simple_query("COMMIT")?
+        return .None
+    }
+    let slot = cell(entry.rows[0], 0)?
+    let id = cell(entry.rows[0], 1)?
+    let created = cell(entry.rows[0], 4)?
+    let found = run(mut c, Q_JOB, I_JOB, [pg.Param.text(id), pg.Param.text(created)])?
+    if found.rows.len() == 0 { fail Fault.Lost(id) }
+    let status = cell(found.rows[0], 5)?
+    let parallel = cell(found.rows[0], 10)?
+    let tags = cell(found.rows[0], 15)?
+    let deps = cell(found.rows[0], 18)?
+    let ttl = cell(found.rows[0], 21)?
+    let version = cell(found.rows[0], 24)?
+    if status != "queued" || parallel != "t" || ttl != "" { fail Fault.Unsupported(id) }
+    if (tags != "[]" && tags != "" && tags != "null") || (deps != "[]" && deps != "" && deps != "null") { fail Fault.Unsupported(id) }
+    let busy = run(mut c, Q_RUNNING, I_RUNNING, [pg.Param.text(id), pg.Param.text("1")])?
+    if busy.rows.len() != 0 { fail Fault.Lost(id) }
+    let gone = run(mut c, Q_DELE, I_DELE, [pg.Param.text(slot), pg.Param.text(id)])?
+    if gone.rows_affected != 1 { fail Fault.Lost(id) }
+    let locked = run(mut c, Q_LOCK, I_LOCK, [pg.Param.text(id), pg.Param.text(created)])?
+    if locked.rows.len() != 1 { fail Fault.Lost(id) }
+    if cell(locked.rows[0], 0)? != "queued" || cell(locked.rows[0], 1)? != version { fail Fault.Lost(id) }
+    let again = run(mut c, Q_RUNNING, I_RUNNING, [pg.Param.text(id), pg.Param.text("1")])?
+    if again.rows.len() != 0 { fail Fault.Lost(id) }
+    let token = std.Uuid.v4()?.text()
+    let opened = run(mut c, Q_OPEN, I_OPEN, [
+        pg.Param.text(id), pg.Param.text(token), pg.Param.null(), pg.Param.text("1"), pg.Param.null(),
+        pg.Param.text(now), pg.Param.null(), pg.Param.null(), pg.Param.text("blood"),
+    ])?
+    let attempt_id = cell(opened.rows[0], 0)?
+    let task_path = cell(found.rows[0], 1)?
+    let kwargs = cell(found.rows[0], 2)?
+    let _ = c.simple_query("COMMIT")?
+    .Some(Job { id, version, attempt_id, token, claimed_at: now, task_path, kwargs })
+}
+
+/// The terminal write of a successful job, fenced by its attempt, as ``mark_job_success``.
+priv fn complete(mut c: pg.Conn, job: Job, output: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { pg.Error, Fault } {
+    let now = now_text()
+    let _ = c.simple_query("BEGIN")?
+    let _ = run(mut c, Q_JOBID, I_JOBID, [pg.Param.text(job.id)])?
+    let _ = run(mut c, Q_ATTEMPT, I_ATTEMPT, [pg.Param.text(job.id)])?
+    let closed = run(mut c, Q_CLOSE, I_CLOSE, [pg.Param.text(now), pg.Param.text("success"), pg.Param.text(job.attempt_id), pg.Param.text(job.token)])?
+    if closed.rows_affected != 1 { fail Fault.Lost(job.id.clone()) }
+    let held = run(mut c, Q_LOCK2, I_LOCK2, [pg.Param.text(job.id), pg.Param.text(job.version)])?
+    if held.rows.len() != 1 { fail Fault.Lost(job.id.clone()) }
+    let runs = "[{\"attempt_number\": 0, \"started_at\": \"${job.claimed_at}\", \"finished_at\": \"${now}\", \"status\": \"success\", \"duration\": 0.0, \"output\": \"\", \"error\": \"\"}]"
+    let moved = run(mut c, Q_HIST, I_HIST, [
+        pg.Param.text("success"), pg.Param.text("1"), pg.Param.null(), pg.Param.text("1"), pg.Param.text(runs),
+        pg.Param.null(), pg.Param.text(job.claimed_at), pg.Param.text(now), pg.Param.text("0.0"),
+        pg.Param.text(output), pg.Param.text(job.id), pg.Param.text(job.version),
+    ])?
+    if moved.rows.len() != 1 { fail Fault.Lost(job.id.clone()) }
+    let dropped = run(mut c, Q_DELJOB, I_DELJOB, [pg.Param.text(job.id), pg.Param.text(job.version)])?
+    if dropped.rows_affected != 1 { fail Fault.Lost(job.id.clone()) }
+    let _ = run(mut c, Q_STRAG, I_STRAG, [pg.Param.text(now), pg.Param.text("success"), pg.Param.text(job.id)])?
+    let _ = c.simple_query("COMMIT")?
+    let _ = run(mut c, Q_BLOCKED, I_BLOCKED, [pg.Param.text(job.id)])?
+}
+
+@derive(std.Json)
+priv struct Reply {
+    priv ok: bool,
+    priv output: str = "",
+    priv error: str = "",
+}
+
+/// Send one job to the warm Python worker and wait for its answer.
+priv fn execute(mut w: std.sys.IoChild, mut buf: std.bytes.Bytes, job: Job) -> Reply fails { std.sys.IoError, std.json.Bad, std.Malformed, Fault } {
+    let kwargs = if job.kwargs == "" { "{}" } else { job.kwargs.clone() }
+    let task = std.json.encode<str>(job.task_path)
+    w.write_all("{\"task\": ${task}, \"kwargs\": ${kwargs}}\n")?
+    buf.clear()
+    loop {
+        if w.read_stdout_some(mut buf)? == 0 { fail Fault.Lost("worker") }
+        let seen = buf.view_of()
+        if seen[seen.len() - 1] == '\n' { break }
+    }
+    std.json.decode<Reply>(std.text.from_utf8_slice(buf.view_of())?)?
+}
+
+/// Claim, run in the warm Python worker, complete: until `want` jobs are done or none is due.
+priv fn serve(mut conn: pg.Conn, want: u64) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, tls.Tls } fails { pg.Error, std.Malformed, std.os.Errno, std.sys.IoError, std.json.Bad, Fault } {
+    let cmd = std.sys.command("python3")
+    cmd.args.push("/w/pyworker.py")
+    let w = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: false })?
+    defer w.abort()
+    let buf = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let started = std.perf.now_ns()
+    while done < want {
+        match claim(mut conn, "default")? {
+            .Some(job) => {
+                let r = execute(mut w, mut buf, job)?
+                if !r.ok { fail Fault.Unsupported(job.id.clone()) }
+                complete(mut conn, job, r.output)?
+                done += 1
+            }
+            .None => break
+        }
+    }
+    let ms = (std.perf.now_ns() - started) / 1000000
+    std.sys.Stdio.write_out("{\"jobs\": ${done}, \"ms\": ${ms}}\n")?
+    0
+}
+
+/// Usage: claimer URL (claim|both|serve) COUNT
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.Unaudited, tls.Disabled } {
+        let a = std.os.args()
+        try {
+            let config = pg.Config.from_url(a[0])?
+            let conn = pg.connect(config)?
+            defer conn.close()
+            let want = std.num.parse_u64(a[2])?
+            let both = a[1] == "both"
+            if a[1] == "serve" { return serve(mut conn, want)? }
+            let done: u64 = 0
+            let started = std.perf.now_ns()
+            while done < want {
+                match claim(mut conn, "default")? {
+                    .Some(job) => {
+                        if both { complete(mut conn, job, "")? }
+                        done += 1
+                    }
+                    .None => break
+                }
+            }
+            let ms = (std.perf.now_ns() - started) / 1000000
+            std.sys.Stdio.write_out("{\"jobs\": ${done}, \"ms\": ${ms}}\n")?
+            0
+        } catch {
+            pg.Error.Server(e) => { std.sys.Stdio.eprintln("server ${e.code}: ${e.message}"); 1 }
+            Fault.Unsupported(id) => { std.sys.Stdio.eprintln("job ${id} needs the Python claim"); 2 }
+            Fault.Lost(id) => { std.sys.Stdio.eprintln("lost job ${id}"); 3 }
+            _ => { std.sys.Stdio.eprintln("failed"); 1 }
+        }
+    }
+}
