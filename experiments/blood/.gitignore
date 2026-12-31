@@ -3,3 +3,4 @@ claimer
 __pycache__/
 .blood/
 tests/store_probe.bin
+dist/

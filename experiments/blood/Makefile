@@ -4,7 +4,7 @@ IMAGE  ?= sqlery-blood-db
 PYTHON ?= python3
 BLOOD   = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -v $(CURDIR):/w -v sqlery-blood-cache:/home/ubuntu/.cache $(IMAGE) blood
 
-.PHONY: image check probe store-probe claimer test test-store queries engine engine-manylinux manylinux-image
+.PHONY: image check probe store-probe claimer test test-store queries engine engine-manylinux manylinux-image wheel
 image:
 	docker build -t $(IMAGE) db
 queries:
@@ -36,3 +36,11 @@ manylinux-image:
 	docker build -t $(IMAGE)-manylinux -f db/Dockerfile.manylinux db
 engine-manylinux:
 	$(GENERIC) -v sqlery-blood-manylinux:/home/ubuntu/.cache $(IMAGE)-manylinux blood build engine.main -o $(ENGINE_OUT)-manylinux
+# The wheel to publish: sqlery with the engine inside. Needs engine-manylinux and uv. WHEEL_OUT must be empty.
+WHEEL_OUT ?= $(CURDIR)/dist
+wheel:
+	mkdir -p ../../src/sqlery/native/bin
+	install -m 755 $(ENGINE_OUT)-manylinux ../../src/sqlery/native/bin/sqlery-engine
+	uv build --wheel -o $(WHEEL_OUT) ../..
+	uvx wheel tags --remove --python-tag py3 --abi-tag none --platform-tag manylinux_2_28_x86_64 $(WHEEL_OUT)/*.whl
+	rm -r ../../src/sqlery/native/bin
