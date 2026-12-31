@@ -33,6 +33,11 @@
     box.setAttribute('aria-label', 'Alarms of the native worker engine');
     box.append(spoken, banner);
 
+    // Absolute, because fetch refuses a page opened as http://user:key@host/ otherwise.
+    function address(path) {
+        return new URL(path, window.location.origin).href;
+    }
+
     function csrfToken() {
         const cookie = document.cookie.split('; ').find((c) => c.startsWith('csrftoken='));
         const field = document.querySelector('[name=csrfmiddlewaretoken]');
@@ -43,7 +48,7 @@
         if (!window.confirm(`Allow the native engine again on ${node}? Its crash count starts from zero.`)) return;
         button.disabled = true;
         try {
-            const response = await fetch(box.dataset.resetUrl, {
+            const response = await fetch(address(box.dataset.resetUrl), {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: {
@@ -134,7 +139,7 @@
 
     async function update() {
         try {
-            const response = await fetch(box.dataset.url, { credentials: 'same-origin' });
+            const response = await fetch(address(box.dataset.url), { credentials: 'same-origin' });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const report = await response.json();
             failures = 0;
