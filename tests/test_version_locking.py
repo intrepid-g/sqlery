@@ -239,9 +239,9 @@ class TestPostgreSQLCompatibility(TestCase):
             status="queued"
         )
 
-        # Postgres should also check version
         success = atomic_claim_job_postgres(job, worker)
 
         assert success is True
-        assert job.version == 1
+        # Old: assert job.version == 1  (a claim leaves the job row untouched since #157)
+        assert job.version == 0
         assert job.worker == worker
