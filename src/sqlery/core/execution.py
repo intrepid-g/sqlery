@@ -114,15 +114,24 @@ class SoftTimeLimitExceeded(Exception):
     """
 
 
-def _arm_soft_limit(task_func: Any, job: Any) -> None:
+def _arm_soft_limit(task_func: Any, job: Any) -> bool:
     """Two-phase SIGALRM: soft limit raises SoftTimeLimitExceeded, then the remainder of
-    the hard limit raises TimeoutError (same error the executors already produce)."""
+    the hard limit raises TimeoutError (same error the executors already produce).
+
+    Returns True when the job has no hard limit at all: then no executor disarms the alarm
+    after the task, and the caller has to.
+    """
     soft = getattr(task_func, "soft_time_limit", None)
     if not soft or not hasattr(signal, "setitimer"):
-        return
+        return False
     hard = getattr(job, "timeout_seconds", None)
-    if hard and soft >= hard:
-        return  # the hard limit fires first anyway
+    # Without a timeout of its own the job still has the default one: the executor armed it
+    # just before, and its handler raises the right error (#85).
+    default_handler = signal.getsignal(signal.SIGALRM)
+    default_left = 0.0 if hard else signal.getitimer(signal.ITIMER_REAL)[0]
+    # Old: if hard and soft >= hard  (the default limit was replaced and never came back)
+    if (hard or default_left) and soft >= (hard or default_left):
+        return False  # the hard limit fires first anyway
 
     state = {"soft_fired": False}
 
@@ -131,6 +140,9 @@ def _arm_soft_limit(task_func: Any, job: Any) -> None:
             state["soft_fired"] = True
             if hard:
                 signal.setitimer(signal.ITIMER_REAL, max(hard - soft, 0.001))
+            elif default_left:
+                signal.signal(signal.SIGALRM, default_handler)
+                signal.setitimer(signal.ITIMER_REAL, max(default_left - soft, 0.001))
             raise SoftTimeLimitExceeded(f"Job {job.id} exceeded soft time limit of {soft} seconds")
         raise TimeoutError(f"Job {job.id} exceeded timeout of {hard} seconds")
 
@@ -140,6 +152,8 @@ def _arm_soft_limit(task_func: Any, job: Any) -> None:
     except ValueError:
         # Not the main thread: signals unavailable, same limitation as the hard timeout.
         logger.warning(f"Job {job.id}: soft_time_limit ignored (not in main thread)")
+        return False
+    return not (hard or default_left)
 
 
 def _with_upstream_results(job: Any, args: tuple | list) -> tuple:
@@ -185,8 +199,9 @@ def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> A
             return cached_val
 
     ctx_tokens = set_current_job(job)
+    disarm = False
     try:
-        _arm_soft_limit(task_func, job)
+        disarm = _arm_soft_limit(task_func, job)
         if getattr(task_func, "bind", False):
             inner = getattr(task_func, "func", task_func)
             result = inner(TaskContext.from_job(job), *args, **kwargs)
@@ -204,6 +219,8 @@ def invoke_task(task_func: Any, job: Any, args: tuple | list, kwargs: dict) -> A
         )
         raise
     finally:
+        if disarm:  # else a soft limit that was not reached fires in the executor's own code
+            signal.setitimer(signal.ITIMER_REAL, 0)
         reset_current_job(ctx_tokens)
 
     if cache_key is not None:
