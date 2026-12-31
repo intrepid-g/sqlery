@@ -225,3 +225,39 @@ assert backend.claim_job(["default"], me).id == lost.id
         setup=_COMMON if mode == "django" else _STANDALONE,
         NOTE=NOTE,
     )
+
+
+def cut_all(path, database):
+    """The job: succeeds, but every connection to the database is cut while it runs."""
+    from django.db import connection
+
+    connection.ensure_connection()
+    cut(database)
+    note(path)
+
+
+def on_success(job, _connection, _result):
+    """The callback: note what the database says about the job at that moment."""
+    with open(os.environ["C169_LOG"], "a") as f:
+        f.write(f"callback, job is {_history(os.environ['C104_DB'])[0][0]}\n")
+
+
+def test_on_success_runs_once_when_the_connection_is_lost_during_the_job(lost_env):
+    """#107: once, and only after the outcome is stored."""
+    env, database = lost_env
+    _work(
+        """
+module = "tests.test_worker_lost_connection_104"
+worker.backend.create_job(
+    task_path=f"{module}.cut_all", queue_name="default", kwargs={"path": LOG, "database": DB},
+    priority=0, scheduled_at=None, max_retries=0, retry_backoff=1.0, allow_parallel=True,
+    timeout_seconds=30, on_success_path=f"{module}.on_success",
+)
+worker.run(max_jobs=1)
+""",
+        env,
+        C104_DB=database,
+    )
+    assert _history(database) == [("success", "")]
+    with open(env["C169_LOG"]) as f:
+        assert f.read() == "ran\ncallback, job is success\n"
