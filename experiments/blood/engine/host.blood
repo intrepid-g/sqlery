@@ -2,7 +2,7 @@
 namespace engine
 
 /// Everything the engine calls outside itself.
-pub layer World = { std.sys.Host, db.Native, Sys }
+pub layer World = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, db.Native, Sys }
 
 pub struct Host {
     pub channel: Channel

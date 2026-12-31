@@ -37,8 +37,10 @@ pub linear struct Worker {
     pub stopping: bool
     /// SIGUSR1 came.
     pub beat_asked: bool
-    /// The connection broke outside the main loop: open another before the next statement.
-    pub lost: bool
+    /// The error that broke the connection: open another before the next statement.
+    pub lost: Option<db.Error>
+    /// The connection may be good, but replace it (BEAT-4, LOOP-5).
+    pub stale: bool
     pub current: Option<i64>
     pub processed: i64
     pub busy_seconds: f64
@@ -49,7 +51,6 @@ pub linear struct Worker {
     pub last_tick: Option<f64>
     pub last_renew: f64
     pub schedule_at: f64
-    pub last_sweep: Option<f64>
     pub last_ready_sweep: Option<f64>
     pub ready_cursor: i64
     pub last_recovery: Option<f64>
@@ -60,24 +61,59 @@ pub linear struct Worker {
     pub pause_read_at: Option<f64>
     /// The shared transaction of a loop pass is open.
     pub inside: bool
+    /// The last pass did some work: an empty claim may only mean that siblings hold the entries.
+    pub hot: bool
+    pub quick_retries: i64
+    pub last_maintenance: Option<f64>
     pub waited_beat: f64
+}
+
+pub fn Worker.new(move opened: store.Store, move set: Settings, move host: Host, worker_id: str) -> Worker {
+    let lease = set.poll.value * 3.0
+    let now = monotonic()
+    Worker {
+        db: move opened, set: move set, host: move host, child: Child.none(), listen: .None, listen_retry_at: 0.0, signals: -1,
+        worker_id: worker_id.clone(), stopping: false, beat_asked: false, lost: .None, stale: false, current: .None, processed: 0,
+        busy_seconds: 0.0, owned: [], lease, rotator: store.Rotator.new(), loop_at: now, last_tick: .None, last_renew: 0.0,
+        schedule_at: 0.0, last_ready_sweep: .None, ready_cursor: 0, last_recovery: .None, idle_delay: .None, idle_delay_at: 0.0,
+        idle_dirty: false, paused_until: .None, pause_read_at: .None, inside: false, hot: false, quick_retries: 0,
+        last_maintenance: .None, waited_beat: now,
+    }
+}
+
+/// Closes the connections.
+pub fn Worker.end(move w: Worker) needs { World } {
+    let Worker { db: opened, listen, signals, .. } = move w
+    opened.close()
+    if move listen is .Some(c) { c.close() }
+    close(signals)
 }
 
 // --- logs ---
 
 /// Hands a record to the host's `logging`; without a host, warnings and worse go to stderr.
-pub fn Worker.log_as(mut w: Worker, logger: str, level: i64, message: str) needs { World } {
-    let least = w.set.levels.get_cloned(logger) ?? DEBUG
+pub fn Host.log(mut h: Host, levels: Map<str, i64>, logger: str, level: i64, message: str, exc: Option<str>) needs { World } {
+    let least = levels.get_cloned(logger) ?? DEBUG
     if level < least { return }
-    if w.host.alive {
-        w.host.channel.send(LOG, .Object([
+    if h.alive {
+        h.channel.send(LOG, .Object([
             entry("logger", text(logger)), entry("level", int(level)), entry("message", text(message)),
-            entry("time", .Float(db.Timestamp.now().us.to_f64() / 1000000.0)),
+            entry("time", .Float(db.Timestamp.now().us.to_f64() / 1000000.0)), entry("exc", text_or_null(exc)),
         ]))
-        w.host.channel.flush()
+        h.channel.flush()
     } else if level >= WARNING {
         std.sys.Stdio.eprintln("[${if level >= ERROR { "ERROR" } else { "WARNING" }}] $logger: $message")
+        if exc is .Some(t) { std.sys.Stdio.eprintln(t) }
     }
+}
+
+pub fn Worker.log_as(mut w: Worker, logger: str, level: i64, message: str) needs { World } {
+    w.host.log(w.set.levels, logger, level, message, .None)
+}
+
+/// With what the database said below the message, where Python prints a traceback.
+pub fn Worker.log_error(mut w: Worker, message: str, e: db.Error) needs { World } {
+    w.host.log(w.set.levels, LOGGER, ERROR, message, .Some(e.message.clone()))
 }
 
 pub fn Worker.log(mut w: Worker, level: i64, message: str) needs { World } { w.log_as(LOGGER, level, message) }
@@ -219,15 +255,21 @@ pub fn Worker.policy(mut w: Worker, task_path: str) -> (store.CrashPolicy, store
 
 // --- the database outside the main loop ---
 
-/// Before a statement: replaces a connection known to be broken.
+/// Before a statement: replaces a connection known to be broken. Not inside a transaction, which
+/// is lost with it: there the error comes again, until the pass is over.
 pub fn Worker.connected(mut w: Worker) needs { World } fails { db.Error } {
-    if !w.lost { return }
+    if w.inside {
+        if w.lost is .Some(e) { fail e.clone() }
+        return
+    }
+    if w.lost is .None && !w.stale { return }
     w.db.reconnect()?
-    w.lost = false
+    w.lost = .None
+    w.stale = false
 }
 
-/// Notes what an error that was logged and passed over says about the connection.
-pub fn Worker.noted(mut w: Worker, e: db.Error) { if e.is_connection_lost() { w.lost = true } }
+/// Notes what an error that is logged and passed over says about the connection.
+pub fn Worker.noted(mut w: Worker, e: db.Error) { if e.is_connection_lost() { w.lost = .Some(e.clone()) } }
 
 /// The next try of something that must not be given up: waits and reconnects. Fails when the error
 /// is of another kind, or at the third try after a stop signal (DBCON-4).
@@ -240,7 +282,7 @@ pub fn Worker.again(mut w: Worker, mut attempt: i64, e: db.Error, what: str) nee
     let delay = store.reconnect_delay(attempt, w.set.reconnect_base, w.set.reconnect_max)
     attempt += 1
     w.log(WARNING, "Worker ${w.worker_id}: DB connection lost while $what (${e.message}); reconnecting in ${fixed(delay)}s (attempt $attempt)")
-    w.lost = true
+    w.lost = .Some(e.clone())
     w.sleep(delay, false)
 }
 
@@ -274,16 +316,16 @@ pub fn Worker.check_beat(mut w: Worker) needs { World } {
         w.beat_asked = false
         w.beat(if w.current is .Some(_) { "busy" } else { "idle" }, w.current)
     }
-    if w.child.busy { return }
+    if w.child.busy || w.inside { return }
     let age = monotonic() - w.loop_at
     if age > w.set.poll.value * 3.0 {
         w.log(WARNING, "Main loop stale (${age.to_i64()}s), resetting DB connections")
-        w.lost = true
+        w.stale = true
     }
 }
 
 /// While the host starts or answers: the beat and the leases stay fresh. Not inside a transaction.
-priv fn Worker.beat_while_waiting(mut w: Worker) needs { World } {
+pub fn Worker.beat_while_waiting(mut w: Worker) needs { World } {
     if w.inside { return }
     let now = monotonic()
     if now - w.waited_beat < std.num.max(w.set.beat.value, 1.0) { return }

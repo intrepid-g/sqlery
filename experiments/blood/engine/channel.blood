@@ -88,6 +88,9 @@ pub fn Channel.hang_up(mut c: Channel) needs { Sys } {
 /// Whether something waits to be written.
 pub fn Channel.pending(c: Channel) -> bool { c.out.len() > 0 && !c.refused }
 
+/// Everything queued so far went out.
+pub fn Channel.all_sent(c: Channel) -> bool { c.out.len() == 0 && !c.refused }
+
 priv fn push_header(mut out: std.bytes.Bytes, kind: u8, length: u64) {
     out.push_u32_be(length.to_u32())
     out.push_byte(kind)

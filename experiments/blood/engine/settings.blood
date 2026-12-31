@@ -144,12 +144,11 @@ pub fn read_settings(body: db.Json, pid: i32) -> (Settings, store.Config) needs 
         pid: pid.to_i64()
         alive_timeout: alive.value
         alive_timeout_is_int: !alive.text.contains(".")
-        worker_queues: queues.clone()
         tag_concurrency: move concurrency
         tag_rates: move rates
         registries: flag_of(s, "ENABLE_REGISTRIES")?
         pg_notify: flag_of(s, "SQLERY_PG_NOTIFY_ENQUEUE")?
-        default_timeout: if timeout is .Some(t) { t.value.to_i64() } else { 600 }
+        default_timeout: if maybe(s, "DEFAULT_TIMEOUT_SECONDS_LOCK")? is .Some(t) { t.value } else { 0.0 }
         retry_backoff_max: if maybe(s, "RETRY_BACKOFF_MAX")? is .Some(n) { .Some(n.value) } else { .None }
         retry_jitter: flag_of(s, "RETRY_JITTER")?
         scheduler_jitter: number_of(s, "SCHEDULER_JITTER_SECONDS")?.value

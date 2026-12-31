@@ -129,6 +129,9 @@ pub fn open_signals() -> i32 needs { Sys } fails { std.os.Errno } {
     Sys.signalfd(-1, mask_of([SIGINT, SIGTERM, SIGUSR1]), O_NONBLOCK | O_CLOEXEC)?
 }
 
+/// A write into a closed pipe is an error from here on, not the end of the worker.
+pub fn block_pipe_signal() needs { Sys } fails { std.os.Errno } { let _ = Sys.sigprocmask(0, mask_of([SIGPIPE]), 0)? }
+
 /// The signals that came since the last call.
 pub fn take_signals(fd: i32) -> Vec<i32> needs { Sys } {
     let out: Vec<i32> = []
