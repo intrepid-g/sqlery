@@ -37,7 +37,7 @@ from .db_compat import (
     write_atomic,
 )
 # Old: from .models import DaemonLease, QueuedJob, ScheduledTask, JobRegistry, TagLock, Worker
-from . import history, lean, ready
+from . import history, lean, ready, registries
 from .models import (
     ConcurrentModificationError,
     DaemonLease,
@@ -1168,10 +1168,8 @@ class DjangoBackend(DatabaseBackend):
         """Get jobs in a specific registry."""
         # Old: .select_related("job") and filter(job__queue_name=queue_name)
         # JobRegistry.job FK demoted to job_id (D4, Phase 15); select_related and FK traversal removed.
-        query = self.JobRegistry.objects.filter(
-            registry_type=registry_type,
-            exited_at__isnull=True,
-        )
+        # Old: exited_at__isnull=True alone, which for 'started' was every job ever run (#85)
+        query = registries.active_entries(registry_type)
 
         if queue_name:
             # Old: query = query.filter(job__queue_name=queue_name)
@@ -1853,6 +1851,10 @@ class DjangoBackend(DatabaseBackend):
         settled = history.settle_finished(limit)
         result = ready.maintain(queue_names, limit, after_job_id)
         result["settled"] = settled
+        try:
+            registries.close_started()
+        except Exception:
+            logger.warning("Closing ended 'started' registry entries failed", exc_info=True)
         return result
 
     def history_table_exists(self) -> bool:
