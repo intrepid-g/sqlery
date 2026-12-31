@@ -440,5 +440,19 @@ priv fn settle_unchanged(mut s: Store, job: Job, status: str) -> bool needs { db
 }
 
 /// Puts a running job back in the queue; the row never changed. False: it was not running.
-pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool { false }
+pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let found = one_job(mut s, if django(s) { "job.queued_by_id" } else { "job.by_id" }, [("job_id", .Int(job_id))])?
+    let .Some(job) = found else { undo(mut s); return false }
+    // Closing the attempt decides between a requeue, a completion and a recovery.
+    if job.status != "queued" || close_open(mut s, job_id, "abandoned")? < 1 { undo(mut s); return false }
+    add_ready(mut s, [job.clone()], false)?
+    commit(mut s)?
+    true
+}
+
+/// Clause ZS-6 of `contract/zombie_sweep.py`: true puts a crashed job back in the queue, false fails it.
+pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool {
+    policy.acks_late && (!child_crash || policy.reject_on_worker_lost) && abandoned < policy.max_crash_requeues
+}

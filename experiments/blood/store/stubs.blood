@@ -5,11 +5,6 @@ priv fn todo() -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: "
 
 pub fn require_schema(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn listen_channel(queue: str) -> str { queue.clone() }
-pub fn claim_job(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn can_execute_job(mut s: Store, job: Job) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn update_job_child_pid(mut s: Store, job: Job, child_pid: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn has_claimable_ready(mut s: Store, queues: [str]) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn next_due_delay(mut s: Store, queues: [str]) -> Option<f64> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn retry_budget_left(job: Job) -> bool { false }
 pub fn pending_reason(reason: str) -> str { reason.clone() }
 pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { std.sys.Random } { 0.0 }

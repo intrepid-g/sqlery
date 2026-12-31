@@ -1,0 +1,614 @@
+/// Claiming: the next job of these queues that every rule lets run now.
+namespace store
+
+priv const CLAIMING: str = "sqlery.core.claiming"
+priv const QUEUE_LOCK: str = "__queue__:"
+/// How many ready entries Django reads at once.
+priv const PAGE: i64 = 10
+
+/// `.None`: nothing can run now. The job reads as running and carries its attempt.
+pub fn claim_job(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    s.claimed = .None
+    let got = if django(s) { django_claim(mut s, queues, worker_id)? } else { standalone_claim(mut s, queues, worker_id)? }
+    s.claimed = got.clone()
+    got
+}
+
+// ---- what both modes ask -----------------------------------------------------------------------
+
+/// The static limits with those of the database over them. A table that cannot be read counts as empty.
+priv fn tag_limits(mut s: Store) -> Vec<TagLimit> needs { db.Native } {
+    let out: Vec<TagLimit> = []
+    for t in s.config.tag_concurrency { out.push(TagLimit { tag: t.tag.clone(), limit: t.limit }) }
+    let found = try q(mut s, "tag_lock.limits", [])
+    if found is .Ok(rows) {
+        for i in 0..rows.len() {
+            let tag = (try rows.text(i, 0)).ok() ?? ""
+            let limit = (try rows.int(i, 1)).ok() ?? 0
+            let old = false
+            for t in mut out { if t.tag == tag { t.limit = limit; old = true } }
+            if !old { out.push(TagLimit { tag, limit }) }
+        }
+    }
+    out
+}
+
+priv fn limit_of(limits: [TagLimit], tag: str) -> Option<i64> {
+    for t in limits { if t.tag == tag { return .Some(t.limit) } }
+    .None
+}
+
+priv fn rate_of(s: Store, tag: str) -> Option<str> {
+    for t in s.config.tag_rates { if t.tag == tag { return .Some(t.rate.clone()) } }
+    .None
+}
+
+/// The job's tags that have a limit, sorted: every claimer locks them in this order.
+priv fn limited_tags(s: Store, tags: [str], limits: [TagLimit]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tags { if limit_of(limits, t).is_some() || rate_of(s, t).is_some() { out.push(t.clone()) } }
+    out.sort()
+    out
+}
+
+priv struct Rate { priv count: i64, priv seconds: i64 }
+
+/// `parse_rate_limit`. The failure is the text of its `ValueError`.
+priv fn parse_rate(text: str) -> Result<Rate, str> {
+    let bad: Result<Rate, str> = .Err("Invalid rate limit format: '$text'. Expected format: '{count}/{unit}' where unit is s, m, h, or like 10s, 30m")
+    // `$` also matches before a final newline.
+    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    let slash: Option<u64> = try text.find("/")
+    let .Some(at) = slash else { return bad }
+    if at == 0 || at + 1 >= end { return bad }
+    let unit = text[end - 1..end]
+    let count = text[0..at]
+    let times = text[at + 1..end - 1]
+    if !digits(count) || !(times == "" || digits(times)) { return bad }
+    let one: i64 = if unit == "s" { 1 } else if unit == "m" { 60 } else if unit == "h" { 3600 } else { return bad }
+    let n: Option<i64> = try std.num.parse_i64(count)
+    let k: Option<i64> = if times == "" { .Some(1) } else { try std.num.parse_i64(times) }
+    let allowed = n ?? 9223372036854775807
+    let factor = k ?? 0
+    if allowed <= 0 { return .Err("Rate limit count must be positive, got $allowed. Example: '60/m' allows 60 requests per minute.") }
+    if factor <= 0 { return .Err("Time multiplier must be positive, got $factor. Example: '1/10s' means 1 request per 10 seconds.") }
+    .Ok(Rate { count: allowed, seconds: factor * one })
+}
+
+priv fn digits(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < '0' || b > '9' { return false } }
+    text != ""
+}
+
+/// How many jobs with this tag run now or, with `since`, have started since then.
+priv fn count_tag(mut s: Store, tag: str, since: Option<db.Timestamp>) -> i64 needs { db.Native } fails { db.Error } {
+    let name = if since.is_some() { "tag.started" } else { "tag.running" }
+    let params: Vec<(str, db.Value)> = [("tag_list", .Json(db.Json.List([.Text(tag.clone())]).dumps()))]
+    if since is .Some(t) { params.push(("since", .Time(t))) }
+    let rows = q(mut s, name, params)?
+    if s.target is .DjangoPostgres { return rows.int(0, 0)? }
+    let n: i64 = 0
+    for i in 0..rows.len() {
+        if rows.is_null(i, 0) { continue }
+        if texts(items_of(.Some(rows.text(i, 0)?))).contains(tag) { n += 1 }
+    }
+    n
+}
+
+// ---- the queue lock ----------------------------------------------------------------------------
+
+/// A running job of a queue, as the lock sees it.
+@derive(Copy)
+priv struct Holder { priv dead: bool, priv registered: bool, priv beat: Option<db.Timestamp>, priv claimed_at: db.Timestamp, priv timeout: f64 }
+
+/// `queue_lock_holders`: the running jobs of a queue, without `except`.
+priv fn holders_of(mut s: Store, queue: str, except: Option<i64>) -> Vec<Holder> needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = [("queue_name", .Text(queue.clone()))]
+    let suffix = if except is .Some(id) { params.push(("job_id", .Int(id))); ".except" } else { "" }
+    let out: Vec<Holder> = []
+    if !django(s) {
+        let rows = q(mut s, "queue.lock_holders$suffix", params)?
+        for i in 0..rows.len() {
+            let status: Option<str> = if rows.is_null(i, 2) { .None } else { .Some(rows.text(i, 2)?) }
+            let beat: Option<db.Timestamp> = if rows.is_null(i, 3) { .None } else { .Some(rows.time(i, 3, s.times)?) }
+            let registered = status.is_some() || beat.is_some()
+            out.push(Holder { dead: (status ?? "") == "dead", registered, beat, claimed_at: rows.time(i, 1, s.times)?, timeout: timeout_of(s, rows, i, 0)? })
+        }
+        return out
+    }
+    let running = q(mut s, "queue.running_timeouts$suffix", params)?
+    if running.len() == 0 { return out }
+    let ids: Vec<i64> = []
+    for i in 0..running.len() { ids.push(running.int(i, 0)?) }
+    let of: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut of)
+    let owners = q(mut s, "attempt.owners", of)?
+    let keys: Vec<std.Uuid> = []
+    for i in 0..owners.len() {
+        if !owners.is_null(i, 1) { let id = owners.uuid(i, 1)?; if !keys.contains(id) { keys.push(id) } }
+    }
+    let workers: Vec<WorkerRow> = []
+    if keys.len() > 0 {
+        let wanted: Vec<(str, db.Value)> = []
+        for id in keys { wanted.push(("worker_ids", .Uuid(id))) }
+        let rows = q(mut s, "worker.by_ids", wanted)?
+        for i in 0..rows.len() { workers.push(worker_of(rows, i, s.times)?) }
+    }
+    for i in 0..owners.len() {
+        let timeout = s.config.default_timeout
+        for j in 0..ids.len() { if ids[j] == owners.int(i, 0)? { timeout = timeout_of(s, running, j, 1)? } }
+        let holder = Holder { dead: false, registered: false, beat: .None, claimed_at: owners.time(i, 2, s.times)?, timeout }
+        if !owners.is_null(i, 1) {
+            let id = owners.uuid(i, 1)?
+            for w in workers { if w.id == id { holder.registered = true; holder.dead = w.status == "dead"; holder.beat = .Some(w.last_heartbeat) } }
+        }
+        out.push(holder)
+    }
+    out
+}
+
+/// `timeout or default_timeout`.
+priv fn timeout_of(s: Store, rows: db.Rows, row: u64, column: u64) -> f64 fails { db.Error } {
+    if rows.is_null(row, column) { return s.config.default_timeout }
+    let n = rows.int(row, column)?
+    if n == 0 { s.config.default_timeout } else { n.to_f64() }
+}
+
+/// `must_wait`: whether a live holder has the queue. One with a worker is live while that beats, one
+/// without until its timeout and a minute's grace have passed.
+priv fn queue_locked(mut s: Store, queue: str, except: Option<i64>) -> bool needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let holders = holders_of(mut s, queue, except)?
+    let now = db.Timestamp.now()
+    for h in holders {
+        if h.registered {
+            let .Some(beat) = h.beat else { continue }
+            if !h.dead && (now.us - beat.us).to_f64() / 1_000_000.0 < s.config.alive_timeout * 3.0 { return true }
+        } else if now.us < later(h.claimed_at, h.timeout + 60.0).us { return true }
+    }
+    false
+}
+
+pub fn can_execute_job(mut s: Store, job: Job) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    job.allow_parallel || !queue_locked(mut s, job.queue_name, .Some(job.id))?
+}
+
+// ---- the attempt -------------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum Judged { Claimed, Keep, Restore }
+
+/// Locks the job row and judges the claim, after its ready entry was deleted. `Keep`: the entry was
+/// stale and stays away. `Restore`: only the row moved or is busy, so the entry has to come back.
+priv fn judge_claim(mut s: Store, job: Job) -> Judged needs { db.Native } fails { db.Error } {
+    let key: Vec<(str, db.Value)> = [("job_id", .Int(job.id)), ("created_at", .Time(job.created_at))]
+    let rows = q(mut s, "job.lock_for_claim", key)?
+    if rows.len() == 0 {
+        if !django(s) { return .Restore }
+        return if q(mut s, "job.exists", key)?.len() > 0 { .Restore } else { .Keep }
+    }
+    let running = is_running(mut s, job.id)?
+    if rows.text(0, 0)? != "queued" || running { return .Keep }
+    let version = if rows.is_null(0, 1) { 0 } else { rows.int(0, 1)? }
+    if version == job.version { .Claimed } else { .Restore }
+}
+
+/// Inserts the attempt: this is what makes the job running.
+priv fn open_attempt_for(mut s: Store, mut job: Job, worker: Option<std.Uuid>, now: db.Timestamp) needs { db.Native, std.sys.Random } fails { db.Error } {
+    let made = try std.Uuid.v4()
+    let .Ok(token) = made else { fail misuse("the system gives no random numbers") }
+    let pid = s.config.pid
+    let rows = q(mut s, "attempt.open", [
+        ("job_id", .Int(job.id)), ("token", .Text(token.text())), ("worker_id", or_null_uuid(worker)), ("worker_pid", .Int(pid)), ("child_pid", .Null),
+        ("claimed_at", .Time(now)), ("finished_at", .Null), ("outcome", .Null), ("node_id", .Text(s.config.node_id.clone())),
+    ])?
+    let id = if rows.len() > 0 { rows.int(0, 0)? } else { q(mut s, "attempt.last_id", [])?.int(0, 0)? }
+    let attempt = Attempt { id, token: token.text(), job_id: job.id, claimed_at: now, worker_id: worker, worker_pid: .Some(pid), child_pid: .None }
+    show_running(mut job, attempt)
+    job.attempt = .Some(attempt)
+}
+
+// ---- Django ------------------------------------------------------------------------------------
+
+priv struct Candidate { priv slot: i64, priv job: Job }
+
+/// `DjangoBackend.claim_job`: the whole claim is one transaction, or part of the one [[Store.enter]] opened.
+priv fn django_claim(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let own = s.depth == 0
+    if own { begin(mut s)? }
+    errdefer { if own { undo(mut s) } }
+    let got = django_scan(mut s, queues, worker_id)?
+    if own { commit(mut s)? }
+    got
+}
+
+priv fn django_scan(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let worker: Option<std.Uuid> = if resolve_worker(mut s, worker_id)? is .Some(w) { .Some(w.id) } else { .None }
+    if worker.is_none() {
+        if address_of(worker_id)? is .Some(where) {
+            let (w, created) = register(mut s, where.0, where.1, Beat { status: "idle" })?
+            if created { note(mut s, .Info, "sqlery.django_sqlery.backend", "Auto-registered worker $worker_id on-demand") }
+            worker = .Some(w.id)
+        } else if !ephemeral(worker_id) { return .None }
+    }
+    expire_waiting(mut s)?
+    let seen: Vec<i64> = []
+    let locked: Vec<str> = []
+    while true {
+        let page = next_page(mut s, queues, seen, locked)?
+        if page.len() == 0 { return .None }
+        for c in page { seen.push(c.job.id) }
+        // The limits of the database are read once per page, when a job with tags first asks.
+        let limits: Option<Vec<TagLimit>> = .None
+        for c in move page {
+            let Candidate { slot, job } = move c
+            if !job.allow_parallel && locked.contains(job.queue_name) { continue }
+            if !tags_allow(mut s, job, mut limits)? { continue }
+            if !dependencies_allow(mut s, job)? { continue }
+            if !job.allow_parallel {
+                // B9: SQLite does not ask again once it holds the write lock.
+                if !lock_tags(mut s, ["$QUEUE_LOCK${job.queue_name}"])? || queue_locked(mut s, job.queue_name, .None)? {
+                    locked.push(job.queue_name.clone())
+                    continue
+                }
+            }
+            if !take(mut s, slot, mut job, worker)? { continue }
+            if worker is .Some(id) {
+                let _ = q(mut s, "worker.claimed", [("status", .Text("busy")), ("current_job_id", .Int(job.id)), ("last_heartbeat", .Time(db.Timestamp.now())), ("worker_id", .Uuid(id))])?
+            }
+            // B14: nothing in this worker closes the entry again.
+            let started = iso(s, job.started_at ?? job.created_at, true)
+            let _ = q(mut s, "registry.add", [
+                ("job_id", .Int(job.id)), ("registry_type", .Text("started")), ("entered_at", .Time(db.Timestamp.now())),
+                ("metadata", .Json(db.Json.Object([entry("started_at", .Text(started)), entry("worker_id", if worker is .Some(id) { .Text(id.text()) } else { .Null })]).dumps())),
+            ])?
+            return .Some(job)
+        }
+    }
+    .None
+}
+
+/// `expire_ttl_jobs`: fails the waiting jobs whose ttl is over.
+priv fn expire_waiting(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let now = db.Timestamp.now()
+    let rows = q(mut s, "job.waiting_with_ttl", [])?
+    let expired: Vec<Job> = []
+    for j in move jobs_of(rows, s.times, .Live)? { if later(j.created_at, (j.ttl ?? 0).to_f64()).us < now.us { expired.push(j) } }
+    for j in move expired {
+        let id = j.id
+        let ttl = j.ttl ?? 0
+        if django_failure(mut s, move j, "Job expired after ${ttl}s in queue", "", "expired", .None, Waiting { idle_only: true, deliver: true })? is .Done(_) {
+            note(mut s, .Info, CLAIMING, "Expired job $id (ttl=${ttl}s)")
+        } else {
+            note(mut s, .Debug, CLAIMING, "Job $id is no longer queued; skipping expiry")
+        }
+    }
+}
+
+/// The next ready entries in claim order with their jobs; stale entries are dropped on the way.
+priv fn next_page(mut s: Store, queues: [str], seen: [i64], locked: [str]) -> Vec<Candidate> needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let out: Vec<Candidate> = []
+    if queues.len() == 0 { return out }
+    let name = "ready.page"
+    let params: Vec<(str, db.Value)> = [("now", .Time(db.Timestamp.now())), ("limit", .Int(PAGE))]
+    each_text("queues", queues, mut params)
+    if seen.len() > 0 {
+        name.push(".after")
+        each("exclude_ids", seen, mut params)
+        if locked.len() > 0 {
+            name.push(".serial")
+            let sorted: Vec<str> = []
+            for x in locked { sorted.push(x.clone()) }
+            sorted.sort()
+            each_text("locked_queues", sorted, mut params)
+        }
+    }
+    let entries = q(mut s, name, params)?
+    if entries.len() == 0 { return out }
+    let ids: Vec<i64> = []
+    let keys: Vec<Vec<(str, db.Value)>> = []
+    for i in 0..entries.len() {
+        let id = int_of(entries, i, "job_id")?
+        ids.push(id)
+        keys.push([("job_id", .Int(id)), ("created_at", .Time(time_of(entries, i, "created_at", s.times)?))])
+    }
+    let found = if keys.len() == 1 { q(mut s, "job.by_key", keys[0])? } else { many(mut s, "job.by_keys", [], keys)? }
+    let jobs = jobs_of(found, s.times, .Live)?
+    let missing: Vec<(str, db.Value)> = []
+    for id in ids { if find_job(jobs, id).is_none() { missing.push(("job_ids", .Int(id))) } }
+    if missing.len() > 0 {
+        let more = q(mut s, "job.by_ids", missing)?
+        for j in move jobs_of(more, s.times, .Live)? { jobs.push(j) }
+    }
+    let of: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut of)
+    let open = q(mut s, "attempt.open_of_jobs", of)?
+    let running: Vec<i64> = []
+    for i in 0..open.len() { running.push(int_of(open, i, "job_id")?) }
+    let stale: Vec<i64> = []
+    for i in 0..ids.len() {
+        let good = false
+        if find_job(jobs, ids[i]) is .Some(j) {
+            if j.status == "queued" && !running.contains(j.id) {
+                good = true
+                out.push(Candidate { slot: int_of(entries, i, "slot")?, job: j.to_owned() })
+            }
+        }
+        if !good { stale.push(ids[i]) }
+    }
+    if stale.len() > 0 { remove_entries(mut s, stale)? }
+    // A page of nothing but stale entries ends the scan, as in Python.
+    out
+}
+
+priv fn find_job(jobs: [Job], id: i64) -> Option<view Job> {
+    for i in 0..jobs.len() { if jobs[i].id == id { return .Some(jobs[i]) } }
+    .None
+}
+
+/// The concurrency and rate limits of the job's tags.
+priv fn tags_allow(mut s: Store, job: Job, mut limits: Option<Vec<TagLimit>>) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let tags = tags_of(job)
+    if tags.len() == 0 { return true }
+    if limits.is_none() { limits = .Some(tag_limits(mut s)) }
+    let .Some(known) = limits else { return true }
+    let busy = limited_tags(s, tags, known)
+    if busy.len() > 0 { if !lock_tags(mut s, busy)? { return false } }
+    for tag in tags {
+        if limit_of(known, tag) is .Some(limit) { if count_tag(mut s, tag, .None)? >= limit { return false } }
+    }
+    for tag in tags {
+        let .Some(text) = rate_of(s, tag) else { continue }
+        if text == "" { continue }
+        match parse_rate(text) {
+            .Err(why) => note(mut s, .Error, CLAIMING, "Invalid rate limit for tag '$tag': $why")
+            .Ok(rate) => {
+                let started = count_tag(mut s, tag, .Some(later(db.Timestamp.now(), -rate.seconds.to_f64())))?
+                if started >= rate.count {
+                    note(mut s, .Debug, CLAIMING, "Rate limit exceeded for tag '$tag': $started/${rate.count} started in last ${rate.seconds}.0s")
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// `acquire_tag_locks`: false when another worker holds one of them. SQLite has nothing to lock.
+priv fn lock_tags(mut s: Store, tags: [str]) -> bool needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = []
+    each_text("tags", tags, mut params)
+    let rows = q(mut s, "tag_lock.existing", params)?
+    let there: Vec<str> = []
+    for i in 0..rows.len() { there.push(rows.text(i, 0)?) }
+    let fresh: Vec<Vec<(str, db.Value)>> = []
+    for t in tags { if !there.contains(t) { fresh.push([("tag", .Text(t.clone()))]) } }
+    if fresh.len() > 0 { let _ = many(mut s, "tag_lock.add", [], fresh)? }
+    let got = q(mut s, "tag_lock.lock", params)?
+    if !postgres(s) { return true }
+    let locked: Vec<str> = []
+    for i in 0..got.len() { locked.push(got.text(i, 0)?) }
+    for t in tags { if !locked.contains(t) { return false } }
+    true
+}
+
+/// `dependency_state`. A job that must wait moves to the blocked set, one that never can run fails.
+priv fn dependencies_allow(mut s: Store, job: Job) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    match judge(mut s, job)? {
+        .Met => true
+        .Pending => {
+            note(mut s, .Debug, CLAIMING, "Skipping job ${job.id} - dependencies not yet complete")
+            block(mut s, job)?
+            false
+        }
+        .Failed(ids) => {
+            let shown = list_text(ids)
+            match django_failure(mut s, job.clone(), "Dependencies failed: $shown", "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? {
+                .Fenced(why) => note(mut s, .Debug, CLAIMING, "Job ${job.id} was modified concurrently; skipping: $why")
+                _ => note(mut s, .Info, CLAIMING, "Failed job ${job.id} due to failed dependencies: $shown")
+            }
+            false
+        }
+    }
+}
+
+priv fn waits_of(job: Job) -> Vec<Vec<(str, db.Value)>> needs { std.sys.Clock } {
+    let now = db.Timestamp.now()
+    let out: Vec<Vec<(str, db.Value)>> = []
+    for dep in dependency_ids(job) { out.push([("job_id", .Int(job.id)), ("dependency_id", .Int(dep)), ("created_at", .Time(job.created_at)), ("blocked_at", .Time(now))]) }
+    out
+}
+
+/// `ready.block`. Looks again after the commit: a dependency may have finished before the rows could be seen.
+priv fn block(mut s: Store, job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let waits = waits_of(job)
+    if waits.len() == 0 { return }
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        let held = q(mut s, "ready.delete_job", [("job_id", .Int(job.id))])?.affected > 0
+        if held { let _ = many(mut s, "blocked.add", [], waits)? }
+        commit(mut s)?
+        if !held { return }
+    }
+    after(mut s, .Recheck { job_id: job.id, created_at: job.created_at })
+}
+
+/// `atomic_claim_job`: whoever deletes the ready entry has the job.
+priv fn take(mut s: Store, slot: i64, mut job: Job, worker: Option<std.Uuid>) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    if delete_entry(mut s, slot, job.id)? < 1 { commit(mut s)?; return false }
+    match judge_claim(mut s, job)? {
+        .Restore => { undo(mut s); false }
+        .Keep => { commit(mut s)?; false }
+        .Claimed => {
+            open_attempt_for(mut s, mut job, worker, db.Timestamp.now())?
+            commit(mut s)?
+            true
+        }
+    }
+}
+
+// ---- standalone --------------------------------------------------------------------------------
+
+/// `SQLAlchemyBackend.claim_job`: one short transaction per candidate.
+priv fn standalone_claim(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let blocked: Vec<(i64, db.Timestamp)> = []
+    let failed: Vec<i64> = []
+    let got = try standalone_scan(mut s, queues, worker_id, mut blocked, mut failed)
+    // Also after an error: what was blocked or failed before it is committed.
+    for b in blocked { recheck_quietly(mut s, b.0, b.1) }
+    for id in failed { release_dependents_quietly(mut s, id, .None) }
+    match move got {
+        .Ok(job) => job
+        .Err(e) => fail e
+    }
+}
+
+@derive(Copy)
+priv struct Cursor { priv priority: i64, priv created_at: db.Timestamp, priv job_id: i64 }
+
+priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked: Vec<(i64, db.Timestamp)>, mut failed: Vec<i64>) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let now = db.Timestamp.now()
+    let worker: Option<std.Uuid> = if ephemeral(worker_id) { .None } else { .Some(worker_key(worker_id)) }
+    let cursor: Option<Cursor> = .None
+    let locked: Vec<str> = []
+    while true {
+        begin(mut s)?
+        errdefer undo(mut s)
+        let name = "ready.next"
+        let params: Vec<(str, db.Value)> = [("now", .Time(now))]
+        each_text("queues", queues, mut params)
+        if cursor is .Some(c) {
+            name.push(".after")
+            params.push(("after_priority", .Int(c.priority)))
+            params.push(("after_created_at", .Time(c.created_at)))
+            params.push(("after_job_id", .Int(c.job_id)))
+            if locked.len() > 0 { name.push(".serial"); each_text("locked_queues", locked, mut params) }
+        }
+        let entries = q(mut s, name, params)?
+        if entries.len() == 0 { commit(mut s)?; return .None }
+        let slot = int_of(entries, 0, "slot")?
+        let id = int_of(entries, 0, "job_id")?
+        let created_at = time_of(entries, 0, "created_at", s.times)?
+        cursor = .Some(Cursor { priority: int_of(entries, 0, "priority")?, created_at, job_id: id })
+
+        let found = one_job(mut s, "job.by_key", [("job_id", .Int(id)), ("created_at", .Time(created_at))])?
+        if found.is_none() { found = one_job(mut s, "job.by_id", [("job_id", .Int(id))])? }
+        let stale = true
+        if found is .Some(j) { if j.status == "queued" { stale = is_running(mut s, id)? } }
+        let candidate: Option<Job> = if stale { .None } else { move found }
+        let .Some(job) = move candidate else {
+            let _ = delete_entry(mut s, slot, id)?
+            commit(mut s)?
+            continue
+        }
+
+        // `_claim_decision`
+        let over: Option<str> = .None
+        let reason = "expired"
+        let wait = false
+        let ttl = job.ttl ?? 0
+        if ttl != 0 && (now.us - job.created_at.us).to_f64() / 1_000_000.0 > ttl.to_f64() {
+            over = .Some("Job expired after ${ttl}s in queue (ttl)")
+        } else {
+            match judge(mut s, job)? {
+                .Met => {}
+                .Pending => wait = true
+                .Failed(ids) => { over = .Some("Dependencies failed: ${list_text(ids)}"); reason = "dependency_failed" }
+            }
+        }
+        if over is .Some(error) {
+            fail_queued(mut s, job, error, reason, now)?
+            let _ = q(mut s, "ready.delete_jobs", [("job_ids", .Int(id))])?
+            commit(mut s)?
+            failed.push(id)
+            continue
+        }
+        if wait {
+            let waits = waits_of(job)
+            if waits.len() > 0 {
+                if delete_entry(mut s, slot, id)? == 1 {
+                    let _ = many(mut s, "blocked.add", [], waits)?
+                    blocked.push((id, created_at))
+                }
+            }
+            commit(mut s)?
+            continue
+        }
+        if tag_limited(mut s, job, now)? { commit(mut s)?; continue }
+        if serial_wait(mut s, job, mut locked)? { commit(mut s)?; continue }
+        if delete_entry(mut s, slot, id)? != 1 { commit(mut s)?; continue }
+        if !postgres(s) {
+            // The delete took the write lock, so this answer holds until the commit (#72).
+            if serial_wait(mut s, job, mut locked)? { undo(mut s); continue }
+        }
+        match judge_claim(mut s, job)? {
+            .Restore => undo(mut s)
+            .Keep => commit(mut s)?
+            .Claimed => {
+                open_attempt_for(mut s, mut job, worker, now)?
+                commit(mut s)?
+                return .Some(job)
+            }
+        }
+    }
+    .None
+}
+
+/// `_queue_locked`; a queue found locked stays so for this scan.
+priv fn serial_wait(mut s: Store, job: Job, mut locked: Vec<str>) -> bool needs { db.Native, std.sys.Clock } fails { db.Error } {
+    if job.allow_parallel { return false }
+    let wait = postgres(s) && !try_lock(mut s, "$QUEUE_LOCK${job.queue_name}")?
+    if !wait { wait = locked.contains(job.queue_name) || queue_locked(mut s, job.queue_name, .None)? }
+    if wait && !locked.contains(job.queue_name) { locked.push(job.queue_name.clone()) }
+    wait
+}
+
+priv fn try_lock(mut s: Store, key: str) -> bool needs { db.Native } fails { db.Error } { q(mut s, "lock.try_advisory", [("key", .Text(key.clone()))])?.bool(0, 0)? }
+
+/// `_tag_limited`: a busy lock counts as a reached limit.
+priv fn tag_limited(mut s: Store, job: Job, now: db.Timestamp) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let tags = tags_of(job)
+    if tags.len() == 0 { return false }
+    let limits = tag_limits(mut s)
+    let limited = limited_tags(s, tags, limits)
+    if postgres(s) { for t in limited { if !try_lock(mut s, t)? { return true } } }
+    for t in limited {
+        if limit_of(limits, t) is .Some(limit) { if count_tag(mut s, t, .None)? >= limit { return true } }
+        if rate_of(s, t) is .Some(text) {
+            if parse_rate(text) is .Ok(rate) { if count_tag(mut s, t, .Some(later(now, -rate.seconds.to_f64())))? >= rate.count { return true } }
+        }
+    }
+    false
+}
+
+// ---- around the claim --------------------------------------------------------------------------
+
+pub fn update_job_child_pid(mut s: Store, job: Job, child_pid: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin_alone(mut s)?
+    errdefer undo_alone(mut s)
+    if job.attempt is .Some(a) {
+        let _ = q(mut s, "attempt.set_child_pid", [("child_pid", .Int(child_pid)), ("attempt_id", .Int(a.id)), ("token", .Text(a.token.clone()))])?
+    } else {
+        let _ = q(mut s, "attempt.set_child_pid.by_job", [("child_pid", .Int(child_pid)), ("job_id", .Int(job.id))])?
+    }
+    commit_alone(mut s)?
+}
+
+pub fn has_claimable_ready(mut s: Store, queues: [str]) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if queues.len() == 0 { return false }
+    let params: Vec<(str, db.Value)> = [("now", .Time(db.Timestamp.now()))]
+    each_text("queues", queues, mut params)
+    q(mut s, "ready.any_claimable", params)?.len() > 0
+}
+
+pub fn next_due_delay(mut s: Store, queues: [str]) -> Option<f64> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if queues.len() == 0 { return .None }
+    let now = db.Timestamp.now()
+    let params: Vec<(str, db.Value)> = [("now", .Time(now))]
+    each_text("queues", queues, mut params)
+    let rows = q(mut s, "ready.next_due", params)?
+    if rows.len() == 0 || rows.is_null(0, 0) { return .None }
+    .Some(seconds(s, now, rows.time(0, 0, s.times)?))
+}
