@@ -609,8 +609,8 @@ def set_up_project() -> None:
 
 def main() -> None:
     sys.path[:] = json.loads(os.environ["SQLERY_ENGINE_SYS_PATH"])
+    set_up_project()  # beside the host, which prepares at the same time
     host = Host()
-    set_up_project()
     check_database(host.config["database"])
 
     from sqlery.native import launch
