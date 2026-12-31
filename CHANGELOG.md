@@ -6,9 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.37.1-python] - 2026-12-31
+
 ### Fixed
 
 - **Standalone: the daemon no longer marks healthy jobs as failed (#102).** Its sweep for abandoned jobs could look just after a worker had claimed a job, while the worker's row still named the job before. The new job was then failed with "moved on to job … this job was abandoned", although it ran to its end. Django mode was not seen to be affected. *Look for failed jobs with `termination_reason = 'zombie_job'` and that text: their work was probably done, so check before you run them again. Jobs that depend on them may have failed too.*
+
+### Development
+
+- `make test-docker` runs the CI steps on your machine in Docker, with the Python, Django and PostgreSQL version you choose, and also the PostgreSQL tests that CI skips (#106).
 
 ## [0.37.0-python] - 2026-12-31
 
