@@ -14,7 +14,8 @@ from django.core.paginator import Paginator
 from django.db.models import Avg, Count, IntegerField, Max, Min, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from ..compat import get_backend
 from sqlery.contract import dashboard as dash_contract

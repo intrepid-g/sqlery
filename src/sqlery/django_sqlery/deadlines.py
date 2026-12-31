@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from django.db.models import F
-from django.utils import timezone as django_tz
+from sqlery.django_sqlery import timezone as django_tz
 
 from sqlery.core.attempts import OUTCOME_ABANDONED
 

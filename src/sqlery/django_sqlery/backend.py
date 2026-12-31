@@ -15,7 +15,8 @@ from typing import Any
 
 from django.db import connection, IntegrityError, models as db_models, transaction
 from django.db.models import Q, Count
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.contract import database as db_contract
 from sqlery.core.db_resilience import retry_on_db_error
@@ -163,7 +164,7 @@ class DjangoBackend(DatabaseBackend):
         """
         if not self._partitioned_pg():
             return None
-        return connection.cursor()
+        return timezone.aware_cursor(connection.cursor())
 
     @contextmanager
     def raw_cursor(self):
@@ -185,7 +186,7 @@ class DjangoBackend(DatabaseBackend):
         if not self._partitioned_pg():
             yield None
             return
-        cur = connection.cursor()
+        cur = timezone.aware_cursor(connection.cursor())
         try:
             yield cur
         finally:
@@ -255,6 +256,7 @@ class DjangoBackend(DatabaseBackend):
         threshold_days = get_setting("SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS", 1)
         staging_threshold = timedelta(days=threshold_days)
         now_utc = timezone.now()
+        scheduled_at = timezone.to_aware(scheduled_at)
         # Staging only protects partitions, which exist only on partitioned PG.
         # On SQLite / non-partitioned PG, far-future jobs stay in sqlery_queued_job
         # (D6 — SQLite path unchanged) since the PG-only promotion loop can't drain

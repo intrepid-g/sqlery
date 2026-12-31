@@ -17,7 +17,8 @@ from typing import Any
 
 from django.db import connection
 from django.db.models import Case, F, Value, When
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.compat import AsyncDatabaseBackend
 from sqlery.contract import worker as worker_contract

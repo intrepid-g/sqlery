@@ -39,7 +39,8 @@ import django
 django.setup()
 
 from django.conf import settings as django_settings
-from django.utils import timezone
+# Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
+from sqlery.django_sqlery import timezone
 
 from sqlery.core.log_config import configure_logging
 from sqlery.django_sqlery.deadlines import enforce_deadlines, rebuild_deadlines
