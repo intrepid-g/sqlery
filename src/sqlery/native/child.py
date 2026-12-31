@@ -41,6 +41,17 @@ class RetryExists(Exception):
         self.job = job
 
 
+def _bind_as_libsql(text: str) -> None:
+    """A text with a lone surrogate: psycopg and sqlite3 raise the same ``UnicodeEncodeError`` as
+    the encoder, but libSQL's driver an error of its own. Let it say so."""
+    if is_django_mode():
+        from django.db import connection
+
+        if connection.settings_dict["ENGINE"] == "sqlery.django_sqlery.libsql_backend":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT %s", [text])
+
+
 def refused(name: str, text: str) -> Exception:
     """An exception that prints as the database driver's: ``psycopg.DataError: ...``.
 
@@ -153,7 +164,14 @@ class ParentBackend:
         ok = body["ok"]
         if not self.alone:
             body["seconds"] = time.monotonic() - self.started
-            reply = self._ask(wire.OUTCOME, body)
+            unsendable = None
+            try:
+                reply = self._ask(wire.OUTCOME, body)
+            except UnicodeEncodeError as e:
+                unsendable = e
+            if unsendable is not None:  # outside the except block: no "During handling of ..."
+                _bind_as_libsql(unsendable.object)
+                raise unsendable
             if reply is not None:
                 self._raise_if_refused(reply)
                 if not reply.get("callbacks", True):
