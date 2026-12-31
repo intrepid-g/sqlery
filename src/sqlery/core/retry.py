@@ -30,6 +30,7 @@ __all__ = [
     "retry_countdown",
     "retry_job_fields",
     "shape_retry_delay",
+    "webhook_fields",
 ]
 
 
@@ -205,6 +206,12 @@ def shape_retry_delay(delay: float, job: Any, *, countdown: float | None = None)
     return delay
 
 
+def webhook_fields(job: Any) -> dict[str, Any]:
+    """The job's webhook settings, for its retry (Django jobs only; standalone has none)."""
+    names = ("webhook_url", "webhook_events", "webhook_max_retries")
+    return {name: getattr(job, name) for name in names if hasattr(job, name)}
+
+
 def retry_job_fields(failed_job: Any) -> tuple[dict[str, Any], float]:
     """Job-spec columns for the retry row of ``failed_job``, plus its delay in seconds.
 
@@ -248,5 +255,9 @@ def retry_job_fields(failed_job: Any) -> tuple[dict[str, Any], float]:
         "on_failure_path": getattr(failed_job, "on_failure_path", "") or "",
         "result_ttl": getattr(failed_job, "result_ttl", None),
         "failure_ttl": getattr(failed_job, "failure_ttl", None),
+        # Old: these were lost (#85)
+        "ttl": getattr(failed_job, "ttl", None),
+        "scheduled_task_id": getattr(failed_job, "scheduled_task_id", None),
+        **webhook_fields(failed_job),
     }
     return fields, delay

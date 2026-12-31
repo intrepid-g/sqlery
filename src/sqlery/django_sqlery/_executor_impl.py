@@ -469,6 +469,8 @@ class TaskExecutor:
             failure_ttl=failed_job.failure_ttl,
             webhook_url=failed_job.webhook_url,
             webhook_events=failed_job.webhook_events,
+            webhook_max_retries=failed_job.webhook_max_retries,
+            ttl=failed_job.ttl,
             parent_job_id=failed_job.id,
             scheduled_at=scheduled_at,
             runs=failed_job.runs.copy() if isinstance(failed_job.runs, list) else [],

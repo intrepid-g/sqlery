@@ -54,7 +54,7 @@ from .models import (
     ScheduledJob,
 )
 from .settings import get_setting
-from sqlery.core.claiming import claim_next_job_with_queue_priority, get_node_id
+from sqlery.core.claiming import claim_next_job_with_queue_priority, get_node_id, ttl_passed
 # Partition maintenance helpers — guarded against psycopg absence (standalone/SQLite installs)
 try:
     from sqlery.core import partitioning as _partitioning
@@ -1666,7 +1666,8 @@ class DjangoBackend(DatabaseBackend):
         expired = []
         # A running job never expires (it is a queued row with an open attempt).
         for job in lean.objects("job.waiting_with_ttl", self.QueuedJob):
-            if job.created_at + timedelta(seconds=job.ttl) < now:
+            # Old: job.created_at + timedelta(seconds=job.ttl) < now  (#85)
+            if ttl_passed(job, now):
                 expired.append(job)
         return expired
 

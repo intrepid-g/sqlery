@@ -29,7 +29,7 @@ from ..core.attempts import (
     decide_close,
     new_token,
 )
-from ..core.claiming import get_node_id
+from ..core.claiming import get_node_id, ttl_passed
 from ..core import history as history_core
 from ..core import lean
 from ..core import ready as ready_core
@@ -739,15 +739,12 @@ class SQLAlchemyBackend(DatabaseBackend):
         """Decide a claim candidate: ``ok``, ``pending`` (wait for dependencies),
         ``expired`` (TTL) or ``failed`` (a dependency failed). The last two have already
         failed the job (its error says why)."""
-        ttl = getattr(job, "ttl", None)
-        created = getattr(job, "created_at", None)
-        if ttl and created is not None:
-            created_aware = created if created.tzinfo else created.replace(tzinfo=UTC)
-            if (now - created_aware).total_seconds() > ttl:
-                self._fail_queued(
-                    session, job, f"Job expired after {ttl}s in queue (ttl)", "expired", now
-                )
-                return "expired"
+        # Old: counted from created_at only (#85)
+        if ttl_passed(job, now):
+            self._fail_queued(
+                session, job, f"Job expired after {job.ttl}s in queue (ttl)", "expired", now
+            )
+            return "expired"
         deps = ready_core.dependency_ids(job)
         if not deps:
             return "ok"
@@ -2794,8 +2791,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             now = datetime.now(UTC)
             expired = []
             for job in session.exec(stmt).all():
-                created = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=UTC)
-                if created + timedelta(seconds=job.ttl) < now:
+                if ttl_passed(job, now):  # Old: created_at + ttl < now (#85)
                     expired.append(job)
             return expired
 

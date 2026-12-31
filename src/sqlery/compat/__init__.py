@@ -382,7 +382,8 @@ class DatabaseBackend(ABC):
         """Get queued jobs whose TTL has expired.
 
         Returns:
-            List of job instances whose created_at + ttl < now
+            List of job instances that waited longer than their ttl (counted from
+            scheduled_at if that is later than created_at)
         """
         return []
 

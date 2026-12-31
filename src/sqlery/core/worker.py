@@ -31,6 +31,7 @@ from .retry import (
     retry_budget_left,
     retry_countdown,
     shape_retry_delay,
+    webhook_fields,
 )
 from .signals import task_retry
 from .result import REVOKED_ERROR
@@ -679,6 +680,10 @@ class JobExecutor:
             on_failure_path=getattr(failed_job, "on_failure_path", "") or "",
             result_ttl=getattr(failed_job, "result_ttl", None),
             failure_ttl=getattr(failed_job, "failure_ttl", None),
+            # Old: these were lost (#85)
+            ttl=getattr(failed_job, "ttl", None),
+            scheduled_task_id=getattr(failed_job, "scheduled_task_id", None),
+            **webhook_fields(failed_job),
         )
         accepted = inspect.signature(self.backend.create_job).parameters
         if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values()):
