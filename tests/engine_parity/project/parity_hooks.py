@@ -24,7 +24,7 @@ def install() -> None:
         from parity_tasks import emit
 
         body = json.loads(kwargs["content"])
-        emit("webhook", job=body["job_id"], about=body["event"], error=body["error"])
+        emit("webhook", job=str(body["job_id"]), about=body["event"], error=body["error"])
         return httpx.Response(200)
 
     socket.getaddrinfo, httpx.Client.post = getaddrinfo, answer

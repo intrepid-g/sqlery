@@ -14,16 +14,28 @@ from datetime import datetime
 
 from ..compat import is_django_mode
 
+LIBSQL = "sqlery.django_sqlery.libsql_backend"
+
 
 def raise_as_today(reply: dict) -> None:
     """Raise the exception for a ``rejected`` answer; return if this driver has no such class."""
     cause = reply.get("cause") or {}
+    if is_django_mode():
+        from django.db import connection
+
+        if connection.settings_dict["ENGINE"] == LIBSQL:
+            from ..django_sqlery.libsql_backend.base import translate
+
+            # its driver raises nothing but ValueError; the backend finds the class by the text
+            with connection.wrap_database_errors:
+                try:
+                    raise ValueError(cause.get("text") or "")
+                except ValueError as error:
+                    raise translate(error) from error
     original = _driver_error(cause.get("type") or "", cause.get("text") or "", reply.get("code"))
     if original is None:
         return
     if is_django_mode():
-        from django.db import connection
-
         with connection.wrap_database_errors:
             raise original
     from sqlalchemy.exc import DBAPIError
@@ -37,7 +49,7 @@ def raise_as_today(reply: dict) -> None:
     except Exception:
         raise DBAPIError.instance(
             sql, args, original, engine.dialect.loaded_dbapi.Error,
-            hide_parameters=engine.hide_parameters, dialect=engine.dialect,
+            hide_parameters=engine.hide_parameters, dialect=engine.dialect, ismulti=False,
         ) from original  # fmt: skip
 
 
