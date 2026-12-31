@@ -538,6 +538,10 @@ class TestScheduledTasks:
         this call really runs outside any atomic block -- the default
         django_db fixture wraps every test in one, which would hide the bug.
         """
+        from django.db import connection
+
+        if connection.vendor != "sqlite":
+            pytest.skip("SQLite only; the next test covers PostgreSQL")
         from sqlery.django_sqlery.backend import DjangoBackend
 
         backend = DjangoBackend()
@@ -630,11 +634,26 @@ class TestRegistry:
 
 @pytest.mark.django_db
 class TestCleanup:
+    @staticmethod
+    def _check_deleted(backend, job_id, result):
+        """SQLite deletes the row. PostgreSQL only drops whole expired partitions, so today's row
+        stays whatever its status or age."""
+        from django.db import connection
+
+        from sqlery.django_sqlery.models import JobHistory
+
+        if connection.vendor == "sqlite":
+            assert result["deleted"] >= 1
+            assert not JobHistory.objects.filter(id=job_id).exists()
+        else:
+            assert result["deleted"] == 0
+            assert JobHistory.objects.filter(id=job_id).exists()
+
     def test_cleanup_jobs_by_status(self, django_backend):
         j = _create_basic_job(django_backend)
         django_backend.QueuedJob.objects.filter(id=j.id).update(status="failed")
         result = django_backend.cleanup_jobs(status="failed")
-        assert result["deleted"] >= 1
+        self._check_deleted(django_backend, j.id, result)
 
     def test_cleanup_jobs_dry_run(self, django_backend):
         _create_basic_job(django_backend)
@@ -653,7 +672,7 @@ class TestCleanup:
 
         JobHistory.objects.filter(id=j.id).update(finished_at=timezone.now() - timedelta(days=30))
         result = django_backend.cleanup_jobs(max_age_days=1)
-        assert result["deleted"] >= 1
+        self._check_deleted(django_backend, j.id, result)
 
     def test_cleanup_jobs_by_count(self, django_backend):
         for _ in range(5):
