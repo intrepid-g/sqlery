@@ -887,6 +887,8 @@ class WorkerProcess:
         self._pool_child: _PoolChild | None = None
         # This process lost its DB connection since it last gave the child a job (#104).
         self._connection_was_lost = False
+        # When the claim began whose job has not gone to a child yet; None: no such claim (#105).
+        self._claim_open_since: datetime | None = None
         # An outcome the job's child could not persist (connection lost), set while waiting.
         self._handed_over: UnpersistedOutcome | None = None
         # What the job's child said it recorded as the outcome (#172).
@@ -1054,6 +1056,7 @@ class WorkerProcess:
 
                     self._last_loop_time = time.monotonic()
                     self._check_heartbeat()
+                    self._release_lost_claim()
 
                     # --- Idle tick (#110): scheduler election, due-task lookup, heartbeat
                     # and next-delayed-job lookup. Runs at most every tick_interval, and
@@ -1079,6 +1082,7 @@ class WorkerProcess:
                         try:
                             with self.backend.idle_transaction():
                                 if may_claim:
+                                    self._claim_open_since = datetime.now(timezone.utc)
                                     job = self.backend.claim_job(self.queues, self.worker_id)
                         except Exception as e:
                             claim_error = e
@@ -1093,6 +1097,8 @@ class WorkerProcess:
                     self._maybe_run_maintenance()
                     if claim_error is not None:
                         raise claim_error
+                    if job is None:
+                        self._claim_open_since = None  # committed, and nothing was claimed
 
                     if not job and claim_hot and quick_retries < self._CLAIM_RETRIES:
                         # Retry only if due ready entries remain (lost race, SKIP LOCKED
@@ -1133,6 +1139,7 @@ class WorkerProcess:
                             f"(allow_parallel={job.allow_parallel}) - releasing"
                         )
                         self.backend.release_job(job.id)
+                        self._claim_open_since = None
                         self._heartbeat('idle')
                         # Sleep before retrying — without this the worker spins
                         # in a tight loop claiming and releasing the same job
@@ -1150,6 +1157,7 @@ class WorkerProcess:
                     sys.stderr.flush()
                     logger.info(f"Worker {self.worker_id}: Claimed job {job.id} ({job.task_path})")
                     self.current_job = job
+                    self._claim_open_since = None  # from here on the job may have started
 
                     try:
                         job_start = time.monotonic()
@@ -1649,6 +1657,23 @@ class WorkerProcess:
             logger.info(f"Worker {self.worker_id}: database reachable again, resuming claims")
             return True
         return False
+
+    def _release_lost_claim(self) -> None:
+        """Put back a job whose claim ended in an error although it was stored (#105).
+
+        Such a claim is open, this worker owns it, and it began with the claim that failed:
+        whatever this worker started before is older. Does nothing after a normal claim.
+        """
+        since = self._claim_open_since
+        # A custom backend may predate release_unstarted_claims.
+        if since is None or not hasattr(self.backend, "release_unstarted_claims"):
+            return
+        for job_id in self.backend.release_unstarted_claims(self.worker_id, since):
+            logger.warning(
+                f"Worker {self.worker_id}: job {job_id} was claimed but never started "
+                f"(the claim's confirmation was lost); released it"
+            )
+        self._claim_open_since = None
 
     def _with_reconnect(self, fn, what: str):
         """Run ``fn``; on a lost connection, discard it, back off with jitter and retry.

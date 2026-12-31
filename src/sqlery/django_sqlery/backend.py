@@ -1896,6 +1896,28 @@ class DjangoBackend(DatabaseBackend):
             ready.add([job])
             return True
 
+    def release_unstarted_claims(self, worker_id: str, since: datetime) -> list:
+        """See ``DatabaseBackend.release_unstarted_claims``."""
+        owner = self._attempt_worker_id(worker_id)
+        if owner is None:
+            return []
+        released = []
+        with write_atomic():
+            unstarted = JobAttempt.objects.filter(
+                worker_id=owner, finished_at__isnull=True, child_pid__isnull=True,
+                claimed_at__gte=since,
+            )  # fmt: skip
+            for attempt_id, job_id in list(unstarted.values_list("id", "job_id")):
+                job = lean.first("job.queued_by_id", self.QueuedJob, job_id=job_id)
+                # Closing this one attempt is the arbiter, as in release_job.
+                closed = unstarted.filter(id=attempt_id).update(
+                    finished_at=timezone.now(), outcome=OUTCOME_ABANDONED
+                )
+                if closed and job is not None:
+                    ready.add([job])
+                    released.append(job_id)
+        return released
+
     def count_abandoned_attempts(self, job_id: int) -> int:
         return JobAttempt.objects.filter(job_id=job_id, outcome=OUTCOME_ABANDONED).count()
 

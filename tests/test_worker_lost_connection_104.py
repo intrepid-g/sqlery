@@ -21,7 +21,8 @@ pytestmark = pytest.mark.skipif(not PG_URL, reason="SQLERY_TEST_PG_URL not set")
 _COMMON = (
     _SETUP
     + """
-import time
+import threading
+from contextlib import contextmanager
 from sqlery import enqueue
 from sqlery.core.worker import WorkerProcess
 from tests.test_worker_conn_reuse_169 import _pg_conn
@@ -31,6 +32,28 @@ PROBE = "tests.test_worker_conn_reuse_169.probe"
 worker = WorkerProcess(queues=["default"])
 """
 )
+
+# The same worker on the standalone backend.
+_STANDALONE = """
+import json, os, threading
+os.environ.pop("DJANGO_SETTINGS_MODULE", None)  # pytest's own
+from sqlery.compat import initialize
+url = os.environ["C169_PG"]
+initialize(database_url=url.replace("postgresql://", "postgresql+psycopg://"), enable_daemon=False)
+from sqlery import enqueue
+from sqlery.core.worker import WorkerProcess
+from sqlery.fastapi_sqlery.database import get_engine
+from tests.test_worker_lost_connection_104 import cut
+LOG, DB = os.environ["C169_LOG"], url.rsplit("/", 1)[1]
+worker = WorkerProcess(queues=["default"])
+worker.poll_interval = 1
+"""
+
+
+def note(path):
+    """The job: leave a line for every time it ran."""
+    with open(path, "a") as f:
+        f.write("ran\n")
 
 
 def cut(database, only=None):
@@ -49,7 +72,7 @@ def cut(database, only=None):
 
 
 @pytest.fixture
-def lost_env(tmp_path):
+def lost_env(tmp_path, request):
     name = f"sqlery_c104_{uuid.uuid4().hex[:8]}"
     admin = _pg_conn("postgres")
     admin.execute(f"CREATE DATABASE {name}")
@@ -60,16 +83,17 @@ def lost_env(tmp_path):
         "C169_PG": PG_URL.rsplit("/", 1)[0] + f"/{name}",
     }
     try:
-        _run(_MIGRATE, env)
+        if "standalone" not in request.node.name:  # initialize() creates that schema
+            _run(_MIGRATE, env)
         yield env, name
     finally:
         admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
         admin.close()
 
 
-def _work(script, env, **extra):
+def _work(script, env, setup=_COMMON, **extra):
     r = subprocess.run(
-        [sys.executable, "-c", _COMMON + script], cwd=ROOT, env={**env, **extra},
+        [sys.executable, "-c", setup + script], cwd=ROOT, env={**env, **extra},
         capture_output=True, text=True, timeout=60, check=False,
     )  # fmt: skip
     assert r.returncode == 0, r.stderr[-3000:]
@@ -103,3 +127,101 @@ worker.run(max_jobs=2)
         CUT=which,
     )
     assert _history(database) == [("success", ""), ("success", "")]
+
+
+NOTE = "tests.test_worker_lost_connection_104.note"
+
+# The claim's transaction commits, then the connection is gone before the worker hears of it.
+_LOSE_CONFIRMATION = {
+    "django": """
+from django.db import connection
+inner, state = worker.backend.idle_transaction, {"depth": 0, "claimed": False, "cut": False}
+claim = worker.backend.claim_job
+def noted_claim(*args):
+    job = claim(*args)
+    state["claimed"] = job is not None
+    return job
+@contextmanager
+def idle_transaction():
+    state["depth"] += 1
+    try:
+        with inner():
+            yield
+    finally:
+        state["depth"] -= 1
+    if state["claimed"] and not state["cut"] and not state["depth"]:
+        state["cut"] = True
+        cut(DB)
+        connection.cursor().execute("SELECT 1")  # raises what the lost commit would raise
+worker.backend.claim_job, worker.backend.idle_transaction = noted_claim, idle_transaction
+""",
+    "standalone": """
+claim, state = worker.backend.claim_job, {"cut": False}
+def claim_job(*args):
+    job = claim(*args)
+    if job is not None and not state["cut"]:
+        state["cut"] = True
+        with get_engine().connect() as conn:
+            cut(DB)
+            conn.exec_driver_sql("SELECT 1")  # raises what the lost commit would raise
+    return job
+worker.backend.claim_job = claim_job
+""",
+}
+
+
+@pytest.mark.parametrize("mode", ["django", "standalone"])
+def test_claim_whose_confirmation_is_lost_goes_back_to_the_queue(lost_env, mode):
+    """#105: the stored claim is released, and the job then runs, once."""
+    env, database = lost_env
+    _work(
+        _LOSE_CONFIRMATION[mode]
+        + """
+enqueue(os.environ["NOTE"], path=LOG)
+timer = threading.Timer(15, lambda: setattr(worker, "shutdown_requested", True))
+timer.daemon = True
+timer.start()
+worker.run(max_jobs=1)
+assert state["cut"]
+""",
+        env,
+        setup=_COMMON if mode == "django" else _STANDALONE,
+        NOTE=NOTE,
+    )
+    with _pg_conn(database) as conn:
+        attempts = conn.execute("SELECT outcome FROM sqlery_job_attempt ORDER BY id").fetchall()
+    assert attempts == [("abandoned",), ("success",)]
+    assert [status for status, _ in _history(database)] == ["success"]
+    with open(env["C169_LOG"]) as f:
+        assert f.read() == "ran\n"
+
+
+@pytest.mark.parametrize("mode", ["django", "standalone"])
+def test_only_unstarted_claims_of_the_failed_claim_are_released(lost_env, mode):
+    """#105: an older claim, a started one and another worker's stay as they are."""
+    env, _ = lost_env
+    _work(
+        """
+from datetime import datetime, timezone
+backend, me = worker.backend, worker.worker_id
+other = "worker_elsewhere_1"
+for worker_id in (me, other):
+    backend.update_worker_heartbeat(worker_id, "idle")
+for _ in range(4):
+    enqueue(os.environ["NOTE"], path=LOG, allow_parallel=True)
+older = backend.claim_job(["default"], me)
+since = datetime.now(timezone.utc)
+started = backend.claim_job(["default"], me)
+backend.update_job_child_pid(started.id, 4242)
+foreign = backend.claim_job(["default"], other)
+lost = backend.claim_job(["default"], me)
+assert backend.release_unstarted_claims(me, since) == [lost.id]
+assert backend.release_unstarted_claims(me, since) == []
+assert set(backend.get_open_attempts([older.id, started.id, foreign.id, lost.id])) == {
+    older.id, started.id, foreign.id}
+assert backend.claim_job(["default"], me).id == lost.id
+""",
+        env,
+        setup=_COMMON if mode == "django" else _STANDALONE,
+        NOTE=NOTE,
+    )
