@@ -281,6 +281,33 @@ priv fn tags_of(job: Job) -> Vec<str> fails { db.Error } {
     texts(items)
 }
 
+/// `sorted(tags)`, as standalone Python has it before it looks for limits: tags that have no order fail.
+priv fn sortable_tags(job: Job) -> Vec<str> fails { db.Error } {
+    let items = members(job.tags)?
+    for i in 1..items.len() {
+        let (one, other) = (class_name(items[i]), class_name(items[i - 1]))
+        let numbers = is_number(items[i]) && is_number(items[i - 1])
+        if !numbers && (one != other || one == "NoneType" || one == "dict") {
+            fail misuse("'<' not supported between instances of '$one' and '$other'")
+        }
+    }
+    tags_of(job)?
+}
+
+priv fn is_number(x: db.Json) -> bool { x is .Bool(_) || x is .Int(_) || x is .Float(_) }
+
+priv fn class_name(x: db.Json) -> str {
+    match x {
+        .Null => "NoneType"
+        .Bool(_) => "bool"
+        .Int(_) => "int"
+        .Float(_) => "float"
+        .Text(_) | .Escaped(_) => "str"
+        .List(_) => "list"
+        .Object(_) => "dict"
+    }
+}
+
 /// `tags and tag in tags`: of a string, whether it contains the tag.
 priv fn holds_tag(column: Option<str>, tag: str) -> bool fails { db.Error } {
     if (try db.Json.loads(column ?? "null")) is .Ok(.Text(t)) { return t.contains(tag) && t != "" }

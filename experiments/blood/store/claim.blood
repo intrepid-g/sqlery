@@ -551,7 +551,7 @@ priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked
             commit(mut s)?
             continue
         }
-        let tagged = tags_of(job)?
+        let tagged = sortable_tags(job)?
         let limits: Vec<TagLimit> = if tagged.len() > 0 { tag_limits(mut s) } else { [] }
         let limited = limited_tags(s, tagged, limits)
         if tag_limited(mut s, limited, limits, now)? { commit(mut s)?; continue }
