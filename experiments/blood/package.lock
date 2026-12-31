@@ -1,46 +1,6 @@
 Lock {
   deps: [
     LockedDep {
-      name: "crypto"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:af00622aba5fb0bfcf51ee42ca4ca2c5e69a596cde2d53a7b727f53084a3a581"
-      path: "pkg/crypto"
-    }
-    LockedDep {
-      name: "pg"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:9431fbcdd2ac7f9f5fcfea237a423ec17f5f6179097d3af3392d791389beaa37"
-      path: "pkg/pg"
-      deps: ["crypto", "tls", "tls.io"]
-      caps: [.Clock, .Fs, .Net, .Random]
-    }
-    LockedDep {
-      name: "tls"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:e819c8b5ba13c7f8092233cdf04727fa7374ea8a5cf4ad6a2a654943867ce2b1"
-      path: "pkg/tls"
-      caps: [.Fs]
-    }
-    LockedDep {
-      name: "tls.io"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:4e404bf6519c07ed4a0746f857b697c0511b27ac3f58b47780401f0741fff9e1"
-      path: "pkg/tls/io"
-      deps: ["tls"]
-      caps: [.Fs, .Net]
-    }
-    LockedDep {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

@@ -2,8 +2,8 @@ import json,os,re,sys,time,uuid
 from datetime import datetime,timezone
 import psycopg
 PREP=sys.argv[3]=='prepared'
-Q={k:re.sub(r"\$\d+","%s",v.replace("%","%%")) for k,v in json.load(open("../blood/proto/q.json")).items()}
-O={k:[int(x) for x in re.findall(r"\$(\d+)",v)] for k,v in json.load(open("../blood/proto/q.json")).items()}
+Q={k:re.sub(r"\$\d+","%s",v.replace("%","%%")) for k,v in json.load(open("../q.json")).items()}
+O={k:[int(x) for x in re.findall(r"\$(\d+)",v)] for k,v in json.load(open("../q.json")).items()}
 c=psycopg.connect(os.environ["DBURL"],autocommit=True); cur=c.cursor()
 def run(k,*p): return cur.execute(Q[k],[p[i-1] for i in O[k]],prepare=PREP)
 def x(s): cur.execute(s,prepare=False)

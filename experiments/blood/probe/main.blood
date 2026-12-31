@@ -28,7 +28,7 @@ priv fn parameter(x: db.Json) -> db.Value fails { std.Malformed, std.Overflow } 
     match kind {
         "int" => .Int(std.num.parse_i64(text)?)
         "float" => .Float(match text { "nan" => std.f64.NAN, "inf" => std.f64.INFINITY, "-inf" => std.f64.NEG_INFINITY, _ => std.num.parse_f64(text)? })
-        "bytes" => .Bytes(unhex(text)?)
+        "bytes" => .Bytes(unhex(text))
         "bool" => .Bool(text == "true")
         "time" => .Time(db.Timestamp.parse(text)?)
         "uuid" => .Uuid(std.Uuid.parse(text)?)
@@ -37,7 +37,7 @@ priv fn parameter(x: db.Json) -> db.Value fails { std.Malformed, std.Overflow } 
     }
 }
 
-priv fn unhex(text: str) -> Vec<u8> fails { std.Malformed } {
+priv fn unhex(text: str) -> Vec<u8> {
     let raw = std.bytes.of_str(text)
     let out: Vec<u8> = []
     let at: u64 = 0
@@ -266,7 +266,7 @@ priv fn serve() needs { db.Native, std.sys.Stdio, std.sys.Poll, std.sys.Clock } 
                     if get(command, "op") == "close" { break }
                     reply(answer(mut conn, command) catch {
                         db.Error { engine, kind, code, message } => failed(db.Error { engine, kind, code: code.clone(), message: message.clone() })
-                        _ => .Object([entry("error", .Text("probe"))])
+                        std.Malformed { .. } | std.Overflow | std.sys.IoError => .Object([entry("error", .Text("probe")), entry("message", .Text("a malformed request or a failed poll"))])
                     })?
                 }
                 reply(done())?

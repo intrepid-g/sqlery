@@ -1,123 +1,105 @@
 /// Prototype: claim and complete sqlery jobs, with the SQL the Python worker sends.
 namespace claimer
 
-@derive(Show)
+@derive(Show, Copy)
 pub enum Fault {
-    Unsupported(str),
-    Lost(str),
+    Unsupported(i64),
+    Lost(i64),
+    Worker,
 }
 
 priv struct Job {
-    priv id: str,
-    priv version: str,
-    priv attempt_id: str,
+    priv id: i64,
+    priv version: i64,
+    priv attempt_id: i64,
     priv token: str,
-    priv claimed_at: str,
-    priv claimed_ns: i64,
+    priv claimed_at: db.Timestamp,
     priv task_path: str,
     priv kwargs: str,
 }
 
-priv fn text_of(t: std.time.Timestamp) -> str {
-    pg.Timestamptz.from_timestamp(t).to_text()
-}
-
-priv fn cell(row: Vec<Option<Vec<u8>>>, i: u64) -> str fails { std.Malformed } {
-    match row[i] {
-        .Some(b) => std.text.from_utf8_slice(b.view_of())?
-        .None => ""
-    }
-}
-
-priv fn run(mut c: pg.Conn, sql: str, id: u64, params: [pg.Param]) -> pg.QueryResult needs { std.sys.Net, std.sys.Poll, std.sys.Env, tls.Tls } fails { pg.Error } {
-    if std.os.args()[3] == "prepared" { c.query(sql, params, id, .Auto)? } else { c.query(sql, params, 0, .None)? }
-}
-
 /// What SQLAlchemy sends when a session starts: the pool's ping, then BEGIN.
-priv fn open_tx(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
-    let _ = c.simple_query(";")?
-    let _ = c.simple_query("BEGIN")?
+priv fn open_tx(mut c: db.Conn) needs { db.Native } fails { db.Error } {
+    c.ping()?
+    c.begin(.Default)?
+}
+
+/// Whether the JSON column holds nothing.
+priv fn empty(rows: db.Rows, column: u64) -> bool fails { db.Error } {
+    if rows.is_null(0, column) { return true }
+    let text = rows.text(0, column)?
+    text == "[]" || text == "null"
 }
 
 /// One claim. `.None` when no job is due. Only plain parallel jobs: anything with a rule to
 /// check is refused, so the prototype can't run a job it should not.
-priv fn claim(mut c: pg.Conn, queue: str) -> Option<Job> needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { pg.Error, std.Malformed, std.os.Errno, Fault } {
-    let at = std.sys.Clock.wall()
-    let now = text_of(at)
+priv fn claim(mut c: db.Conn, queue: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error, std.os.Errno, Fault } {
+    let now = db.Timestamp.now()
     open_tx(mut c)?
-    let entry = run(mut c, Q_NEXT, I_NEXT, [pg.Param.text(queue), pg.Param.text(now), pg.Param.text("1")])?
-    if entry.rows.len() == 0 {
-        let _ = c.simple_query("COMMIT")?
+    let entry = c.run(Q_NEXT, [.Text(queue.clone()), .Time(now), .Int(1)])?
+    if entry.len() == 0 {
+        c.commit()?
         return .None
     }
-    let slot = cell(entry.rows[0], 0)?
-    let id = cell(entry.rows[0], 1)?
-    let created = cell(entry.rows[0], 4)?
-    let found = run(mut c, Q_JOB, I_JOB, [pg.Param.text(id), pg.Param.text(created)])?
-    if found.rows.len() == 0 { fail Fault.Lost(id) }
-    let status = cell(found.rows[0], 5)?
-    let parallel = cell(found.rows[0], 10)?
-    let tags = cell(found.rows[0], 15)?
-    let deps = cell(found.rows[0], 18)?
-    let ttl = cell(found.rows[0], 21)?
-    let version = cell(found.rows[0], 24)?
-    if status != "queued" || parallel != "t" || ttl != "" { fail Fault.Unsupported(id) }
-    if (tags != "[]" && tags != "" && tags != "null") || (deps != "[]" && deps != "" && deps != "null") { fail Fault.Unsupported(id) }
-    let busy = run(mut c, Q_RUNNING, I_RUNNING, [pg.Param.text(id), pg.Param.text("1")])?
-    if busy.rows.len() != 0 { fail Fault.Lost(id) }
-    let gone = run(mut c, Q_DELE, I_DELE, [pg.Param.text(slot), pg.Param.text(id)])?
-    if gone.rows_affected != 1 { fail Fault.Lost(id) }
-    let locked = run(mut c, Q_LOCK, I_LOCK, [pg.Param.text(id), pg.Param.text(created)])?
-    if locked.rows.len() != 1 { fail Fault.Lost(id) }
-    if cell(locked.rows[0], 0)? != "queued" || cell(locked.rows[0], 1)? != version { fail Fault.Lost(id) }
-    let again = run(mut c, Q_RUNNING, I_RUNNING, [pg.Param.text(id), pg.Param.text("1")])?
-    if again.rows.len() != 0 { fail Fault.Lost(id) }
+    let slot = entry.int(0, 0)?
+    let id = entry.int(0, 1)?
+    let created = entry.time(0, 4)?
+    let found = c.run(Q_JOB, [.Int(id), .Time(created)])?
+    if found.len() == 0 { fail Fault.Lost(id) }
+    let version = found.int(0, 24)?
+    if found.text(0, 5)? != "queued" || !found.bool(0, 10)? || !found.is_null(0, 21) { fail Fault.Unsupported(id) }
+    if !empty(found, 15)? || !empty(found, 18)? { fail Fault.Unsupported(id) }
+    let busy = c.run(Q_RUNNING, [.Int(id), .Int(1)])?
+    if busy.len() != 0 { fail Fault.Lost(id) }
+    let gone = c.run(Q_DELE, [.Int(slot), .Int(id)])?
+    if gone.affected != 1 { fail Fault.Lost(id) }
+    let locked = c.run(Q_LOCK, [.Int(id), .Time(created)])?
+    if locked.len() != 1 { fail Fault.Lost(id) }
+    if locked.text(0, 0)? != "queued" || locked.int(0, 1)? != version { fail Fault.Lost(id) }
+    let again = c.run(Q_RUNNING, [.Int(id), .Int(1)])?
+    if again.len() != 0 { fail Fault.Lost(id) }
     let token = std.Uuid.v4()?.text()
-    let opened = run(mut c, Q_OPEN, I_OPEN, [
-        pg.Param.text(id), pg.Param.text(token), pg.Param.null(), pg.Param.text("1"), pg.Param.null(),
-        pg.Param.text(now), pg.Param.null(), pg.Param.null(), pg.Param.text("blood"),
+    let opened = c.run(Q_OPEN, [
+        .Int(id), .Text(token.clone()), .Null, .Int(1), .Null, .Time(now), .Null, .Null, .Text("blood"),
     ])?
-    let attempt_id = cell(opened.rows[0], 0)?
-    let task_path = cell(found.rows[0], 1)?
-    let kwargs = cell(found.rows[0], 2)?
-    let _ = c.simple_query("COMMIT")?
-    .Some(Job { id, version, attempt_id, token, claimed_at: now, claimed_ns: at.ns, task_path, kwargs })
+    let attempt_id = opened.int(0, 0)?
+    let kwargs = if found.is_null(0, 2) { "{}" } else { found.text(0, 2)? }
+    c.commit()?
+    .Some(Job { id, version, attempt_id, token, claimed_at: now, task_path: found.text(0, 1)?, kwargs })
 }
 
 /// The terminal write of a successful job, fenced by its attempt, as ``mark_job_success``.
-priv fn complete(mut c: pg.Conn, job: Job, output: str) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { pg.Error, Fault } {
+priv fn complete(mut c: db.Conn, job: Job, output: str) needs { db.Native, std.sys.Clock } fails { db.Error, Fault } {
     open_tx(mut c)?
-    let _ = run(mut c, Q_JOBID, I_JOBID, [pg.Param.text(job.id)])?
-    let _ = run(mut c, Q_ATTEMPT, I_ATTEMPT, [pg.Param.text(job.id)])?
-    let _ = c.simple_query("ROLLBACK")?
+    let _ = c.run(Q_JOBID, [.Int(job.id)])?
+    let _ = c.run(Q_ATTEMPT, [.Int(job.id)])?
+    c.rollback()?
     open_tx(mut c)?
-    let at = std.sys.Clock.wall()
-    let now = text_of(at)
-    let _ = run(mut c, Q_JOBID, I_JOBID, [pg.Param.text(job.id)])?
-    let _ = run(mut c, Q_ATTEMPT, I_ATTEMPT, [pg.Param.text(job.id)])?
-    let closed = run(mut c, Q_CLOSE, I_CLOSE, [pg.Param.text(now), pg.Param.text("success"), pg.Param.text(job.attempt_id), pg.Param.text(job.token)])?
-    if closed.rows_affected != 1 { fail Fault.Lost(job.id.clone()) }
-    let held = run(mut c, Q_LOCK2, I_LOCK2, [pg.Param.text(job.id), pg.Param.text(job.version)])?
-    if held.rows.len() != 1 { fail Fault.Lost(job.id.clone()) }
-    let took = (at.ns - job.claimed_ns).to_f64() / 1000000000.0
-    let runs = "[{\"attempt_number\": 0, \"started_at\": \"${job.claimed_at}\", \"finished_at\": \"${now}\", \"status\": \"success\", \"duration\": ${took}, \"output\": \"\", \"error\": \"\"}]"
-    let moved = run(mut c, Q_HIST, I_HIST, [
-        pg.Param.text("success"), pg.Param.text("1"), pg.Param.null(), pg.Param.text("1"), pg.Param.text(runs),
-        pg.Param.null(), pg.Param.text(job.claimed_at), pg.Param.text(now), pg.Param.text("${took}"),
-        pg.Param.text(output), pg.Param.text(job.id), pg.Param.text(job.version),
+    let now = db.Timestamp.now()
+    let _ = c.run(Q_JOBID, [.Int(job.id)])?
+    let _ = c.run(Q_ATTEMPT, [.Int(job.id)])?
+    let closed = c.run(Q_CLOSE, [.Time(now), .Text("success"), .Int(job.attempt_id), .Text(job.token.clone())])?
+    if closed.affected != 1 { fail Fault.Lost(job.id) }
+    let held = c.run(Q_LOCK2, [.Int(job.id), .Int(job.version)])?
+    if held.len() != 1 { fail Fault.Lost(job.id) }
+    let took = (now.us - job.claimed_at.us).to_f64() / 1000000.0
+    let runs = "[{\"attempt_number\": 0, \"started_at\": \"${job.claimed_at.isoformat()}\", \"finished_at\": \"${now.isoformat()}\", \"status\": \"success\", \"duration\": ${db.float_text(took)}, \"output\": \"\", \"error\": \"\"}]"
+    let moved = c.run(Q_HIST, [
+        .Text("success"), .Int(1), .Null, .Int(1), .Json(runs), .Null, .Time(job.claimed_at), .Time(now), .Float(took),
+        .Text(output.clone()), .Int(job.id), .Int(job.version),
     ])?
-    if moved.rows.len() != 1 { fail Fault.Lost(job.id.clone()) }
-    let dropped = run(mut c, Q_DELJOB, I_DELJOB, [pg.Param.text(job.id), pg.Param.text(job.version)])?
-    if dropped.rows_affected != 1 { fail Fault.Lost(job.id.clone()) }
-    let _ = run(mut c, Q_STRAG, I_STRAG, [pg.Param.text(now), pg.Param.text("success"), pg.Param.text(job.id)])?
-    let _ = c.simple_query("COMMIT")?
+    if moved.len() != 1 { fail Fault.Lost(job.id) }
+    let dropped = c.run(Q_DELJOB, [.Int(job.id), .Int(job.version)])?
+    if dropped.affected != 1 { fail Fault.Lost(job.id) }
+    let _ = c.run(Q_STRAG, [.Time(now), .Text("success"), .Int(job.id)])?
+    c.commit()?
     open_tx(mut c)?
-    let _ = run(mut c, Q_BLOCKED, I_BLOCKED, [pg.Param.text(job.id)])?
-    let _ = c.simple_query("ROLLBACK")?
+    let _ = c.run(Q_BLOCKED, [.Int(job.id)])?
+    c.rollback()?
     open_tx(mut c)?
-    let _ = run(mut c, Q_JOBID, I_JOBID, [pg.Param.text(job.id)])?
-    let _ = run(mut c, Q_HISTID, I_HISTID, [pg.Param.text(job.id)])?
-    let _ = c.simple_query("ROLLBACK")?
+    let _ = c.run(Q_JOBID, [.Int(job.id)])?
+    let _ = c.run(Q_HISTID, [.Int(job.id)])?
+    c.rollback()?
 }
 
 @derive(std.Json)
@@ -129,12 +111,11 @@ priv struct Reply {
 
 /// Send one job to the warm Python worker and wait for its answer.
 priv fn execute(mut w: std.sys.IoChild, mut buf: std.bytes.Bytes, job: Job) -> Reply fails { std.sys.IoError, std.json.Bad, std.Malformed, Fault } {
-    let kwargs = if job.kwargs == "" { "{}" } else { job.kwargs.clone() }
     let task = std.json.encode<str>(job.task_path)
-    w.write_all("{\"task\": ${task}, \"kwargs\": ${kwargs}}\n")?
+    w.write_all("{\"task\": ${task}, \"kwargs\": ${job.kwargs}}\n")?
     buf.clear()
     loop {
-        if w.read_stdout_some(mut buf)? == 0 { fail Fault.Lost("worker") }
+        if w.read_stdout_some(mut buf)? == 0 { fail Fault.Worker }
         let seen = buf.view_of()
         if seen[seen.len() - 1] == '\n' { break }
     }
@@ -142,7 +123,7 @@ priv fn execute(mut w: std.sys.IoChild, mut buf: std.bytes.Bytes, job: Job) -> R
 }
 
 /// Claim, run in the warm Python worker, complete: until `want` jobs are done or none is due.
-priv fn serve(mut conn: pg.Conn, want: u64) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, tls.Tls } fails { pg.Error, std.Malformed, std.os.Errno, std.sys.IoError, std.json.Bad, Fault } {
+priv fn serve(mut conn: db.Conn, want: u64) -> u8 needs { db.Native, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } fails { db.Error, std.Malformed, std.os.Errno, std.sys.IoError, std.json.Bad, Fault } {
     let cmd = std.sys.command("python3")
     cmd.args.push("/w/pyworker.py")
     let w = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: false })?
@@ -154,7 +135,7 @@ priv fn serve(mut conn: pg.Conn, want: u64) -> u8 needs { std.sys.Env, std.sys.N
         match claim(mut conn, "default")? {
             .Some(job) => {
                 let r = execute(mut w, mut buf, job)?
-                if !r.ok { fail Fault.Unsupported(job.id.clone()) }
+                if !r.ok { fail Fault.Unsupported(job.id) }
                 complete(mut conn, job, r.output)?
                 done += 1
             }
@@ -168,11 +149,10 @@ priv fn serve(mut conn: pg.Conn, want: u64) -> u8 needs { std.sys.Env, std.sys.N
 
 /// Usage: claimer URL (claim|both|serve) COUNT (prepared|unprepared)
 pub fn main() -> u8 {
-    provide { std.sys.Host, crypto.Unaudited, tls.Disabled } {
+    provide { std.sys.Host, db.Native } {
         let a = std.os.args()
         try {
-            let config = pg.Config.from_url(a[0])?
-            let conn = pg.connect(config)?
+            let conn = db.connect(.Postgres(a[0].clone()), db.Options { prepared: a[3] == "prepared" })?
             defer conn.close()
             let want = std.num.parse_u64(a[2])?
             let both = a[1] == "both"
@@ -192,9 +172,10 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out("{\"jobs\": ${done}, \"ms\": ${ms}}\n")?
             0
         } catch {
-            pg.Error.Server(e) => { std.sys.Stdio.eprintln("server ${e.code}: ${e.message}"); 1 }
+            db.Error { code, message, .. } => { std.sys.Stdio.eprintln("database ${code}: ${message}"); 1 }
             Fault.Unsupported(id) => { std.sys.Stdio.eprintln("job ${id} needs the Python claim"); 2 }
             Fault.Lost(id) => { std.sys.Stdio.eprintln("lost job ${id}"); 3 }
+            Fault.Worker => { std.sys.Stdio.eprintln("the Python worker is gone"); 1 }
             _ => { std.sys.Stdio.eprintln("failed"); 1 }
         }
     }

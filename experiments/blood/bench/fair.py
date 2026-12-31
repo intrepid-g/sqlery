@@ -1,6 +1,6 @@
 from seq import *
 import statistics as st
-N,R=300,3; T=collections.defaultdict(list); shapes={}
+N,R=int(os.environ.get("N","300")),int(os.environ.get("ROUNDS","3")); T=collections.defaultdict(list); shapes={}
 def norm(b):
     # every history column of one job, with ids, times and pids reduced to "set / not set"
     c=psycopg.connect(b.url); cur=c.execute("select * from sqlery_job_history order by created_at limit 1"); n=[d[0] for d in cur.description]; v=dict(zip(n,cur.fetchone()))

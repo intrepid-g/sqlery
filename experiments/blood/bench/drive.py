@@ -1,5 +1,5 @@
 import glob,json,os,re,signal,sqlite3,subprocess,sys,time,collections,shutil,uuid
-R2=os.environ.get('SRC','/home/dev/Work/sqlery-worktrees/int'); S=os.path.dirname(os.path.abspath(__file__)); R="/home/dev/Work/sqlery"; PY=R+"/.venv/bin/python"; IP=os.environ.get("PGIP","172.17.0.2")
+R2=os.environ.get('SRC',os.path.abspath(os.path.dirname(os.path.abspath(__file__))+'/../../..')); S=os.path.dirname(os.path.abspath(__file__)); PY=os.environ.get("PYTHON",sys.executable); IP=os.environ.get("PGIP","127.0.0.1:55916")
 import psycopg
 def admin(q):
     with psycopg.connect(f"postgresql://postgres:x@{IP}/postgres",autocommit=True) as c: return c.execute(q).fetchall() if q.startswith("SELECT") else c.execute(q)

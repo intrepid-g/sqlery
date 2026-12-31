@@ -17,9 +17,9 @@ pub enum Value {
 }
 
 /// `.Null` or the value.
-pub fn optional<T>(x: Option<T>, wrap: (T) -> Value) -> Value {
-    match x {
-        .Some(v) => wrap(v)
+pub fn optional<T>(move x: Option<T>, wrap: (move T) -> Value) -> Value {
+    match move x {
+        .Some(v) => wrap(move v)
         .None => .Null
     }
 }
