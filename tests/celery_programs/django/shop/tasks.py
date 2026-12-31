@@ -1,8 +1,7 @@
-from django.contrib.auth import get_user_model
-from django.db import transaction
-
 from celery import shared_task
 from celery.utils.log import get_task_logger
+from django.contrib.auth import get_user_model
+from django.db import transaction
 
 logger = get_task_logger(__name__)
 
@@ -28,12 +27,20 @@ def rename_user(self, pk, name):
 @shared_task(ignore_result=False)
 def send_mail(pk):
     logger.info("mail")
-    return f"mailed {get_user_model().objects.get(pk=pk).username}"
+    user = get_user_model().objects.get(pk=pk)
+    user.first_name = "mailed"
+    user.save()
+    return f"mailed {user.username}"
 
 
 @shared_task
 def restock(what, count=1):
     return f"{count} {what}"
+
+
+@shared_task
+def join(lines):
+    return ", ".join(sorted(lines))
 
 
 @shared_task(name="report")

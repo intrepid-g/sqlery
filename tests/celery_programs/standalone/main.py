@@ -32,7 +32,7 @@ out["reject_requeue"] = get(tasks.rejects.delay())
 broken = tasks.broken.delay()
 try:
     get(broken)
-except Exception as exc:
+except Exception as exc:  # noqa: BLE001
     out["failure"] = [str(exc), broken.state, "not retried" in broken.traceback]
 out["no_propagate"] = str(broken.get(propagate=False))
 out["result_is_exception"] = isinstance(broken.result, Exception)

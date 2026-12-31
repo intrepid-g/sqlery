@@ -79,7 +79,9 @@ def more_retries(self):
 
 
 @app.task(
-    bind=True, autoretry_for=(OSError,), retry_kwargs={"max_retries": 4, "countdown": 0},
+    bind=True,
+    autoretry_for=(OSError,),
+    retry_kwargs={"max_retries": 4, "countdown": 0},
 )
 def auto(self):
     if self.request.retries < 4:
