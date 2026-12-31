@@ -1144,10 +1144,12 @@ class DaemonManager:
 
                 if last_hb and last_hb < threshold:
                     try:
-                        worker.delete()
-                        purged += 1
-                    except Exception:
-                        pass
+                        # Old: worker.delete()  (standalone rows have no such method; the
+                        # error was swallowed and the rows piled up, #85)
+                        row_id = worker["id"] if isinstance(worker, dict) else worker.id
+                        purged += backend.delete_worker_registration(str(row_id))
+                    except Exception as e:
+                        logger.warning(f"Could not purge a dead worker row: {e}")
 
             if purged > 0:
                 logger.info(f"Purged {purged} dead worker rows (older than {max_age_seconds}s)")
