@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Standalone: the daemon no longer marks healthy jobs as failed (#102).** Its sweep for abandoned jobs could look just after a worker had claimed a job, while the worker's row still named the job before. The new job was then failed with "moved on to job … this job was abandoned", although it ran to its end. Django mode was not seen to be affected. *Look for failed jobs with `termination_reason = 'zombie_job'` and that text: their work was probably done, so check before you run them again. Jobs that depend on them may have failed too.*
+
 ## [0.37.0-python] - 2026-12-31
 
 The last version before the first one with the Blood engine. The package itself reports `0.37.0+python`, because Python packaging does not accept the suffix with a hyphen.

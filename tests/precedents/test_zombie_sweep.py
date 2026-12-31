@@ -137,6 +137,22 @@ def test_each_check_speaks_for_its_own_fault_when_asked_alone():
     assert zs.unassigned_job_is_zombie(rec(has_worker=False), NOW, 30, False) is not None
 
 
+def test_worker_row_older_than_the_claim_does_not_show_that_the_worker_moved_on():
+    """#102: right after a claim the row still names the worker's previous job."""
+    r = rec(started_at=ago(1), worker_last_heartbeat=ago(2), worker_current_job_id=6)
+    assert verdict(r) is None
+    assert verdict(rec(started_at=ago(2), worker_last_heartbeat=ago(1), worker_current_job_id=8))
+
+
+def test_beat_after_claim_compares_the_worker_row_with_the_claim():
+    assert zs.beat_after_claim(rec(started_at=ago(2), worker_last_heartbeat=ago(1)))
+    assert not zs.beat_after_claim(rec(started_at=ago(1), worker_last_heartbeat=ago(2)))
+    assert zs.beat_after_claim(rec(started_at=ago(1), worker_last_heartbeat=ago(1)))
+    # Without one of the times nobody can tell: the sweep judges as it did before #102.
+    assert zs.beat_after_claim(rec(started_at=None))
+    assert zs.beat_after_claim(rec(worker_last_heartbeat=None))
+
+
 def test_stale_heartbeat_counts_only_from_when_the_daemon_regained_the_database():
     """After an outage every beat is old; the workers get a cycle to beat again (#48)."""
     silent = rec(worker_last_heartbeat=ago(500))
