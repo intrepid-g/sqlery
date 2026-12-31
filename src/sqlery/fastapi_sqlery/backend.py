@@ -5,7 +5,6 @@ This backend uses SQLModel/SQLAlchemy for all database operations.
 
 import logging
 import os
-import socket
 import time
 import uuid
 from contextlib import contextmanager
@@ -1522,7 +1521,6 @@ class SQLAlchemyBackend(DatabaseBackend):
         ``total_busy_seconds`` is accepted for parity with the Django backend (the worker
         always sends it); the standalone worker table has no column for it, so it is ignored.
         """
-        # import socket  # moved to top-level
 
         with self._get_session() as session:
             worker_pk = self._worker_pk(worker_id)
@@ -1544,7 +1542,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             else:
                 worker = Worker(
                     id=self._worker_pk(worker_id),
-                    node_id=socket.gethostname(),
+                    node_id=get_node_id(),  # Old: socket.gethostname() (#85)
                     # PID 0 marks the daemon's own row, as in the Django backend; readers
                     # skip it. Old: pid=os.getpid() for every row, so the daemon counted
                     # itself as a worker and sent itself SIGUSR1 (#163).

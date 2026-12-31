@@ -7,7 +7,6 @@ backend abstraction layer. Works in both Django and standalone modes.
 import json
 import os
 import sys
-import socket
 import subprocess
 import signal
 import logging
@@ -20,6 +19,7 @@ from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
 
 from ..compat import get_backend, get_config, is_django_mode
 from . import liveness
+from .claiming import get_node_id
 from .launcher import START_FORK, WorkerLauncher, load_start_method
 from .log_config import is_debug_mode
 
@@ -76,9 +76,10 @@ class WorkerPoolManager:
         """Get unique node identifier.
 
         Returns:
-            Hostname of the current machine
+            NODE_ID if set, else the hostname, as in the worker rows
         """
-        return socket.gethostname()
+        # Old: socket.gethostname()  (no worker row matched it with NODE_ID set, #85)
+        return get_node_id()
 
     def _get_log_dir(self) -> Path:
         """Get directory for worker log files.

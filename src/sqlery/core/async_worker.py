@@ -30,7 +30,6 @@ import asyncio
 import logging
 import os
 import signal
-import socket
 import time
 import traceback as tb_module
 from datetime import datetime, timezone
@@ -42,6 +41,7 @@ from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT, HEARTBEAT_INTERVAL_DEF
 from sqlery.core.liveness import check_liveness_config
 
 from .attempts import MISSING_TABLE_MESSAGE, AttemptTableMissingError, attempt_kwargs, attempt_of
+from .claiming import get_node_id
 from .history import MISSING_TABLE_MESSAGE as HISTORY_MISSING_TABLE_MESSAGE
 from .history import HistoryTableMissingError
 from .ready import MISSING_TABLE_MESSAGE as READY_MISSING_TABLE_MESSAGE
@@ -743,7 +743,7 @@ class AsyncWorker:
             await self.backend.aregister_worker(
                 self.worker_id,
                 {
-                    "node_id": socket.gethostname(),
+                    "node_id": get_node_id(),  # Old: socket.gethostname() (#85)
                     "pid": os.getpid(),
                     "status": "idle",
                     "queues": list(self.queues),

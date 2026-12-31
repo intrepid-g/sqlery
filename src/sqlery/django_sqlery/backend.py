@@ -5,7 +5,6 @@ This backend wraps Django ORM operations to implement the DatabaseBackend interf
 
 import logging
 import os
-import socket
 import threading
 import time
 import uuid
@@ -55,7 +54,7 @@ from .models import (
     ScheduledJob,
 )
 from .settings import get_setting
-from sqlery.core.claiming import claim_next_job_with_queue_priority
+from sqlery.core.claiming import claim_next_job_with_queue_priority, get_node_id
 # Partition maintenance helpers — guarded against psycopg absence (standalone/SQLite installs)
 try:
     from sqlery.core import partitioning as _partitioning
@@ -835,7 +834,6 @@ class DjangoBackend(DatabaseBackend):
         total_busy_seconds: float | None = None,
     ):
         """Update or create worker heartbeat."""
-        # import socket  # moved to top-level
         # import uuid  # moved to top-level
 
         # Check if worker_id is a UUID (from cleanup_dead_workers)
@@ -876,7 +874,7 @@ class DjangoBackend(DatabaseBackend):
             node_id = "_".join(parts[1:-1])  # Middle parts are node_id
         else:
             # Fallback for unknown format - use current process
-            node_id = socket.gethostname()
+            node_id = get_node_id()
             pid = os.getpid()
 
         defaults = {

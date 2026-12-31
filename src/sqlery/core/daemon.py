@@ -3,7 +3,6 @@
 from sqlery.core.pool import worker_concurrency
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -18,6 +17,7 @@ from pathlib import Path
 from ..compat import get_backend, get_config, is_django_mode
 from . import history as history_core
 from . import liveness
+from .claiming import get_node_id
 from sqlery.contract import dead_worker_reaper, zombie_sweep
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
 from .cleanup import CleanupManager
@@ -910,7 +910,7 @@ class DaemonManager:
         """
         # Old: five inline checks here; they are clauses ZS-1..ZS-5 in contract/zombie_sweep.py
         alive_timeout = get_config("WORKER_ALIVE_TIMEOUT", ALIVE_TIMEOUT_DEFAULT)
-        current_node = os.environ.get("NODE_ID", socket.gethostname())
+        current_node = get_node_id()
         now = datetime.now(timezone.utc)
 
         records = backend.get_running_jobs_for_liveness(queue_names)
@@ -1270,10 +1270,10 @@ class DaemonManager:
         """Get node identifier for this daemon.
 
         Returns:
-            Hostname of the current machine
+            NODE_ID if set, else the hostname, as in the worker rows
         """
-        # import socket  # moved to top-level
-        return socket.gethostname()
+        # Old: socket.gethostname()  (no worker row matched it with NODE_ID set, #85)
+        return get_node_id()
 
     def stop(self, force: bool = False) -> bool:
         """Stop the daemon process.
