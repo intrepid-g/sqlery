@@ -12,6 +12,8 @@ priv struct Running {
     priv ended: Option<i64>
     /// A frame of this job has come: the child had started it.
     priv heard: bool
+    /// Its `done` frame has come: the child was through with the job.
+    priv reported: bool
 }
 
 /// The longest wait between two looks at the database, and the first one (REVOKE-2, BEAT-2).
@@ -24,7 +26,7 @@ priv const STOP_SECONDS: f64 = 2.0
 /// Runs a claimed job to its end; whether it succeeded. An error is the database's: the job then
 /// stays as it is and recovery settles it.
 pub fn Worker.execute(mut w: Worker, move job: store.Job) -> bool needs { World } fails { db.Error } {
-    let r = Running { job: move job, recorded: .None, failed: .None, ended: .None, heard: false }
+    let r = Running { job: move job, recorded: .None, failed: .None, ended: .None, heard: false, reported: false }
     defer w.after_job()
     let again = true
     while true {
@@ -262,6 +264,7 @@ priv fn Worker.on_frame(mut w: Worker, mut r: Running, f: Frame) needs { World }
         }
         DONE => {
             w.child.recycling = flag_of(f.body, "recycle")?
+            r.reported = true
             // A fork child's job ends with its exit.
             if !w.set.fork { r.ended = .Some(int_of(f.body, "exit")?) }
         }
@@ -490,8 +493,8 @@ priv fn Worker.settle(mut w: Worker, mut r: Running) -> bool needs { World } fai
         if j.status == "success" { return true }
         if j.status == "failed" || j.status == "archived" { return false }
     }
-    // B1: a child that ends with status 0 and records nothing counts as a success; the job stays running.
-    if code == 0 { return true }
+    // The child was done with the job and discarded its result: another worker has the job (#78).
+    if code == 0 && r.reported { return true }
     let (policy, _) = w.policy(r.job.task_path)
     w.connected()?
     let abandoned = store.count_abandoned_attempts(mut w.db, id)?
