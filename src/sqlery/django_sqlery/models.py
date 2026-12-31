@@ -1264,8 +1264,16 @@ class QueuedJob(models.Model):
         # Clear worker.current_job so worker shows as idle
         self._release_worker()
 
-        # Fail any jobs that depend on this one
-        self.fail_dependent_jobs()
+        # Fail any jobs that depend on this one, once no retry is owed: until then they wait,
+        # as in standalone mode. If this job is itself a retry, jobs that depend on an earlier
+        # attempt are judged by this one.
+        # Old: self.fail_dependent_jobs()  (also for a failure that is retried, #79)
+        if not _is_retry_marker(termination_reason):
+            self.fail_dependent_jobs()
+            if self.parent_job_id:
+                from . import ready
+
+                ready.release_dependents_quietly(self.id, self.parent_job_id)
 
         # Send webhook notification if configured
         if self._awaits_webhook("failure"):
@@ -1419,6 +1427,7 @@ class QueuedJob(models.Model):
         # Check statuses. A dependency that failed/was archived but has a retry attempt is
         # judged by its newest attempt, so a retrying step neither fails nor blocks forever.
         failed_deps = []
+        pending = False
         for dep in lean.objects("any_job.by_ids", JobAll, job_ids=self.dependencies):
             hops = 0
             while dep.status in ("failed", "archived") and hops < 1000:
@@ -1426,18 +1435,19 @@ class QueuedJob(models.Model):
                 if child is None:
                     break
                 dep, hops = child, hops + 1
-            if dep.status == "archived":
-                return False, []  # archived with no retry found: treat as not complete
-            if dep.status == "failed":
+            # Old: "archived" and unfinished returned (False, []) here, whatever the others were;
+            # a failure whose retry is still owed counted as failed (#79). Now as in
+            # core.ready.judge_dependencies: a failed dependency decides, else any pending one.
+            if dep.status == "failed" and not _is_retry_marker(dep.termination_reason):
                 failed_deps.append(dep.id)
             elif dep.status != "success":
-                # Dependency not yet complete
-                return False, []
+                # Not complete: unfinished, archived with no retry found, or its retry is owed
+                pending = True
 
         if failed_deps:
             return False, failed_deps
 
-        return True, []
+        return not pending, []
 
     def then(self, task_path, **kwargs):
         """Chain another job to run after this one completes successfully.
