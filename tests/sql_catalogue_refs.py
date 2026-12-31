@@ -235,6 +235,7 @@ def standalone_statements(dialect_name: str) -> dict:
         .where(QueuedJob.queue_name == P("queue_name"), QueuedJob.status == "queued")
     )
     q["queue.lock_holders"] = holders
+    q["queue.lock_holders.except"] = holders.where(QueuedJob.id != job_id)
     q["tag.running"] = select(JobAll.tags).where(JobAll.status.in_(["running"]))
     q["tag.started"] = (
         select(JobAll.tags)
@@ -409,6 +410,12 @@ def more_standalone(dialect_name: str, move) -> dict:
     # ``id`` is a job's; a worker's is a uuid
     q["worker.insert"] = table_insert(Worker, skip=("id",)).values(id=P("worker_id"))
     q["worker.delete"] = delete(workers).where(workers.c.id == P("worker_id"))
+    # The ORM reads a deleted worker's jobs and clears them one by one (``assigned_jobs``).
+    q["worker.forget"] = (
+        update(QueuedJob.__table__)
+        .where(QueuedJob.__table__.c.worker_id.in_([P("worker_ids")]))
+        .values(worker_id=None)
+    )
     q["worker.by_ids"] = select(Worker).where(Worker.id.in_([P("worker_ids")]))
     q["worker.list"] = select(Worker).order_by(Worker.last_heartbeat.desc())
     q["worker.list.active"] = (
@@ -477,6 +484,8 @@ def more_standalone(dialect_name: str, move) -> dict:
     q["schema.has_table"] = text(f"SELECT 1 FROM {visible} = :name").bindparams(
         bindparam("name", P("table"), type_=String())
     )
+    if not pg:  # what the driver reports as the cursor's lastrowid
+        q["attempt.last_id"] = text("SELECT last_insert_rowid()")
     q["schedule.pending"] = select(func.count(QueuedJob.id)).where(and_(
         QueuedJob.scheduled_task_id == task_id, QueuedJob.status.in_(["queued", "running"])
     ))
@@ -923,6 +932,10 @@ def django_calls(vendor: str) -> dict:
         ).update(child_pid=v["child_pid"]),
         "queue.running_timeouts": lambda: list(
             jobs.running().filter(queue_name=v["queue_name"]).values_list("id", "timeout_seconds")
+        ),
+        "queue.running_timeouts.except": lambda: list(
+            jobs.running().filter(queue_name=v["queue_name"]).exclude(id=job_id)
+            .values_list("id", "timeout_seconds")
         ),
         "tag_lock.existing": lambda: list(
             m.TagLock.objects.filter(tag__in=[v["tags"]]).values_list("tag", flat=True)
