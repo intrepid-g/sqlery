@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.dialects import sqlite
 
+from sqlery.core import db_resilience
+
 SEED = random.randrange(2**32)
 N = 20_000
 WRITTEN = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-][01]\d(:[0-5]\d(:[0-5]\d)?)?)?")
@@ -130,3 +132,19 @@ def test_json_garbage(probe, rng):
             continue
         assert a.get("out") == want, s
     assert wrong > N / 10
+
+
+def test_error_texts(probe, rng):
+    p = probe()
+    lists = [v for v in vars(db_resilience).values() if isinstance(v, (list, tuple)) and v and all(isinstance(x, re.Pattern) for x in v)]
+    known = [x.pattern for v in lists for x in v]
+    assert len(known) > 15
+    known = [k.replace("\\", "") for k in known] + ["connection to server at x failed", "connection to server", "failed", "database table is locked", "connection to server\nfailed"]
+    texts = []
+    for _ in range(N):
+        text = rng.choice(["", "x ", "\n"]) + rng.choice(["", " ", "\n", " - "]).join(rng.sample(known, rng.randrange(1, 3)))
+        i = rng.randrange(len(text) + 1)
+        text = text[:i] + rng.choice(["", "", "", "z", "\n"]) + text[i:]
+        texts.append("".join(rng.choice([c.upper(), c]) for c in text))
+    for text, a in zip(texts, ask_all(p, "error", texts), strict=True):
+        assert (a["transient"], a["lost"]) == (db_resilience._is_transient_error(Exception(text)), db_resilience.is_connection_lost(Exception(text))), text

@@ -70,10 +70,12 @@ pub fn Error.is_transient(e: Error) -> bool {
 pub fn Error.is_connection_lost(e: Error) -> bool {
     let m = e.message
     if e.kind is .Connect | .ConnectionLost { return true }
-    if seen(m, "connection to server ", 0) is .Some(at) {
-        // The two parts are on one line, as in the pattern `connection to server .* failed`.
+    // The pattern `connection to server .* failed`: both parts on one line.
+    let from: u64 = 0
+    while seen(m, "connection to server ", from) is .Some(at) {
         let line = std.bytes.find_byte(std.bytes.of_str(m), at, m.len(), '\n')
-        if seen(m, " failed", at - 1) is .Some(end) && end <= line { return true }
+        if seen(m, " failed", at) is .Some(end) && end <= line { return true }
+        from = at
     }
     has(m, "server closed the connection") || has(m, "connection already closed") || has(m, "the connection is lost")
         || has(m, "the connection is closed") || has(m, "ssl connection has been closed unexpectedly")

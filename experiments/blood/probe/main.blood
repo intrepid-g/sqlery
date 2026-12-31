@@ -199,6 +199,11 @@ priv fn convert(request: db.Json) -> db.Json {
             }
         }
         "float" => if (try std.num.parse_f64(text)) is .Ok(x) { out.push(entry("out", .Text(db.float_text(x)))) }
+        "error" => {
+            let e = db.Error { engine: .Postgres, kind: .Other, code: "", message: text.clone() }
+            out.push(entry("transient", .Bool(e.is_transient())))
+            out.push(entry("lost", .Bool(e.is_connection_lost())))
+        }
         _ => if (try db.Json.loads(text)) is .Ok(j) { out.push(entry("out", .Text(j.dumps()))) }
     }
     .Object(out)

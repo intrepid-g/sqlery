@@ -1,10 +1,18 @@
 # Blood prototype (not shipped, not wired to sqlery)
 
+- `db/`: the database layer. One interface (`conn.blood`, `value.blood`, `error.blood`) over PostgreSQL (libpq), SQLite and libSQL (their C libraries, built by `db/native/build.sh` from pinned sources and linked statically).
+- `probe/`, `tests/`: a small program that exposes `db` to Python, and the tests that drive it beside psycopg, `sqlite3`, `libsql`, SQLAlchemy and Django.
+- `main.blood`: the prototype, on top of `db`.
+
+Build the compiler image from `Dockerfile` as `sqlery-blood`, then `make image`, `make check` and `make test PYTHON=<an environment with sqlery's dev dependencies and libsql 0.1.11>`. The tests start their own PostgreSQL 15 and 18 containers. `db/Dockerfile.manylinux` builds the same on manylinux_2_28.
+
+## The prototype
+
 Claims and completes one kind of job (parallel, no tags, dependencies or ttl; successful) on standalone PostgreSQL. It refuses every other kind. Nothing here may ship before it has 100% parity with the Python worker.
 
 ## Like for like
 
-`bench/seq.py` reads the server log and checks that every version sends the same 34 statements per job, in the same order. `bench/fair.py` times them and checks that the stored history row matches.
+`bench/seq.py` reads the server log and checks that every version sends the same 34 statements per job, in the same order. `bench/fair.py` times them and checks that the stored history row matches. Both checks were repeated after the move to `db/`; the timings below are from before it, with Blood's own `pg` package, and were not repeated.
 
 Claim + complete, 300 no-op jobs x 3 rounds, PostgreSQL 16 in local Docker, median per job:
 
@@ -20,4 +28,4 @@ Claim + complete, 300 no-op jobs x 3 rounds, PostgreSQL 16 in local Docker, medi
 
 An earlier version of this file claimed 10.7 ms and 7.7 ms, and 130 jobs/s end to end. Those runs sent fewer statements than the real worker and are withdrawn. No end-to-end figure is claimed: the prototype has no heartbeats, timeouts, retries, callbacks, session resets or signals.
 
-The bench scripts carry paths from the machine they ran on; adjust them before a rerun.
+`bench/seq.py` says which PostgreSQL container it needs; `PYTHON`, `PGIP`, `PGC`, `SRC` and `IMAGE` change the defaults.

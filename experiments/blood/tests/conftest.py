@@ -1,4 +1,4 @@
-"""Servers and the probe for the integration tests of `db`. See ../db/README.md for how to run them."""
+"""Servers and the probe for the integration tests of `db`. `make test` runs them."""
 
 import json
 import os
