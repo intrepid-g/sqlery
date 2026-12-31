@@ -47,7 +47,9 @@ class Names:
     worker_ids: dict[str, str] = field(default_factory=dict)
     friendly: dict[str, str] = field(default_factory=dict)
     child_pids: set[int] = field(default_factory=set)
+    fired: dict[int, Any] = field(default_factory=dict)  # scheduled task -> its last job's creation
     violations: list[str] = field(default_factory=list)
+    away: list[tuple[float, float]] = field(default_factory=list)  # the server's restarts
 
 
 #: The zone of a naive time: UTC, or TIME_ZONE of a project with USE_TZ=False.
@@ -192,10 +194,16 @@ class Normalizer:
             if t.second or t.microsecond:
                 return "<not on a minute>"
             return "<next minute>" if t.timestamp() <= self.n.ended + 60 else "<later>"
-        return self._after(v, row["updated_at"], tol=2.0)
+        fired = self.n.fired.get(row["id"], row["updated_at"])  # an advance leaves updated_at alone
+        return self._after(v, fired, tol=2.0)
 
     def k_seconds(self, v, row, where):
-        return Approx(float(v), self.n.time_tol)
+        """A duration without the time a restart of the server took: that is not the engine's."""
+        seconds = float(v)
+        if self.n.away and row.get("started_at") and row.get("finished_at"):
+            start, end = (as_time(row[k]).timestamp() for k in ("started_at", "finished_at"))
+            seconds -= sum(max(0.0, min(end, b) - max(start, a)) for a, b in self.n.away)
+        return Approx(seconds, self.n.time_tol)
 
     def k_token(self, v, row, where):
         if uuid.UUID(v).version != 4 or v in self._tokens:
@@ -347,6 +355,9 @@ def take(db: Database, names: Names) -> dict[str, list[dict]]:
 
     jobs = raw["sqlery_queued_job"] + raw["sqlery_job_history"]
     label_jobs(jobs, names)
+    for job in sorted(jobs, key=lambda j: j["id"]):
+        if job["scheduled_task_id"] is not None:
+            names.fired[job["scheduled_task_id"]] = job["created_at"]
     for row in raw["sqlery_worker"]:
         names.worker_ids[as_uuid(row["id"])] = names.workers.get(row["pid"], "<not started here>")
     for row in raw["sqlery_job_attempt"]:

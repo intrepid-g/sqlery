@@ -63,6 +63,7 @@ class Suite:
         self.native = native  # the candidate is the native engine: see approved.py
         self.factory = Factory(root, pg_url)
         self._count = 0
+        self.failed = False  # a failing cell keeps its files: rows.json, events, logs
 
     def why_not(self, spec: Scenario, mode: str, kind: str) -> str | None:
         if spec.exclusive and not self.restart_command:
@@ -74,9 +75,13 @@ class Suite:
         name = f"{self._count:04d}-{spec.id}-{mode}-{kind}-{engines[0].name}"
         run = Run(spec, mode, kind, engines, self.factory, self.root / name, self.restart_command)
         outcome = run.execute()
-        if not self.keep and not outcome.error:
-            shutil.rmtree(run.workdir, ignore_errors=True)
         return outcome
+
+    def forget(self, *outcomes: Outcome) -> None:
+        """Delete what these runs left on the disk; not called for a cell that fails."""
+        if not self.keep:
+            for outcome in outcomes:
+                shutil.rmtree(outcome.workdir, ignore_errors=True)
 
     def judge(
         self, spec: Scenario, mode: str, kind: str, reference: Engine, candidate: Engine
@@ -88,17 +93,25 @@ class Suite:
         expected = self.once(spec, mode, kind, [reference])
         seconds = expected.seconds
         if expected.error or expected.violations:
+            self.failed = True
             lines = ([expected.error] if expected.error else []) + expected.violations
             return Verdict(spec.id, mode, kind, "error", {"reference": lines}, seconds)
-        problems = {}
+        problems, runs = {}, [expected]
         for side, engines in sides(spec, reference, candidate).items():
             actual = self.once(spec, mode, kind, engines)
             seconds += actual.seconds
+            runs.append(actual)
             found = expected.compare(actual)
             if self.native and not actual.error and candidate in engines:
                 found = unapproved(spec, found)
             if found:
                 problems[side] = found
+                problems[f"times, {side} ({actual.workdir})"] = actual.times
+        if problems:
+            self.failed = True
+            problems[f"times, reference ({expected.workdir})"] = expected.times
+        else:
+            self.forget(*runs)
         return Verdict(spec.id, mode, kind, "fail" if problems else "pass", problems, seconds)
 
     def close(self) -> None:

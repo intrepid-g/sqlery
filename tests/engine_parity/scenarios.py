@@ -96,6 +96,20 @@ def claim_order(run: Run):
     run.note("order", [e["tag"] for e in run.events("start")])
 
 
+@scenario("CLAIM-1", "CLAIM-2")
+def claim_order_of_due_jobs(run: Run):
+    """Among jobs that are all due it is priority, then age; not who was due first."""
+    run.job("a", "ok", delay=-100)
+    run.job("b", "ok", delay=-300, priority=5)
+    run.job("c", "ok", delay=-400)
+    run.job("d", "ok", delay=-500, priority=-5)
+    run.job("e", "ok", delay=-200, priority=5)
+    run.job("f", "ok")
+    run.worker()
+    run.wait_done()
+    run.note("order", [e["tag"] for e in run.events("start")])
+
+
 @scenario("CLAIM-2", "WAKE-2", config={"WORKER_POLL_INTERVAL": 20})
 def delayed_jobs(run: Run):
     """A job runs when it is due, not at the next poll, and not before."""
@@ -321,16 +335,29 @@ def retry_intervals_exhausted(run: Run):
     run.wait_done(timeout=40)
 
 
+def _nothing_ran_early(run: Run) -> None:
+    rows = run.db.query(
+        "SELECT scheduled_at, started_at FROM sqlery_job_all"
+        " WHERE scheduled_at IS NOT NULL AND started_at IS NOT NULL"
+    )
+    waits = [run.seconds_between(r["scheduled_at"], r["started_at"]) for r in rows]
+    run.check("a job started before it was due", waits and min(waits) >= 0, waits)
+
+
 @scenario("RETRY-5", "RETRY-6", "BODY-9")
 def retry_policies(run: Run):
-    """Policies written in Python: autoretry_for, self.retry(countdown), raise Retry."""
+    """Policies written in Python: autoretry_for, self.retry(countdown), raise Retry.
+
+    Of the jobs that are due the oldest runs first. The retries are made in the order in which
+    they are due (after 1, 2 and 3 s), so their order does not depend on the machine's speed."""
     run.job("listed", "only_keyerror", kwargs={"kind": "key"}, max_retries=1)
     run.job("unlisted", "only_keyerror", max_retries=1)
-    run.job("bound", "bound_retry", max_retries=2, retry_backoff=60)
     run.job("raised", "retry_exception", max_retries=1, retry_backoff=60)
+    run.job("bound", "bound_retry", max_retries=2, retry_backoff=60)
     run.job("no_budget", "bound_retry")
     run.worker()
     run.wait_done(timeout=40)
+    _nothing_ran_early(run)
 
 
 @scenario("CONF-1", "CONF-2", "RETRY-7", config={"RETRY_BACKOFF_MAX": 2})
@@ -471,10 +498,10 @@ def pause(run: Run):
     run.wait_idle()
     time.sleep(0.5)  # between two ticks
     until = (
-        "now() + interval '12 seconds'" if run.kind == "pg" else "datetime('now', '+12 seconds')"
+        "now() + interval '15 seconds'" if run.kind == "pg" else "datetime('now', '+15 seconds')"
     )
     run.db.query(f"UPDATE sqlery_worker SET paused_until = {until} WHERE pid = %s", (worker.pid,))
-    time.sleep(1.6)  # re-read once per heartbeat interval
+    time.sleep(4)  # re-read once per heartbeat interval, which is one second
     run.job("held", "ok")
     time.sleep(3)  # three polls: a worker that ignores the pause has started the job by now
     run.note("while paused", len(run.events("start")))
@@ -854,7 +881,9 @@ def _crash(run: Run, stage: str, victim: str) -> None:
             if run.kind == "pg":
                 run.wait("the completion to wait for the lock", run.blocked_backends, 10)
             else:
-                time.sleep(0.5)
+                # Enough to hand the outcome over; little enough that the duration of a job that
+                # ends then (native engine) or at the kill (today's) stays within the tolerance.
+                time.sleep(1)
             strike()
             time.sleep(0.3)
     elif stage == "callback":
@@ -1337,7 +1366,7 @@ def outcome_refused_by_server(run: Run):
 
 
 @scenario("TTL-1", "HOOK-5", modes=DJANGO,
-          config={"WORKER_POLL_INTERVAL": 5, "PARITY_HOOKS": True})  # fmt: skip
+          config={"WORKER_POLL_INTERVAL": 12, "PARITY_HOOKS": True})  # fmt: skip
 def expired_webhook_of_failed_claim(run: Run):
     """A job expires in a claim that then fails: whom does its webhook tell, and how often?
 
@@ -1348,7 +1377,7 @@ def expired_webhook_of_failed_claim(run: Run):
     _refuse(run, "sqlery_job_attempt", "NEW.job_id > 0")
     time.sleep(1.5)
     run.worker()
-    time.sleep(2)
+    time.sleep(5)  # the next claim is 12 s after the first
     run.note("posts of the failed claim", len(run.events("webhook")))
     run.note("after the failed claim", {k: run.row(k)["status"] for k in run.jobs})
     run.db.query("DROP TRIGGER parity_no" + (" ON sqlery_job_attempt" if run.kind == "pg" else ""))
@@ -1376,19 +1405,24 @@ NAIVE = {"DJANGO_SETTINGS": {"USE_TZ": False, "TIME_ZONE": "America/New_York"}}
 @scenario("CLAIM-1", "RETRY-3", "SCHED-1", "TAG-2", "TTL-1", modes=DJANGO, time_tol=4,
           config={**NAIVE, "TAG_RATE_LIMITS": {"slow": "1/4s"}})  # fmt: skip
 def naive_times(run: Run):
-    """USE_TZ=False: a serial queue, a delay, a retry, a rate limit, a ttl and a cron task."""
+    """USE_TZ=False: a serial queue, a delay, a retry, a rate limit, a ttl and a cron task.
+
+    What waits for a time comes one after the other: else the machine's speed decides the order."""
     run.job("expires", "ok", ttl=1)
     run.job("serial1", "ok", queue_name="serial", allow_parallel=False)
     run.job("serial2", "ok", queue_name="serial", allow_parallel=False)
-    run.job("later", "ok", delay=3)
     run.job("flaky", "fail_until", kwargs={"succeed_at": 1}, max_retries=1, retry_backoff=1.0)
-    run.job("rate1", "ok", tags=["slow"])
-    run.job("rate2", "ok", tags=["slow"])
     run.scheduled("cron", "ok", cron_expression="0 0 1 1 *")
     time.sleep(1.5)
     run.worker(queues=["default", "serial"])
     run.wait_event("start", "ok")
     run.wait_done(timeout=40)
+    run.job("rate1", "ok", tags=["slow"])
+    run.job("rate2", "ok", tags=["slow"])
+    run.wait_done(timeout=40)
+    run.job("later", "ok", delay=3)
+    run.wait_done(timeout=40)
+    _nothing_ran_early(run)
     starts = sorted(e["t"] for e in run.events("start") if e["tag"].startswith("rate"))
     run.check("the rate limit holds", starts[1] - starts[0] >= 3.5, starts)
 

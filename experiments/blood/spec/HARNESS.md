@@ -46,12 +46,15 @@ It must register a worker row with the PID of the started process, stop on SIGTE
 
 Scenarios with several workers run three times for a candidate: candidate only, candidate first with the reference second, and the reverse.
 
+A failing cell prints when each job was made, due, run and finished, for both engines, and keeps its directories: `rows.json` (every final row as it is), events and logs. `database_restart` compares durations without the time the server was away.
+
 `ERROR` means the *reference* misbehaved: the run says nothing about the candidate.
 
 Scenarios for what 0.37.0 fixed or what the native engine first had wrong:
 
 | Scenario | What it holds |
 |---|---|
+| `claim_order_of_due_jobs` | among jobs that are due it is priority, then age, and not who was due first |
 | `child_exits_zero` | a child that ends with status 0 before it reported its job has crashed (#78) |
 | `tag_limit_race` | workers that claim at the same moment on SQLite keep to a tag's limit (#90) |
 | `naive_times`, `naive_times_sweep` | `USE_TZ=False`: claims, delays, ttl, cron and the sweep for dead workers (#88) |

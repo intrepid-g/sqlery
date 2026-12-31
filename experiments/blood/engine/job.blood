@@ -369,7 +369,7 @@ priv fn Worker.make_retry(mut w: Worker, r: Running, delay: f64) -> db.Json need
     }
     let answer = try {
         w.connected()?
-        let made = store.retry_job(mut w.db, row, store.RetryShape { countdown: .Some(delay) })?
+        let made = store.retry_job(mut w.db, row, store.RetryShape { countdown: .Some(delay), told: true })?
         db.Json.Object([
             entry("result", text("stored")), entry("retry_id", int(made.id)), entry("created_at", time(made.created_at)),
             entry("existed", .Bool(made.existed)), entry("staged", .Bool(made.staged)),

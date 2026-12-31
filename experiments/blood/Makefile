@@ -29,9 +29,9 @@ test-store: store-probe
 	PYTHONPATH=$(CURDIR)/../../src $(PYTHON) -m pytest -c tests/pytest.ini tests/store
 # The native worker. BLOOD_CPU=generic: it must run on any x86-64, not only on the one that built it.
 ENGINE_OUT ?= engine/sqlery-engine
-GENERIC     = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -e BLOOD_CPU=generic -v $(CURDIR):/w -v sqlery-blood-cache:/home/ubuntu/.cache
+GENERIC     = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -e BLOOD_CPU=generic -v $(CURDIR):/w
 engine:
-	$(GENERIC) $(IMAGE) blood build engine.main -o $(ENGINE_OUT)
+	$(GENERIC) -v sqlery-blood-cache:/home/ubuntu/.cache $(IMAGE) blood build engine.main -o $(ENGINE_OUT)
 manylinux-image:
 	docker build -t $(IMAGE)-manylinux -f db/Dockerfile.manylinux db
 engine-manylinux:

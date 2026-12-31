@@ -56,7 +56,7 @@ def main() -> int:
         return report(run(suite, reference, Engine("candidate", command), args), args)
     finally:
         suite.close()
-        if not args.keep:
+        if not args.keep and not suite.failed:
             shutil.rmtree(root, ignore_errors=True)
         else:
             print(f"kept: {root}")

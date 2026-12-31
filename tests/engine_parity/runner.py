@@ -107,6 +107,8 @@ class Outcome:
     violations: list[str] = field(default_factory=list)
     error: str | None = None
     seconds: float = 0.0
+    times: list[str] = field(default_factory=list)  # one line per attempt, not compared
+    workdir: Path | None = None
 
     def compare(self, other: Outcome) -> list[str]:
         out = [f"candidate failed: {other.error}"] if other.error else []
@@ -172,6 +174,7 @@ class Run:
         self._ctl_lock = threading.Lock()
         self._snapshot = True
         self._split = True
+        self.away: list[tuple[float, float]] = []  # from when to when the server was restarted
 
     # --- life cycle --------------------------------------------------------------------------
 
@@ -193,9 +196,38 @@ class Run:
         except Exception as e:
             self.outcome.error = f"{type(e).__name__}: {e}\n{self._debug()}"
         finally:
+            self._record()
             self._cleanup()
             self.outcome.seconds = time.monotonic() - begin
         return self.outcome
+
+    def _record(self) -> None:
+        """Every row as it is, in ``rows.json``, and when each job was made, due and run."""
+        self.outcome.workdir = self.workdir
+        try:
+            rows = {t: self.db.query(f'SELECT * FROM "{t}"') for t in self.db.tables()}
+            (self.workdir / "rows.json").write_text(json.dumps(rows, indent=1, default=str))
+            labels = {i: label for label, i in self.jobs.items()}
+
+            def at(value) -> str:
+                t = as_time(value)
+                return "-" if t is None else f"{t.timestamp() - self.started:.3f}"
+
+            attempts: dict[int, list] = {}
+            for a in sorted(rows.get("sqlery_job_attempt", []), key=lambda a: a["id"]):
+                attempts.setdefault(a["job_id"], []).append(
+                    f"{at(a['claimed_at'])}..{at(a['finished_at'])}"
+                )
+            jobs = rows.get("sqlery_queued_job", []) + rows.get("sqlery_job_history", [])
+            for j in sorted(jobs, key=lambda j: j["id"]):
+                name = labels.get(j["id"]) or f"retry of {labels.get(j['parent_job_id'], '?')}"
+                self.outcome.times.append(
+                    f"{name}: made {at(j['created_at'])}, due {at(j['scheduled_at'])}, "
+                    f"run {' '.join(attempts.get(j['id'], [])) or at(j['started_at'])}, "
+                    f"{j['status']} {at(j['finished_at'])}"
+                )
+        except Exception as e:  # a record for the reader only
+            self.outcome.times.append(f"no times: {type(e).__name__}: {e}")
 
     def configure(self, **extra) -> None:
         """Write the settings file; call it again to change settings for later workers."""
@@ -225,6 +257,7 @@ class Run:
             ended=time.time(),
             time_tol=self.spec.time_tol,
             delay_tol=self.spec.delay_tol,
+            away=self.away,
         )
         django = self._own_config().get("DJANGO_SETTINGS", {})
         if not django.get("USE_TZ", True):
@@ -597,8 +630,10 @@ class Run:
                 admin.execute(f'ALTER DATABASE "{self.db.name}" ALLOW_CONNECTIONS true')
 
     def restart_database(self) -> None:
+        begin = time.time()
         subprocess.run(self.restart_command, shell=True, check=True, capture_output=True)
         self.wait("the database to accept connections", self._reachable, 60)
+        self.away.append((begin, time.time()))
 
     def _reachable(self) -> bool:
         try:

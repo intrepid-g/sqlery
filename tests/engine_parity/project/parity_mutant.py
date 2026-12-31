@@ -24,6 +24,21 @@ def _wrap(owner, name, make):
     setattr(owner, name, make(getattr(owner, name)))
 
 
+def _standalone_claims_by(order: str) -> None:
+    """Another order in the claim's statement, which comes from the catalogue."""
+    from sqlery.sql import catalogue
+
+    usual = "sqlery_job_ready.priority DESC, sqlery_job_ready.created_at, sqlery_job_ready.job_id"
+    texts = catalogue()["queries"]["ready.next"]["sql"]
+    for target, text in texts.items():
+        assert f"ORDER BY {usual} " in text, "the mutant no longer reaches the claim"
+        texts[target] = text.replace(usual, order)
+    real = _backend()._next_entry
+    _backend()._next_entry = staticmethod(
+        lambda session, queues, now, after, locked: real(session, queues, now, None, locked)
+    )
+
+
 @mutant
 def ignores_queue_lock():
     """Runs allow_parallel=False jobs beside each other."""
@@ -86,8 +101,6 @@ def ignores_revoke():
 @mutant
 def ignores_priority():
     """Claims by age only."""
-    from sqlery.core import ready_sql
-
     if _backend().__name__ == "DjangoBackend":
 
         def by_age(claimable):
@@ -98,20 +111,25 @@ def ignores_priority():
 
         _wrap(_backend(), "get_claimable_jobs", by_age)
     else:
+        _standalone_claims_by("sqlery_job_ready.created_at")
 
-        def unordered(next_entry):
-            def stmt(queues, now, cursor, **kwargs):
-                from sqlery.core.models import JobReady
 
-                return (
-                    next_entry(queues, now, None, **kwargs)
-                    .order_by(None)
-                    .order_by(JobReady.created_at)
-                )
+@mutant
+def claims_by_due_time():
+    """Of the jobs that are due, claims by priority and then the one that was due first."""
+    if _backend().__name__ == "DjangoBackend":
 
-            return stmt
+        def by_due_time(claimable):
+            def get(self, *args, **kwargs):
+                found = claimable(self, *args, **kwargs)
+                return sorted(found, key=lambda j: (-j.priority, j.scheduled_at or j.created_at))
 
-        _wrap(ready_sql, "next_entry_stmt", unordered)
+            return get
+
+        _wrap(_backend(), "get_claimable_jobs", by_due_time)
+    else:
+        due = "coalesce(sqlery_job_ready.scheduled_at, sqlery_job_ready.created_at)"
+        _standalone_claims_by(f"sqlery_job_ready.priority DESC, {due}")
 
 
 @mutant
@@ -143,12 +161,11 @@ def runs_early():
 
         _wrap(_backend(), "get_claimable_jobs", shifted)
     else:
-        from sqlery.core import ready_sql
-
-        _wrap(
-            ready_sql,
-            "next_entry_stmt",
-            lambda f: lambda queues, now, *a, **k: f(queues, now + timedelta(hours=1), *a, **k),
+        real = _backend()._next_entry
+        _backend()._next_entry = staticmethod(
+            lambda session, queues, now, *rest: real(
+                session, queues, now + timedelta(hours=1), *rest
+            )
         )
 
 

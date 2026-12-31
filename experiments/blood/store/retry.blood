@@ -302,7 +302,7 @@ pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.N
     }
     let made = create_job(mut s, spec)?
     settle_retried(mut s, job.id)
-    note(mut s, .Info, WORKER, "Created retry job ${made.id} for failed job ${job.id}, scheduled in ${db.float_text(delay)}s (attempt ${job.retry_count + 2}/${job.max_retries + 1})")
+    if !shape.told { note(mut s, .Info, WORKER, "Created retry job ${made.id} for failed job ${job.id}, scheduled in ${db.float_text(delay)}s (attempt ${job.retry_count + 2}/${job.max_retries + 1})") }
     made
 }
 

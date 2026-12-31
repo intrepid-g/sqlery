@@ -23,7 +23,8 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "wrong_backoff": ("retry_backoff",),
     "ignores_revoke": ("revoke_running",),
     "ignores_priority": ("claim_order",),
-    "runs_early": ("delayed_jobs",),
+    "claims_by_due_time": ("claim_order_of_due_jobs",),
+    "runs_early": ("delayed_jobs", "retry_policies"),
     "ignores_ttl": ("ttl",),
     "ignores_tag_limits": ("tag_limit_from_database",),
     "forgets_dependents": ("dependency_chain",),
@@ -91,7 +92,9 @@ def hunt(suite: Suite, reference: Engine, args) -> int:
                 f"ERROR   {label}: reference: {expected.error or expected.violations}", flush=True
             )
             return
-        found = expected.compare(suite.once(spec, mode, kind, [broken]))
+        actual = suite.once(spec, mode, kind, [broken])
+        found = expected.compare(actual)
+        suite.forget(expected, actual)
         if suite.native and not unapproved(spec, found):
             found = []  # what approved.py allows the native engine must not hide a mutant
         if found:
