@@ -1,0 +1,135 @@
+/// The C functions of the three libraries. Pointers cross as `u64`, 0 is NULL.
+namespace db
+
+pub extern service Libpq {
+    fn connect(@ptr keywords: [u64], @ptr values: [u64], expand_dbname: i32) -> u64 = "PQconnectdbParams"
+    fn parse(dsn: std.ffi.CStr, mut error: u64) -> u64 = "PQconninfoParse"
+    fn free_options(options: u64) = "PQconninfoFree"
+    fn finish(conn: u64) = "PQfinish"
+    fn status(conn: u64) -> i32 = "PQstatus"
+    fn transaction(conn: u64) -> i32 = "PQtransactionStatus"
+    fn error(conn: u64) -> u64 = "PQerrorMessage"
+    fn socket(conn: u64) -> i32 = "PQsocket"
+    fn server_version(conn: u64) -> i32 = "PQserverVersion"
+    fn library_version() -> i32 = "PQlibVersion"
+    fn encoding(conn: u64) -> i32 = "PQclientEncoding"
+    fn set_encoding(conn: u64, name: std.ffi.CStr) -> i32 = "PQsetClientEncoding"
+    fn parameter(conn: u64, name: std.ffi.CStr) -> u64 = "PQparameterStatus"
+    fn on_notice(conn: u64, report: fn(u64, u64), arg: u64) -> u64 = "PQsetNoticeProcessor"
+    fn send(conn: u64, sql: std.ffi.CStr) -> i32 = "PQsendQuery"
+    fn send_params(conn: u64, sql: std.ffi.CStr, n: i32, @ptr types: [u32], @ptr values: [u64], lengths: u64, formats: u64, result_format: i32) -> i32 = "PQsendQueryParams"
+    fn send_prepare(conn: u64, name: std.ffi.CStr, sql: std.ffi.CStr, n: i32, @ptr types: [u32]) -> i32 = "PQsendPrepare"
+    fn send_prepared(conn: u64, name: std.ffi.CStr, n: i32, @ptr values: [u64], lengths: u64, formats: u64, result_format: i32) -> i32 = "PQsendQueryPrepared"
+    fn result(conn: u64) -> u64 = "PQgetResult"
+    fn result_status(result: u64) -> i32 = "PQresultStatus"
+    fn result_error(result: u64) -> u64 = "PQresultErrorMessage"
+    fn result_field(result: u64, field: i32) -> u64 = "PQresultErrorField"
+    fn command(result: u64) -> u64 = "PQcmdStatus"
+    fn affected(result: u64) -> u64 = "PQcmdTuples"
+    fn rows(result: u64) -> i32 = "PQntuples"
+    fn columns(result: u64) -> i32 = "PQnfields"
+    fn name(result: u64, column: i32) -> u64 = "PQfname"
+    fn type_of(result: u64, column: i32) -> u32 = "PQftype"
+    fn is_null(result: u64, row: i32, column: i32) -> i32 = "PQgetisnull"
+    fn length(result: u64, row: i32, column: i32) -> i32 = "PQgetlength"
+    fn value(result: u64, row: i32, column: i32) -> u64 = "PQgetvalue"
+    fn clear(result: u64) = "PQclear"
+    fn consume(conn: u64) -> i32 = "PQconsumeInput"
+    fn notifies(conn: u64) -> u64 = "PQnotifies"
+    fn free(memory: u64) = "PQfreemem"
+}
+
+pub extern service Sqlite {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close_v2"
+    fn extended(db: u64, on: i32) -> i32 = "sqlite3_extended_result_codes"
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn autocommit(db: u64) -> i32 = "sqlite3_get_autocommit"
+    fn errcode(db: u64) -> i32 = "sqlite3_extended_errcode"
+    fn errmsg(db: u64) -> u64 = "sqlite3_errmsg"
+    fn errstr(code: i32) -> u64 = "sqlite3_errstr"
+    fn changes(db: u64) -> i64 = "sqlite3_changes64"
+    fn total_changes(db: u64) -> i64 = "sqlite3_total_changes64"
+    fn prepare(db: u64, sql: u64, bytes: i32, flags: u32, mut stmt: u64, mut tail: u64) -> i32 = "sqlite3_prepare_v3"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn reset(stmt: u64) -> i32 = "sqlite3_reset"
+    fn clear(stmt: u64) -> i32 = "sqlite3_clear_bindings"
+    fn parameters(stmt: u64) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind_null(stmt: u64, at: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int(stmt: u64, at: i32, x: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_float(stmt: u64, at: i32, x: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_text(stmt: u64, at: i32, @ptr x: [u8], bytes: u64, free: u64, encoding: u8) -> i32 = "sqlite3_bind_text64"
+    fn bind_empty(stmt: u64, at: i32, x: std.ffi.CStr, bytes: i32, free: u64) -> i32 = "sqlite3_bind_text"
+    fn bind_blob(stmt: u64, at: i32, @ptr x: [u8], bytes: u64, free: u64) -> i32 = "sqlite3_bind_blob64"
+    fn bind_zeroblob(stmt: u64, at: i32, bytes: i32) -> i32 = "sqlite3_bind_zeroblob"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn columns(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn name(stmt: u64, column: i32) -> u64 = "sqlite3_column_name"
+    fn type_of(stmt: u64, column: i32) -> i32 = "sqlite3_column_type"
+    fn int(stmt: u64, column: i32) -> i64 = "sqlite3_column_int64"
+    fn float(stmt: u64, column: i32) -> f64 = "sqlite3_column_double"
+    fn text(stmt: u64, column: i32) -> u64 = "sqlite3_column_text"
+    fn blob(stmt: u64, column: i32) -> u64 = "sqlite3_column_blob"
+    fn bytes(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes"
+    fn version() -> u64 = "sqlite3_libversion"
+}
+
+/// libSQL's SQLite-compatible functions, renamed by `native/build.sh` so that both libraries fit in one binary.
+pub extern service Libsql {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "libsql_sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "libsql_sqlite3_close_v2"
+    fn extended(db: u64, on: i32) -> i32 = "libsql_sqlite3_extended_result_codes"
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "libsql_sqlite3_busy_timeout"
+    fn autocommit(db: u64) -> i32 = "libsql_sqlite3_get_autocommit"
+    fn errcode(db: u64) -> i32 = "libsql_sqlite3_extended_errcode"
+    fn errmsg(db: u64) -> u64 = "libsql_sqlite3_errmsg"
+    fn errstr(code: i32) -> u64 = "libsql_sqlite3_errstr"
+    fn changes(db: u64) -> i64 = "libsql_sqlite3_changes64"
+    fn total_changes(db: u64) -> i64 = "libsql_sqlite3_total_changes64"
+    fn prepare(db: u64, sql: u64, bytes: i32, flags: u32, mut stmt: u64, mut tail: u64) -> i32 = "libsql_sqlite3_prepare_v3"
+    fn finalize(stmt: u64) -> i32 = "libsql_sqlite3_finalize"
+    fn reset(stmt: u64) -> i32 = "libsql_sqlite3_reset"
+    fn clear(stmt: u64) -> i32 = "libsql_sqlite3_clear_bindings"
+    fn parameters(stmt: u64) -> i32 = "libsql_sqlite3_bind_parameter_count"
+    fn bind_null(stmt: u64, at: i32) -> i32 = "libsql_sqlite3_bind_null"
+    fn bind_int(stmt: u64, at: i32, x: i64) -> i32 = "libsql_sqlite3_bind_int64"
+    fn bind_float(stmt: u64, at: i32, x: f64) -> i32 = "libsql_sqlite3_bind_double"
+    fn bind_text(stmt: u64, at: i32, @ptr x: [u8], bytes: u64, free: u64, encoding: u8) -> i32 = "libsql_sqlite3_bind_text64"
+    fn bind_empty(stmt: u64, at: i32, x: std.ffi.CStr, bytes: i32, free: u64) -> i32 = "libsql_sqlite3_bind_text"
+    fn bind_blob(stmt: u64, at: i32, @ptr x: [u8], bytes: u64, free: u64) -> i32 = "libsql_sqlite3_bind_blob64"
+    fn bind_zeroblob(stmt: u64, at: i32, bytes: i32) -> i32 = "libsql_sqlite3_bind_zeroblob"
+    fn step(stmt: u64) -> i32 = "libsql_sqlite3_step"
+    fn columns(stmt: u64) -> i32 = "libsql_sqlite3_column_count"
+    fn name(stmt: u64, column: i32) -> u64 = "libsql_sqlite3_column_name"
+    fn type_of(stmt: u64, column: i32) -> i32 = "libsql_sqlite3_column_type"
+    fn int(stmt: u64, column: i32) -> i64 = "libsql_sqlite3_column_int64"
+    fn float(stmt: u64, column: i32) -> f64 = "libsql_sqlite3_column_double"
+    fn text(stmt: u64, column: i32) -> u64 = "libsql_sqlite3_column_text"
+    fn blob(stmt: u64, column: i32) -> u64 = "libsql_sqlite3_column_blob"
+    fn bytes(stmt: u64, column: i32) -> i32 = "libsql_sqlite3_column_bytes"
+    fn version() -> u64 = "libsql_sqlite3_libversion"
+}
+
+/// The few libc calls that read what the libraries hand back.
+pub extern service Memory {
+    fn copy(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn length(text: u64) -> u64 = "strlen"
+    fn env(name: std.ffi.CStr) -> u64 = "getenv"
+}
+
+/// Everything a [[Conn]] calls. `main` provides it.
+pub layer Native = { Libpq, Sqlite, Libsql, Memory }
+
+/// The `n` bytes at `from`, copied.
+priv fn bytes_at(from: u64, n: u64) -> Vec<u8> needs { Memory } {
+    if n == 0 { return [] }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let _ = Memory.copy(mut out, from, n)
+    out
+}
+
+/// The C string at `from`, copied; empty for NULL. Bytes that are not UTF-8 become U+FFFD.
+priv fn text_at(from: u64) -> str needs { Memory } {
+    if from == 0 { return "" }
+    std.text.from_utf8_lossy(bytes_at(from, Memory.length(from)))
+}

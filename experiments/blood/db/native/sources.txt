@@ -1,0 +1,6 @@
+441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2
+809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+b46a99a5e56ea8f027e9315dd0a149f37b72257d56c61d415d6293d43674f43d https://kerberos.org/dist/krb5/1.22/krb5-1.22.5.tar.gz
+8d8452bc3f56aa7a392c62dd377733f83d1314eed6c52fe44028439a3bb4df18 https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-2.6.16.tgz
+c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782 https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip
+61a606c215cf0763f1ffd46fabda099b9f1783d5c5dc9e4a7ab31f309f5b65d0 https://static.crates.io/crates/libsql-ffi/libsql-ffi-0.9.22.crate

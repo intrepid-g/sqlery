@@ -1,0 +1,6 @@
+/// Drives `db` from the Python tests: one JSON request per line in, one JSON answer per line out.
+Package {
+    name: "probe"
+    entry: "probe.main"
+    deps: [Dep { name: "db", caps: [.Clock], allow_ffi: true }]
+}

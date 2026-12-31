@@ -1,0 +1,285 @@
+/// The one interface: open, run, transactions, timeouts, LISTEN, reset, ping, reconnect.
+namespace db
+
+/// Which database, and where.
+pub enum Target {
+    /// A libpq connection string, URI or `key=value`, passed on as it is.
+    Postgres(str)
+    /// A file, or with [[Options.uri]] a `file:` URI.
+    Sqlite(str)
+    /// A file of libSQL. Never open one file with both libraries in one process: closing one
+    /// connection drops the other's POSIX locks.
+    Libsql(str)
+}
+
+pub struct Options {
+    /// Statements every new connection starts with, in this order; see [[django_sqlite_setup]] and
+    /// [[postgres_setup]] for what Python runs today.
+    pub setup: Vec<str> = []
+    /// Keep prepared statements on the connection. Off, as today: they break behind PgBouncer.
+    pub prepared: bool = false
+    /// How instants are written into a SQLite file.
+    pub writer: Writer = .SqlAlchemy
+    /// Read a SQLite path that starts with `file:` as a URI. Django does, standalone mode does not.
+    pub uri: bool = false
+    /// SQLite's busy timeout until `setup` sets another: `sqlite3.connect(timeout=5.0)`.
+    pub busy_ms: u32 = 5000
+}
+
+/// How a SQLite transaction takes its locks. PostgreSQL knows only `Default`.
+@derive(Copy, Eq, Show)
+pub enum Mode { Default, Deferred, Immediate, Exclusive }
+
+/// One open connection. Close it with [[Conn.close]].
+pub linear struct Conn {
+    priv engine: Engine
+    /// `PGconn *` or `sqlite3 *`; 0 after a failed [[Conn.reconnect]].
+    priv handle: u64
+    priv target: Target
+    priv options: Options
+    /// Prepared statements by text: a number for PostgreSQL's name, a `sqlite3_stmt *` for SQLite.
+    priv prepared: Map<str, u64>
+    priv next_name: u64
+    priv channels: Vec<str>
+}
+
+/// The settings `core/db_resilience.py` gives a PostgreSQL session, in its order; 0 leaves one out.
+pub fn postgres_setup(lock_ms: u32, statement_ms: u32, idle_ms: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    if lock_ms > 0 { out.push("SET lock_timeout = '$lock_ms'") }
+    if statement_ms > 0 { out.push("SET statement_timeout = '$statement_ms'") }
+    if idle_ms > 0 { out.push("SET idle_in_transaction_session_timeout = '$idle_ms'") }
+    out
+}
+
+/// What Django runs on a new SQLite or libSQL connection: its own two pragmas (libSQL gets only the
+/// first), the project's `init_command`, then sqlery's `connection_created` handler. Standalone
+/// mode runs nothing: its `setup` is empty.
+pub fn django_sqlite_setup(engine: Engine, init_command: str, wal: bool, busy_ms: u32) -> Vec<str> {
+    let out: Vec<str> = ["PRAGMA foreign_keys = ON"]
+    if engine is .Sqlite { out.push("PRAGMA legacy_alter_table = OFF") }
+    for part in init_command.split(";") {
+        let sql = part.trim()
+        if sql.len() > 0 { out.push(sql) }
+    }
+    if wal { out.push("PRAGMA journal_mode=WAL") }
+    if busy_ms > 0 { out.push("PRAGMA busy_timeout=$busy_ms") }
+    out
+}
+
+/// Opens a connection and runs its setup statements.
+pub fn connect(move target: Target, move options: Options) -> Conn needs { Native } fails { Error } {
+    let engine: Engine = match target {
+        .Postgres(_) => .Postgres
+        .Sqlite(_) => .Sqlite
+        .Libsql(_) => .Libsql
+    }
+    let handle = open_ready(engine, target, options)?
+    Conn { engine, handle, target, options, prepared: Map.new(), next_name: 0, channels: [] }
+}
+
+priv fn open_ready(engine: Engine, target: Target, options: Options) -> u64 needs { Native } fails { Error } {
+    let handle = match target {
+        .Postgres(dsn) => postgres_open(dsn)?
+        .Sqlite(path) => sqlite_open(engine, path, options.uri, options.busy_ms.to_i32())?
+        .Libsql(path) => sqlite_open(engine, path, options.uri, options.busy_ms.to_i32())?
+    }
+    errdefer shut(engine, handle)
+    for sql in options.setup { let _ = run_raw(engine, handle, sql, [], options.writer)? }
+    handle
+}
+
+priv fn shut(engine: Engine, handle: u64) needs { Native } {
+    if handle == 0 { return }
+    if engine is .Postgres { Libpq.finish(handle) } else { let _ = sq_close(engine, handle) }
+}
+
+priv fn run_raw(engine: Engine, handle: u64, sql: str, params: [Value], writer: Writer) -> Rows needs { Native } fails { Error } {
+    if engine is .Postgres { postgres_run(handle, sql, params, .None, false)? } else { sqlite_run(engine, handle, sql, params, writer)? }
+}
+
+/// Frees what the connection holds. The server or SQLite rolls an open transaction back.
+priv fn drop_handle(mut c: Conn) needs { Native } {
+    if !(c.engine is .Postgres) {
+        for s in c.prepared.values_view() { let _ = sq_finalize(c.engine, s) }
+    }
+    c.prepared = Map.new()
+    shut(c.engine, c.handle)
+    c.handle = 0
+}
+
+pub fn Conn.close(move c: Conn) needs { Native } {
+    drop_handle(mut c)
+    let Conn { .. } = move c
+}
+
+pub fn Conn.engine(c: Conn) -> Engine { c.engine }
+
+/// Closes the connection, opens another with the same setup and listens again on every channel.
+/// Waiting between attempts is the caller's. After a failure the connection stays closed.
+pub fn Conn.reconnect(mut c: Conn) needs { Native } fails { Error } {
+    drop_handle(mut c)
+    c.handle = open_ready(c.engine, c.target, c.options)?
+    for channel in c.channels { let _ = run_raw(c.engine, c.handle, "LISTEN ${quoted(channel)}", [], c.options.writer)? }
+}
+
+priv fn check_open(c: Conn) fails { Error } {
+    // psycopg's words, which Python's `is_connection_lost` knows.
+    if c.handle == 0 { fail failure(c.engine, .ConnectionLost, "the connection is closed") }
+}
+
+/// Runs `sql` with `params`: `$1`, `$2` for PostgreSQL, `?` for SQLite. Without parameters it may
+/// hold several statements, and is never prepared.
+pub fn Conn.run(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
+    check_open(c)?
+    if !c.options.prepared || params.len() == 0 { return run_raw(c.engine, c.handle, sql, params, c.options.writer)? }
+    if c.engine is .Postgres { run_named(mut c, sql, params)? } else { run_kept(mut c, sql, params)? }
+}
+
+priv fn run_named(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
+    // The types belong to the statement: 1 and 2^40 are prepared apart.
+    let key = sql.clone()
+    for p in params { key.push(" ${oid_of(p)}") }
+    if c.prepared.get_cloned(key) is .Some(n) { return postgres_run(c.handle, sql, params, .Some("_db_$n"), false)? }
+    c.next_name += 1
+    let n = c.next_name
+    let rows = postgres_run(c.handle, sql, params, .Some("_db_$n"), true)?
+    c.prepared.insert(key, n)
+    rows
+}
+
+priv fn run_kept(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
+    let e = c.engine
+    let s = c.prepared.get_cloned(sql) ?? 0
+    if s == 0 {
+        s = sqlite_keep(e, c.handle, sql)?
+        if s == 0 { fail failure(e, .Usage, "the statement is empty") }
+        c.prepared.insert(sql.clone(), s)
+    }
+    defer {
+        let _ = sq_reset(e, s)
+        let _ = sq_clear(e, s)
+    }
+    drain(e, c.handle, s, params, c.options.writer)?
+}
+
+/// Runs `sql` without parameters.
+pub fn Conn.script(mut c: Conn, sql: str) -> Rows needs { Native } fails { Error } { c.run(sql, [])? }
+
+pub fn Conn.begin(mut c: Conn, mode: Mode) needs { Native } fails { Error } {
+    if c.engine is .Postgres && !(mode is .Default) { fail failure(c.engine, .Usage, "PostgreSQL has no such BEGIN") }
+    let _ = c.script(match mode {
+        .Default => "BEGIN"
+        .Deferred => "BEGIN DEFERRED"
+        .Immediate => "BEGIN IMMEDIATE"
+        .Exclusive => "BEGIN EXCLUSIVE"
+    })?
+}
+
+/// Commits. PostgreSQL answers the COMMIT of a failed transaction with a rollback and no error;
+/// here that is `RolledBack`. After `Busy` a SQLite transaction is still open: try again or roll back.
+pub fn Conn.commit(mut c: Conn) needs { Native } fails { Error } {
+    let failed = c.engine is .Postgres && c.handle != 0 && Libpq.transaction(c.handle) == 3
+    let _ = c.script("COMMIT")?
+    if failed { fail Error { engine: c.engine, kind: .RolledBack, code: "25P02", message: "the transaction had failed and was rolled back" } }
+}
+
+/// Rolls back. SQLite ends a transaction itself after some errors; then there is nothing to do.
+pub fn Conn.rollback(mut c: Conn) needs { Native } fails { Error } {
+    if !(c.engine is .Postgres) && c.handle != 0 && !c.in_transaction() { return }
+    let _ = c.script("ROLLBACK")?
+}
+
+/// Whether a transaction is open, failed ones included.
+pub fn Conn.in_transaction(c: Conn) -> bool needs { Native } {
+    if c.handle == 0 { return false }
+    if c.engine is .Postgres {
+        let state = Libpq.transaction(c.handle)
+        state == TRANSACTION_ACTIVE || state == 2 || state == 3
+    } else {
+        sq_autocommit(c.engine, c.handle) == 0
+    }
+}
+
+/// How long a statement waits for a lock: `lock_timeout`, or SQLite's busy timeout. 0 is forever
+/// for PostgreSQL and not at all for SQLite. A new connection starts from its setup again.
+pub fn Conn.set_lock_timeout(mut c: Conn, ms: u32) needs { Native } fails { Error } {
+    check_open(c)?
+    if c.engine is .Postgres { let _ = c.script("SET lock_timeout = '$ms'")? }
+    else { let _ = sq_busy(c.engine, c.handle, ms.to_i32()) }
+}
+
+/// How long a PostgreSQL statement may run; 0 is forever. SQLite has no such limit, neither here
+/// nor in sqlery's Python, so it is refused rather than ignored.
+pub fn Conn.set_statement_timeout(mut c: Conn, ms: u32) needs { Native } fails { Error } {
+    if !(c.engine is .Postgres) { fail failure(c.engine, .Usage, "SQLite has no statement timeout") }
+    let _ = c.script("SET statement_timeout = '$ms'")?
+}
+
+/// Fails when the connection is gone. The empty statement is what SQLAlchemy's pool sends.
+pub fn Conn.ping(mut c: Conn) needs { Native } fails { Error } {
+    let _ = c.script(if c.engine is .Postgres { ";" } else { "SELECT 1" })?
+}
+
+/// `core/session_reset.py`: everything but what the driver manages itself.
+priv const RESET: str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES"
+
+/// Leaves nothing of the session behind for the next job: settings, role, temporary tables,
+/// advisory locks, LISTEN. Then runs the setup again. A connection inside a transaction, or one
+/// that cannot be cleaned, is replaced. SQLite has no such session: an open transaction is rolled back.
+pub fn Conn.reset(mut c: Conn) needs { Native } fails { Error } {
+    c.channels = []
+    if !(c.engine is .Postgres) {
+        c.rollback()?
+        return
+    }
+    let sql = RESET.clone()
+    for statement in c.options.setup { sql.push("; $statement") }
+    if !c.in_transaction() && clean(mut c, sql) { return }
+    c.reconnect()?
+}
+
+priv fn clean(mut c: Conn, sql: str) -> bool needs { Native } {
+    try {
+        c.begin(.Default)?
+        let _ = c.script(sql)?
+        c.commit()?
+        true
+    } catch { Error { .. } => false }
+}
+
+/// Subscribes to a channel. A reconnect subscribes again; what was sent in between is lost.
+pub fn Conn.listen(mut c: Conn, channel: str) needs { Native } fails { Error } {
+    if !(c.engine is .Postgres) { fail failure(c.engine, .Usage, "SQLite has no LISTEN") }
+    let _ = c.script("LISTEN ${quoted(channel)}")?
+    if !c.channels.contains(channel) { c.channels.push(channel.clone()) }
+}
+
+pub fn Conn.notify(mut c: Conn, channel: str, payload: str) needs { Native } fails { Error } {
+    if !(c.engine is .Postgres) { fail failure(c.engine, .Usage, "SQLite has no NOTIFY") }
+    let _ = c.run("SELECT pg_notify($1, $2)", [.Text(channel.clone()), .Text(payload.clone())])?
+}
+
+/// The socket to wait on for notifications, next to other descriptors; `.None` for SQLite. Take
+/// [[Conn.notifications]] before every wait: one may have come in with the last statement's answer.
+/// A reconnect changes the number.
+pub fn Conn.fd(c: Conn) -> Option<i32> needs { Native } {
+    if !(c.engine is .Postgres) || c.handle == 0 { return .None }
+    let fd = Libpq.socket(c.handle)
+    if fd < 0 { .None } else { .Some(fd) }
+}
+
+/// The notifications that are here, without waiting. Fails when the connection is gone.
+pub fn Conn.notifications(mut c: Conn) -> Vec<Notification> needs { Native } fails { Error } {
+    check_open(c)?
+    if c.engine is .Postgres { postgres_notifications(c.handle)? } else { [] }
+}
+
+/// The versions in use: PostgreSQL's server and libpq, or SQLite's.
+pub fn Conn.version(c: Conn) -> str needs { Native } {
+    match c.engine {
+        .Postgres => "server ${if c.handle == 0 { 0 } else { Libpq.server_version(c.handle) }}, libpq ${Libpq.library_version()}"
+        .Sqlite => text_at(Sqlite.version())
+        .Libsql => text_at(Libsql.version())
+    }
+}

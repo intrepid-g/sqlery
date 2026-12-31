@@ -1,0 +1,169 @@
+/// Instants with Python's precision, and the texts sqlery's Python backends store for them.
+namespace db
+
+/// Microseconds since 1970-01-01 00:00 UTC, as precise as Python's `datetime`.
+@derive(Copy, Eq, Ord, Show)
+pub struct Timestamp { pub us: i64 }
+
+/// Which Python backend shares the SQLite file. They store the same instant as different texts.
+@derive(Copy, Eq, Show)
+pub enum Writer {
+    /// Standalone mode: always six fraction digits.
+    SqlAlchemy
+    /// Django mode: no fraction when it is zero.
+    Django
+}
+
+/// 0001-01-01 00:00:00 and 9999-12-31 23:59:59.999999, the ends of Python's `datetime`.
+pub const FIRST_US: i64 = -62_135_596_800_000_000
+pub const LAST_US: i64 = 253_402_300_799_999_999
+
+priv const DAY_US: i64 = 86_400_000_000
+
+pub fn Timestamp.now() -> Timestamp needs { std.sys.Clock } {
+    Timestamp { us: floor_div(std.sys.Clock.wall().ns, 1000) }
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    if a % b < 0 { a / b - 1 } else { a / b }
+}
+
+priv fn push_padded(mut out: str, n: i64, width: u64) {
+    let digits = "$n"
+    for _ in digits.len()..width { out.push("0") }
+    out.push(digits)
+}
+
+priv fn civil(t: Timestamp, gap: str, always_fraction: bool) -> str {
+    let days = floor_div(t.us, DAY_US)
+    let rest = t.us - days * DAY_US
+    let date = std.time.civil_from_days(days)
+    let seconds = rest / 1_000_000
+    let out = ""
+    push_padded(mut out, date.year.to_i64(), 4)
+    out.push("-")
+    push_padded(mut out, date.month.to_i64(), 2)
+    out.push("-")
+    push_padded(mut out, date.day.to_i64(), 2)
+    out.push(gap)
+    push_padded(mut out, seconds / 3600, 2)
+    out.push(":")
+    push_padded(mut out, seconds / 60 % 60, 2)
+    out.push(":")
+    push_padded(mut out, seconds % 60, 2)
+    if always_fraction || rest % 1_000_000 != 0 {
+        out.push(".")
+        push_padded(mut out, rest % 1_000_000, 6)
+    }
+    out
+}
+
+/// The text this instant has in a SQLite column written by `writer`.
+pub fn Timestamp.sqlite_text(t: Timestamp, writer: Writer) -> str requires t.us >= FIRST_US && t.us <= LAST_US {
+    civil(t, " ", writer is .SqlAlchemy)
+}
+
+/// Python's `str(datetime)` in UTC, which PostgreSQL reads whatever its `DateStyle` is.
+pub fn Timestamp.postgres_text(t: Timestamp) -> str requires t.us >= FIRST_US && t.us <= LAST_US {
+    let out = civil(t, " ", false)
+    out.push("+00:00")
+    out
+}
+
+/// Python's `datetime.isoformat()` in UTC, the form inside sqlery's JSON columns.
+pub fn Timestamp.isoformat(t: Timestamp) -> str requires t.us >= FIRST_US && t.us <= LAST_US {
+    let out = civil(t, "T", false)
+    out.push("+00:00")
+    out
+}
+
+priv fn digits(text: [u8], mut at: u64, count: u64) -> i64 fails { std.Malformed } {
+    let n: i64 = 0
+    for _ in 0..count {
+        if at >= text.len() || text[at] < '0' || text[at] > '9' { fail std.Malformed { at } }
+        n = n * 10 + (text[at] - '0').to_i64()
+        at += 1
+    }
+    n
+}
+
+priv fn skip(text: [u8], mut at: u64, byte: u8) -> bool {
+    if at < text.len() && text[at] == byte {
+        at += 1
+        true
+    } else {
+        false
+    }
+}
+
+priv fn need(text: [u8], mut at: u64, byte: u8) fails { std.Malformed } {
+    if !skip(text, mut at, byte) { fail std.Malformed { at } }
+}
+
+priv fn fraction(text: [u8], mut at: u64) -> i64 fails { std.Malformed } {
+    let us = digits(text, mut at, 1)?
+    let seen: u64 = 1
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+        if seen < 6 { us = us * 10 + (text[at] - '0').to_i64() }
+        seen += 1
+        at += 1
+    }
+    while seen < 6 {
+        us = us * 10
+        seen += 1
+    }
+    us
+}
+
+/// Microseconds east of UTC; a text without an offset is UTC, as sqlery stores it.
+priv fn offset(text: [u8], mut at: u64) -> i64 fails { std.Malformed } {
+    if at == text.len() || skip(text, mut at, 'Z') { return 0 }
+    let west = text[at] == '-'
+    if !west && text[at] != '+' { fail std.Malformed { at } }
+    at += 1
+    let hours = digits(text, mut at, 2)?
+    let minutes: i64 = 0
+    let seconds: i64 = 0
+    if at < text.len() {
+        let _ = skip(text, mut at, ':')
+        minutes = digits(text, mut at, 2)?
+        if skip(text, mut at, ':') { seconds = digits(text, mut at, 2)? }
+    }
+    if hours > 23 || minutes > 59 || seconds > 59 { fail std.Malformed { at } }
+    seconds += (hours * 60 + minutes) * 60
+    if west { -seconds * 1_000_000 } else { seconds * 1_000_000 }
+}
+
+/// Reads what SQLAlchemy, Django and PostgreSQL (`DateStyle` ISO) write, and `isoformat()`.
+/// Fails on what Python's `datetime` cannot hold: `infinity`, BC and years after 9999.
+pub fn Timestamp.parse(text: str) -> Timestamp fails { std.Malformed } {
+    let raw = std.bytes.of_str(text)
+    let at: u64 = 0
+    let year = digits(raw, mut at, 4)?
+    need(raw, mut at, '-')?
+    let month = digits(raw, mut at, 2)?
+    need(raw, mut at, '-')?
+    let day = digits(raw, mut at, 2)?
+    if year < 1 || month < 1 || month > 12 || day < 1 { fail std.Malformed { at: 0 } }
+    let m = std.time.Month(month.to_u8())
+    if day > std.time.days_in_month(year.to_i32(), m).to_i64() { fail std.Malformed { at: 8 } }
+    let days = std.time.days_from_civil(std.time.date(year.to_i32(), m, std.time.Day(day.to_u8()))?)
+    let us: i64 = 0
+    if at < raw.len() {
+        if !skip(raw, mut at, ' ') { need(raw, mut at, 'T')? }
+        let hour = digits(raw, mut at, 2)?
+        need(raw, mut at, ':')?
+        let minute = digits(raw, mut at, 2)?
+        let second: i64 = 0
+        if skip(raw, mut at, ':') {
+            second = digits(raw, mut at, 2)?
+            if skip(raw, mut at, '.') || skip(raw, mut at, ',') { us = fraction(raw, mut at)? }
+        }
+        if hour > 23 || minute > 59 || second > 59 { fail std.Malformed { at: 11 } }
+        us += ((hour * 60 + minute) * 60 + second) * 1_000_000
+        us -= offset(raw, mut at)?
+    }
+    let t = Timestamp { us: days * DAY_US + us }
+    if at != raw.len() || t.us < FIRST_US || t.us > LAST_US { fail std.Malformed { at } }
+    t
+}

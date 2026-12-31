@@ -1,0 +1,315 @@
+/// JSON as Python's `json.dumps` writes it with its defaults, byte for byte.
+namespace db
+
+pub enum Json {
+    Null
+    Bool(bool)
+    /// An integer by its decimal digits: Python's have no size limit.
+    Int(str)
+    Float(f64)
+    Text(str)
+    List(Vec<Json>)
+    /// In insertion order, each key once.
+    Object(Vec<Entry>)
+}
+
+pub struct Entry { pub key: str, pub value: Json }
+
+/// Python's nesting is bounded by its recursion limit; so is ours.
+priv const DEPTH: u64 = 900
+
+pub fn Json.int(n: i64) -> Json { Json.Int("$n") }
+
+/// Python's `repr(float)`, with the names `json.dumps` gives to what JSON has no word for.
+pub fn float_text(x: f64) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if std.f64.is_infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    let short = "$x"
+    let raw = std.bytes.of_str(short)
+    let e = std.bytes.find_byte(raw, 0, raw.len(), 'e')
+    if e == raw.len() { return short }
+    // Blood writes 1e-7 and 1e16, Python 1e-07 and 1e+16.
+    let out: str = short[0..e + 1].clone()
+    let digits = e + 1
+    if raw[digits] == '-' {
+        out.push("-")
+        digits += 1
+    } else {
+        out.push("+")
+    }
+    if raw.len() - digits < 2 { out.push("0") }
+    out.push(short[digits..raw.len()])
+    out
+}
+
+priv fn push_unit(mut out: str, unit: u32) {
+    let hex = "0123456789abcdef"
+    out.push("\\u")
+    for shift in 0..4u32 {
+        let nibble = (unit >> (12 - shift * 4) & 15).to_u64()
+        out.push(hex[nibble..nibble + 1])
+    }
+}
+
+priv fn push_text(mut out: str, text: str) {
+    out.push("\"")
+    for c in text.chars() {
+        let code: u32 = c
+        if code == '"' { out.push("\\\"") }
+        else if code == '\\' { out.push("\\\\") }
+        else if code == '\n' { out.push("\\n") }
+        else if code == '\r' { out.push("\\r") }
+        else if code == '\t' { out.push("\\t") }
+        else if code == 8 { out.push("\\b") }
+        else if code == 12 { out.push("\\f") }
+        else if code >= 32 && code < 127 { out.push_byte(code.to_u8()) }
+        else if code < 0x10000 { push_unit(mut out, code) }
+        else {
+            push_unit(mut out, 0xd800 + (code - 0x10000 >> 10))
+            push_unit(mut out, 0xdc00 + (code - 0x10000 & 1023))
+        }
+    }
+    out.push("\"")
+}
+
+priv fn push_json(mut out: str, value: Json) {
+    match value {
+        .Null => out.push("null")
+        .Bool(b) => out.push(if b { "true" } else { "false" })
+        .Int(n) => out.push(n)
+        .Float(x) => out.push(float_text(x))
+        .Text(t) => push_text(mut out, t)
+        .List(items) => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                push_json(mut out, items[i])
+            }
+            out.push("]")
+        }
+        .Object(entries) => {
+            out.push("{")
+            for i in 0..entries.len() {
+                if i > 0 { out.push(", ") }
+                push_text(mut out, entries[i].key)
+                out.push(": ")
+                push_json(mut out, entries[i].value)
+            }
+            out.push("}")
+        }
+    }
+}
+
+/// `json.dumps(value)`.
+pub fn Json.dumps(value: Json) -> str {
+    let out = ""
+    push_json(mut out, value)
+    out
+}
+
+/// The value under `key` of an object.
+pub fn Json.field(value: Json, key: str) -> Option<view Json> {
+    match value {
+        .Object(entries) => {
+            for i in 0..entries.len() {
+                if entries[i].key == key { return .Some(entries[i].value) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// `json.loads(text)`. `loads(text).dumps()` is what Python gives for the same two calls. Fails
+/// `at` the byte that is wrong, and on a lone surrogate, which a Blood `str` cannot hold.
+pub fn Json.loads(text: str) -> Json fails { std.Malformed } {
+    let raw = std.bytes.of_str(text)
+    let at: u64 = 0
+    let value = read(raw, mut at, 0)?
+    blanks(raw, mut at)
+    if at != raw.len() { fail std.Malformed { at } }
+    value
+}
+
+priv fn blanks(raw: [u8], mut at: u64) {
+    while at < raw.len() && (raw[at] == ' ' || raw[at] == '\n' || raw[at] == '\r' || raw[at] == '\t') { at += 1 }
+}
+
+priv fn word(raw: [u8], mut at: u64, want: str) -> bool {
+    let w = std.bytes.of_str(want)
+    if raw.len() - at < w.len() { return false }
+    for i in 0..w.len() {
+        if raw[at + i] != w[i] { return false }
+    }
+    at += w.len()
+    true
+}
+
+priv fn read(raw: [u8], mut at: u64, depth: u64) -> Json fails { std.Malformed } {
+    blanks(raw, mut at)
+    if at == raw.len() || depth > DEPTH { fail std.Malformed { at } }
+    let c = raw[at]
+    if c == '"' { return .Text(read_text(raw, mut at)?) }
+    if c == '[' { return read_list(raw, mut at, depth)? }
+    if c == '{' { return read_object(raw, mut at, depth)? }
+    if word(raw, mut at, "null") { return .Null }
+    if word(raw, mut at, "true") { return .Bool(true) }
+    if word(raw, mut at, "false") { return .Bool(false) }
+    if word(raw, mut at, "NaN") { return .Float(std.f64.NAN) }
+    if word(raw, mut at, "Infinity") { return .Float(std.f64.INFINITY) }
+    if word(raw, mut at, "-Infinity") { return .Float(std.f64.NEG_INFINITY) }
+    read_number(raw, mut at)?
+}
+
+priv fn read_list(raw: [u8], mut at: u64, depth: u64) -> Json fails { std.Malformed } {
+    let items: Vec<Json> = []
+    at += 1
+    blanks(raw, mut at)
+    if at < raw.len() && raw[at] == ']' {
+        at += 1
+        return .List(items)
+    }
+    while true {
+        items.push(read(raw, mut at, depth + 1)?)
+        blanks(raw, mut at)
+        if at == raw.len() || (raw[at] != ',' && raw[at] != ']') { fail std.Malformed { at } }
+        at += 1
+        if raw[at - 1] == ']' { break }
+    }
+    .List(items)
+}
+
+priv fn read_object(raw: [u8], mut at: u64, depth: u64) -> Json fails { std.Malformed } {
+    let entries: Vec<Entry> = []
+    // Where each key is, so that a large object does not take quadratic time.
+    let places: Map<str, u64> = Map.new()
+    at += 1
+    blanks(raw, mut at)
+    if at < raw.len() && raw[at] == '}' {
+        at += 1
+        return .Object(entries)
+    }
+    while true {
+        blanks(raw, mut at)
+        if at == raw.len() || raw[at] != '"' { fail std.Malformed { at } }
+        let key = read_text(raw, mut at)?
+        blanks(raw, mut at)
+        if at == raw.len() || raw[at] != ':' { fail std.Malformed { at } }
+        at += 1
+        let value = read(raw, mut at, depth + 1)?
+        // As in a Python dict: the last value wins, in the place of the first.
+        if places.get_cloned(key) is .Some(i) {
+            entries[i].value = value
+        } else {
+            places.insert(key.clone(), entries.len())
+            entries.push(Entry { key, value })
+        }
+        blanks(raw, mut at)
+        if at == raw.len() || (raw[at] != ',' && raw[at] != '}') { fail std.Malformed { at } }
+        at += 1
+        if raw[at - 1] == '}' { break }
+    }
+    .Object(entries)
+}
+
+priv fn is_digit(raw: [u8], at: u64) -> bool { at < raw.len() && raw[at] >= '0' && raw[at] <= '9' }
+
+priv fn read_digits(raw: [u8], mut at: u64) fails { std.Malformed } {
+    if !is_digit(raw, at) { fail std.Malformed { at } }
+    while is_digit(raw, at) { at += 1 }
+}
+
+priv fn read_number(raw: [u8], mut at: u64) -> Json fails { std.Malformed } {
+    let start = at
+    if raw[at] == '-' { at += 1 }
+    if is_digit(raw, at) && raw[at] == '0' { at += 1 } else { read_digits(raw, mut at)? }
+    let float = false
+    if at < raw.len() && raw[at] == '.' && is_digit(raw, at + 1) {
+        float = true
+        at += 1
+        read_digits(raw, mut at)?
+    }
+    if at < raw.len() && (raw[at] == 'e' || raw[at] == 'E') {
+        let sign = at + 1 < raw.len() && (raw[at + 1] == '+' || raw[at + 1] == '-')
+        if is_digit(raw, if sign { at + 2 } else { at + 1 }) {
+            float = true
+            at += if sign { 2 } else { 1 }
+            read_digits(raw, mut at)?
+        }
+    }
+    let text = std.text.from_utf8_slice(raw[start..at])?
+    if float { return .Float(std.num.parse_f64(text)?) }
+    // Python reads -0 as the integer 0.
+    .Int(if text == "-0" { "0" } else { text })
+}
+
+priv fn read_unit(raw: [u8], mut at: u64) -> u32 fails { std.Malformed } {
+    let unit: u32 = 0
+    for _ in 0..4 {
+        if at == raw.len() { fail std.Malformed { at } }
+        let c = raw[at]
+        let nibble = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else { fail std.Malformed { at } }
+        unit = unit * 16 + nibble.to_u32()
+        at += 1
+    }
+    unit
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, code: u32) {
+    if code < 0x80 {
+        out.push_byte(code.to_u8())
+    } else if code < 0x800 {
+        out.push_byte((0xc0 | code >> 6).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    } else if code < 0x10000 {
+        out.push_byte((0xe0 | code >> 12).to_u8())
+        out.push_byte((0x80 | code >> 6 & 63).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    } else {
+        out.push_byte((0xf0 | code >> 18).to_u8())
+        out.push_byte((0x80 | code >> 12 & 63).to_u8())
+        out.push_byte((0x80 | code >> 6 & 63).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    }
+}
+
+priv fn read_escape(raw: [u8], mut at: u64, mut out: std.bytes.Bytes) fails { std.Malformed } {
+    if at == raw.len() { fail std.Malformed { at } }
+    let c = raw[at]
+    at += 1
+    if c == '"' || c == '\\' || c == '/' { out.push_byte(c) }
+    else if c == 'n' { out.push_byte('\n') }
+    else if c == 'r' { out.push_byte('\r') }
+    else if c == 't' { out.push_byte('\t') }
+    else if c == 'b' { out.push_byte(8) }
+    else if c == 'f' { out.push_byte(12) }
+    else if c == 'u' {
+        let start = at
+        let unit = read_unit(raw, mut at)?
+        if unit < 0xd800 || unit > 0xdfff {
+            push_utf8(mut out, unit)
+            return
+        }
+        if unit > 0xdbff || !word(raw, mut at, "\\u") { fail std.Malformed { at: start } }
+        let low = read_unit(raw, mut at)?
+        if low < 0xdc00 || low > 0xdfff { fail std.Malformed { at: start } }
+        push_utf8(mut out, 0x10000 + (unit - 0xd800 << 10) + (low - 0xdc00))
+    }
+    else { fail std.Malformed { at: at - 1 } }
+}
+
+priv fn read_text(raw: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    at += 1
+    while true {
+        if at == raw.len() || raw[at] < 32 { fail std.Malformed { at } }
+        let c = raw[at]
+        at += 1
+        if c == '"' { break }
+        if c == '\\' { read_escape(raw, mut at, mut out)? } else { out.push_byte(c) }
+    }
+    out.to_str()?
+}

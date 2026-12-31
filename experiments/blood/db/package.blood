@@ -1,0 +1,16 @@
+/// One database interface with three drivers: PostgreSQL (libpq), SQLite and libSQL (their C libraries).
+/// The static archives come from `native/build.sh`.
+Package {
+    name: "db"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Env, .Fs, .Net, .Process, .Random, .Stdio]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["PQ*", "sqlite3_*", "libsql_sqlite3_*", "memcpy", "strlen", "getenv"]
+        common: Link {
+            libs: ["sqlery_pq", "sqlery_sqlite3", "sqlery_libsql", "resolv", "m"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
+    }
+}

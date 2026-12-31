@@ -1,0 +1,285 @@
+/// Drives `db` from the Python tests: one JSON request per line in, one JSON answer per line out.
+namespace probe
+
+priv const WAKE: std.sys.Token = std.sys.Token { raw: 1 }
+priv const STDIN: std.sys.Token = std.sys.Token { raw: 2 }
+
+priv fn get(request: db.Json, key: str) -> str {
+    match request.field(key) {
+        .Some(.Text(s)) => s.clone()
+        _ => ""
+    }
+}
+
+priv fn number(request: db.Json, key: str, fallback: i64) -> i64 {
+    match request.field(key) {
+        .Some(.Int(n)) => std.num.parse_i64(n) ?? fallback
+        _ => fallback
+    }
+}
+
+priv fn flag(request: db.Json, key: str) -> bool { request.field(key) is .Some(.Bool(true)) }
+
+/// A parameter is `null` or `["int", "5"]`: the type's name and its text.
+priv fn parameter(x: db.Json) -> db.Value fails { std.Malformed, std.Overflow } {
+    let .List(parts) = x else { return .Null }
+    let .Text(kind) = parts[0] else { fail std.Malformed { at: 0 } }
+    let .Text(text) = parts[1] else { fail std.Malformed { at: 1 } }
+    match kind {
+        "int" => .Int(std.num.parse_i64(text)?)
+        "float" => .Float(match text { "nan" => std.f64.NAN, "inf" => std.f64.INFINITY, "-inf" => std.f64.NEG_INFINITY, _ => std.num.parse_f64(text)? })
+        "bytes" => .Bytes(unhex(text)?)
+        "bool" => .Bool(text == "true")
+        "time" => .Time(db.Timestamp.parse(text)?)
+        "uuid" => .Uuid(std.Uuid.parse(text)?)
+        "json" => .Json(text.clone())
+        _ => .Text(text.clone())
+    }
+}
+
+priv fn unhex(text: str) -> Vec<u8> fails { std.Malformed } {
+    let raw = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at + 1 < raw.len() {
+        let hi = if raw[at] <= '9' { raw[at] - '0' } else { raw[at] - 'a' + 10 }
+        let lo = if raw[at + 1] <= '9' { raw[at + 1] - '0' } else { raw[at + 1] - 'a' + 10 }
+        out.push(hi << 4 | lo)
+        at += 2
+    }
+    out
+}
+
+priv fn pair(kind: str, text: str) -> db.Json { .List([.Text(kind.clone()), .Text(text.clone())]) }
+
+priv fn shown(v: db.Value) -> db.Json {
+    match v {
+        .Null => .Null
+        .Int(n) => pair("int", "$n")
+        .Float(x) => pair("float", db.float_text(x))
+        .Text(s) => pair("text", s)
+        .Bytes(b) => pair("bytes", std.enc.hex_str(b))
+        .Bool(b) => pair("bool", "$b")
+        .Time(t) => pair("time", t.isoformat())
+        .Uuid(u) => pair("uuid", u.text())
+        .Json(s) => pair("json", s)
+    }
+}
+
+priv fn entry(key: str, move value: db.Json) -> db.Entry { db.Entry { key: key.clone(), value } }
+
+priv fn kind_name(kind: db.Kind) -> str {
+    match kind {
+        .Connect => "connect"
+        .ConnectionLost => "lost"
+        .Busy => "busy"
+        .Deadlock => "deadlock"
+        .Serialization => "serialization"
+        .LockTimeout => "lock_timeout"
+        .Canceled => "canceled"
+        .Constraint(c) => match c {
+            .Unique => "unique"
+            .ForeignKey => "foreign_key"
+            .NotNull => "not_null"
+            .Check => "check"
+            .Other => "constraint"
+        }
+        .RolledBack => "rolled_back"
+        .Value => "value"
+        .Usage => "usage"
+        .Other => "other"
+    }
+}
+
+priv fn failed(e: db.Error) -> db.Json {
+    .Object([
+        entry("error", .Text(kind_name(e.kind).clone())), entry("code", .Text(e.code.clone())),
+        entry("message", .Text(e.message.clone())), entry("transient", .Bool(e.is_transient())),
+        entry("lost", .Bool(e.is_connection_lost())), entry("constraint", .Bool(e.is_constraint())),
+    ])
+}
+
+priv fn table(rows: db.Rows) -> db.Json {
+    let out: Vec<db.Json> = []
+    for i in 0..rows.len() {
+        let row: Vec<db.Json> = []
+        for j in 0..rows.columns.len() { row.push(shown(rows.get(i, j))) }
+        out.push(.List(row))
+    }
+    let names: Vec<db.Json> = []
+    for name in rows.columns { names.push(.Text(name.clone())) }
+    .Object([entry("columns", .List(names)), entry("rows", .List(out)), entry("affected", db.Json.int(rows.affected.to_i64()))])
+}
+
+priv fn notes(found: Vec<db.Notification>) -> db.Json {
+    let out: Vec<db.Json> = []
+    for n in found { out.push(.List([.Text(n.channel.clone()), .Text(n.payload.clone())])) }
+    .List(out)
+}
+
+priv fn done() -> db.Json { .Object([entry("ok", .Bool(true))]) }
+
+priv fn target_of(request: db.Json) -> db.Target {
+    let at = get(request, "target")
+    match get(request, "engine") {
+        "postgres" => .Postgres(at)
+        "libsql" => .Libsql(at)
+        _ => .Sqlite(at)
+    }
+}
+
+priv fn options_of(request: db.Json) -> db.Options {
+    let setup: Vec<str> = []
+    if request.field("setup") is .Some(.List(items)) {
+        for item in items { if item is .Text(s) { setup.push(s.clone()) } }
+    }
+    db.Options {
+        setup, prepared: flag(request, "prepared"), uri: flag(request, "uri"),
+        writer: if get(request, "writer") == "django" { .Django } else { .SqlAlchemy },
+        busy_ms: number(request, "busy_ms", 5000).to_u32(),
+    }
+}
+
+/// Sleeps on the connection's socket and on stdin at once, as a worker does with its own pipes.
+priv fn wait(mut c: db.Conn, ms: i64) -> db.Json needs { db.Native, std.sys.Poll } fails { db.Error, std.sys.IoError } {
+    let first = c.notifications()?
+    if first.len() > 0 { return .Object([entry("woke", .Text("buffered")), entry("notes", notes(first))]) }
+    let .Some(fd) = c.fd() else { return .Object([entry("woke", .Text("no descriptor"))]) }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, fd, WAKE, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut poller, 0, STDIN, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(ms.to_u64() * 1_000_000))?
+    for event in events {
+        if event.token == STDIN { return .Object([entry("woke", .Text("stdin"))]) }
+        return .Object([entry("woke", .Text("socket")), entry("notes", notes(c.notifications()?))])
+    }
+    .Object([entry("woke", .Text("timeout"))])
+}
+
+/// Adds 1 to a counter `times` times, each in a transaction of its own, reading it back in between.
+priv fn count(mut c: db.Conn, request: db.Json) -> db.Json needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let busy: i64 = 0
+    let left = number(request, "times", 1)
+    let who = get(request, "who")
+    while left > 0 {
+        try {
+            c.begin(.Immediate)?
+            let n = c.script("SELECT n FROM counter")?.int(0, 0)?
+            let _ = c.run("UPDATE counter SET n = ?", [.Int(n + 1)])?
+            let _ = c.run("INSERT INTO log (who, n, at) VALUES (?, ?, ?)", [.Text(who.clone()), .Int(n + 1), .Time(db.Timestamp.now())])?
+            c.commit()?
+            left -= 1
+        } catch {
+            db.Error { kind, .. } if kind is .Busy => {
+                busy += 1
+                c.rollback()?
+            }
+            _ => ?
+        }
+    }
+    .Object([entry("busy", db.Json.int(busy))])
+}
+
+/// The value conversions alone, for comparison with Python's.
+priv fn convert(request: db.Json) -> db.Json {
+    let text = get(request, "text")
+    let out: Vec<db.Entry> = []
+    match get(request, "what") {
+        "time" => {
+            if (try db.Timestamp.parse(text)) is .Ok(t) {
+                out.push(entry("us", db.Json.int(t.us)))
+                out.push(entry("sqlalchemy", .Text(t.sqlite_text(.SqlAlchemy))))
+                out.push(entry("django", .Text(t.sqlite_text(.Django))))
+                out.push(entry("postgres", .Text(t.postgres_text())))
+                out.push(entry("isoformat", .Text(t.isoformat())))
+            }
+        }
+        "float" => if (try std.num.parse_f64(text)) is .Ok(x) { out.push(entry("out", .Text(db.float_text(x)))) }
+        _ => if (try db.Json.loads(text)) is .Ok(j) { out.push(entry("out", .Text(j.dumps()))) }
+    }
+    .Object(out)
+}
+
+priv fn answer(mut c: db.Conn, request: db.Json) -> db.Json needs { db.Native, std.sys.Poll, std.sys.Clock } fails { db.Error, std.Malformed, std.Overflow, std.sys.IoError } {
+    match get(request, "op") {
+        "run" => {
+            let params: Vec<db.Value> = []
+            if request.field("params") is .Some(.List(items)) { for item in items { params.push(parameter(item)?) } }
+            return table(c.run(get(request, "sql"), params)?)
+        }
+        "begin" => c.begin(match get(request, "mode") { "deferred" => .Deferred, "immediate" => .Immediate, "exclusive" => .Exclusive, _ => .Default })?
+        "commit" => c.commit()?
+        "rollback" => c.rollback()?
+        "ping" => c.ping()?
+        "reset" => c.reset()?
+        "reconnect" => c.reconnect()?
+        "listen" => c.listen(get(request, "channel"))?
+        "notify" => c.notify(get(request, "channel"), get(request, "payload"))?
+        "lock_timeout" => c.set_lock_timeout(number(request, "ms", 0).to_u32())?
+        "statement_timeout" => c.set_statement_timeout(number(request, "ms", 0).to_u32())?
+        "wait" => return wait(mut c, number(request, "ms", 1000))?
+        "count" => return count(mut c, request)?
+        "in_transaction" => return .Object([entry("ok", .Bool(c.in_transaction()))])
+        "version" => return .Object([entry("ok", .Text(c.version()))])
+        _ => fail std.Malformed { at: 0 }
+    }
+    done()
+}
+
+/// The next line of stdin, or `.None` at its end.
+priv fn line(mut pending: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    while true {
+        let end = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
+        if end < pending.len() {
+            let text = pending.to_str_range(0, end)?
+            pending.consume(end + 1)
+            return .Some(text)
+        }
+        if std.sys.Stdio.read_in(mut pending)? == 0 { return .None }
+    }
+    .None
+}
+
+priv fn reply(move value: db.Json) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${value.dumps()}\n")? }
+
+/// Answers requests until stdin ends. The first `open` that works gives the connection.
+priv fn serve() needs { db.Native, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let pending = std.bytes.Bytes.new()
+    while line(mut pending)? is .Some(text) {
+        let request = db.Json.loads(text)?
+        if get(request, "op") == "convert" {
+            reply(convert(request))?
+            continue
+        }
+        match move (try db.connect(target_of(request), options_of(request))) {
+            .Err(e) => reply(failed(e))?
+            .Ok(c) => {
+                let conn = c
+                defer conn.close()
+                reply(done())?
+                while line(mut pending)? is .Some(next) {
+                    let command = db.Json.loads(next)?
+                    if get(command, "op") == "close" { break }
+                    reply(answer(mut conn, command) catch {
+                        db.Error { engine, kind, code, message } => failed(db.Error { engine, kind, code: code.clone(), message: message.clone() })
+                        _ => .Object([entry("error", .Text("probe"))])
+                    })?
+                }
+                reply(done())?
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, db.Native } {
+        try {
+            serve()?
+            0
+        } catch {
+            _ => { std.sys.Stdio.eprintln("probe: bad input"); 1 }
+        }
+    }
+}

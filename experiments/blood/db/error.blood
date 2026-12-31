@@ -1,0 +1,158 @@
+/// What went wrong, in one shape for the three libraries, and what sqlery's Python calls it.
+namespace db
+
+@derive(Copy, Eq, Show)
+pub enum Engine { Postgres, Sqlite, Libsql }
+
+@derive(Copy, Eq, Show)
+pub enum Constraint { Unique, ForeignKey, NotNull, Check, Other }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// No connection could be opened: unreachable, refused, wrong password, TLS required.
+    Connect
+    /// The connection is gone; [[Conn.reconnect]] opens another.
+    ConnectionLost
+    /// SQLite or libSQL: another connection holds the lock and `busy_timeout` is over.
+    Busy
+    Deadlock
+    Serialization
+    /// PostgreSQL: `lock_timeout` is over, or NOWAIT found a lock.
+    LockTimeout
+    /// PostgreSQL: `statement_timeout` is over, or someone cancelled the statement.
+    Canceled
+    Constraint(Constraint)
+    /// COMMIT of a transaction that had already failed: the server rolled it back.
+    RolledBack
+    /// A value has no form in the database or in Blood: wrong type, NULL, text that is not UTF-8.
+    Value
+    /// The call itself is wrong: closed connection, wrong number of parameters.
+    Usage
+    /// Every other error the database reports.
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Error {
+    pub engine: Engine
+    pub kind: Kind
+    /// SQLSTATE, or SQLite's extended result code in decimal. Empty when the library gives none.
+    pub code: str
+    /// The library's own text. Never the connection string, the password or any part of them.
+    pub message: str
+}
+
+priv fn failure(engine: Engine, kind: Kind, message: str) -> Error {
+    Error { engine, kind, code: "", message: message.clone() }
+}
+
+/// Whether `text` contains `want` (lower case), ignoring ASCII case, from byte `from` on; where it ends.
+priv fn seen(text: str, want: str, from: u64) -> Option<u64> {
+    let hay = std.bytes.of_str(std.text.ascii_lower_str(text))
+    let at = std.bytes.find(hay, from, hay.len(), std.bytes.of_str(want))
+    if at == hay.len() { .None } else { .Some(at + want.len()) }
+}
+
+priv fn has(text: str, want: str) -> bool { seen(text, want, 0) is .Some(_) }
+
+/// Whether Python's `retry_on_db_error` would try again: the same texts as `_TRANSIENT_PATTERNS`
+/// in `core/db_resilience.py`. Like there, a lock timeout and "database table is locked" are not.
+pub fn Error.is_transient(e: Error) -> bool {
+    let m = e.message
+    has(m, "database is locked") || has(m, "disk i/o error") || has(m, "server closed the connection")
+        || has(m, "connection already closed") || has(m, "deadlock detected") || has(m, "could not serialize access")
+        || has(m, "canceling statement due to statement timeout")
+        || has(m, "ssl connection has been closed unexpectedly") || has(m, "could not connect to server")
+}
+
+/// Whether Python's `is_connection_lost` in `core/db_resilience.py` says the connection is gone.
+/// As there, a connection that could not be opened counts.
+pub fn Error.is_connection_lost(e: Error) -> bool {
+    let m = e.message
+    if e.kind is .Connect | .ConnectionLost { return true }
+    if seen(m, "connection to server ", 0) is .Some(at) {
+        // The two parts are on one line, as in the pattern `connection to server .* failed`.
+        let line = std.bytes.find_byte(std.bytes.of_str(m), at, m.len(), '\n')
+        if seen(m, " failed", at - 1) is .Some(end) && end <= line { return true }
+    }
+    has(m, "server closed the connection") || has(m, "connection already closed") || has(m, "the connection is lost")
+        || has(m, "the connection is closed") || has(m, "ssl connection has been closed unexpectedly")
+        || has(m, "could not connect to server") || has(m, "connection refused")
+        || has(m, "terminating connection due to administrator command") || has(m, "consuming input failed")
+        || has(m, "no connection to the server") || has(m, "connection reset by peer") || has(m, "broken pipe")
+}
+
+/// Whether Python raises `IntegrityError` for it.
+pub fn Error.is_constraint(e: Error) -> bool { e.kind is .Constraint(_) }
+
+priv fn postgres_kind(state: str) -> Kind {
+    if state.starts_with("08") { return .ConnectionLost }
+    if state.starts_with("23") {
+        return .Constraint(match state {
+            "23505" => .Unique
+            "23503" => .ForeignKey
+            "23502" => .NotNull
+            "23514" => .Check
+            _ => .Other
+        })
+    }
+    match state {
+        "57P01" | "57P02" | "57P03" => .ConnectionLost
+        "40P01" => .Deadlock
+        "40001" => .Serialization
+        "55P03" => .LockTimeout
+        "57014" => .Canceled
+        _ => .Other
+    }
+}
+
+/// `code` is an extended result code; its low byte is the plain one.
+priv fn sqlite_kind(engine: Engine, code: i32) -> Kind {
+    if code == 2067 || code == 1555 || code == 2579 { return .Constraint(.Unique) }
+    if code == 787 { return .Constraint(.ForeignKey) }
+    if code == 1299 { return .Constraint(.NotNull) }
+    if code == 275 { return .Constraint(.Check) }
+    let plain = code & 255
+    if plain == 19 { return .Constraint(.Other) }
+    // Python's sqlite3 raises IntegrityError for SQLITE_MISMATCH; the libSQL backend does not.
+    if plain == 20 && engine is .Sqlite { return .Constraint(.Other) }
+    if plain == 5 || plain == 6 { .Busy } else { .Other }
+}
+
+/// Text in double quotes that libpq may repeat while it connects. Only a name after one of these
+/// words is kept: a badly escaped password can end up in any other quoted part, or in a host name.
+priv const NAMED: [str; 7] = ["server at ", "user ", "database ", "role ", "host name ", "for host ", "option "]
+
+priv fn plain_name(name: [u8]) -> bool {
+    for c in name {
+        let word = c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        if !word && c != '.' && c != '_' && c != '-' && c != ':' && c != '/' { return false }
+    }
+    true
+}
+
+/// `message` without anything that could be part of a credential.
+priv fn redact(message: str, secrets: Vec<str>) -> str {
+    let raw = std.bytes.of_str(message)
+    let out = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        let open = std.bytes.find_byte(raw, at, raw.len(), '"')
+        out.push(message[at..open])
+        if open == raw.len() { break }
+        let close = std.bytes.find_byte(raw, open + 1, raw.len(), '"')
+        let known = false
+        for word in NAMED { if message[0..open].ends_with(word) { known = true } }
+        if known && plain_name(raw[open + 1..close]) {
+            out.push(message[open..close])
+        } else {
+            out.push("\"***")
+        }
+        if close < raw.len() { out.push("\"") }
+        at = close + 1
+    }
+    for secret in secrets {
+        if secret.len() > 0 { out = out.replace(secret, "***") }
+    }
+    out
+}
