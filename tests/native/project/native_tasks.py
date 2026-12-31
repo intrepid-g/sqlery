@@ -31,6 +31,16 @@ def add(a, b):
     return a + b
 
 
+def mark(n):
+    event(f"mark {n}")
+
+
+def slow_mark(n):
+    event(f"start {n}")
+    time.sleep(0.05)
+    event(f"mark {n}")
+
+
 def boom():
     event("boom")
     raise ValueError("no luck")

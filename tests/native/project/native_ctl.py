@@ -44,6 +44,16 @@ def main(command: str, options: dict):
     backend = get_backend()
     if command == "enqueue":
         return backend.create_job(**{**JOB, **options["job"]}).id
+    if command == "enqueue_many":
+        for n in range(*options["range"]):
+            job = {"task_path": "native_tasks.slow_mark", "kwargs": {"n": n}}
+            backend.create_job(**{**JOB, **job})
+        return None
+    if command == "schedule":
+        from datetime import datetime
+
+        at = datetime.fromisoformat(options["at"])
+        return backend.create_job(**{**JOB, **options["job"], "scheduled_at": at}).id
     if command == "claim":
         backend.update_worker_heartbeat(worker_id=options["worker_id"], status="idle")
         backend.create_job(**{**JOB, **options["job"]})

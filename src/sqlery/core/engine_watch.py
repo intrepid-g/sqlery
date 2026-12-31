@@ -289,7 +289,8 @@ def worker_name(run: Any) -> str:
 
 
 def _number(name: str, default: float) -> float:
-    raw = os.environ.get(f"SQLERY_{name}", "").strip() or get_config(name, default)
+    own = os.environ.get(f"SQLERY_{name}", "").strip() if name.startswith("NATIVE_") else ""
+    raw = own or get_config(name, default)
     try:
         value = float(raw)
         return value if value >= 0 else default
@@ -322,20 +323,6 @@ def _stat(pid: int) -> list[str] | None:
 def process_start(pid: int) -> int | None:
     fields = _stat(pid)
     return int(fields[19]) if fields else None
-
-
-def exit_status_of_ending(pid: int) -> int | None:
-    """The exit status of a process that is ending and not reaped yet, or None.
-
-    The kernel sets it before the process closes its files, so whoever sees a channel close
-    can read it, unless the process has been reaped meanwhile. 0 is what an unreadable field
-    shows as well.
-    """
-    fields = _stat(pid)
-    status = int(fields[49]) if fields and len(fields) > 49 else 0
-    if not status:
-        return None
-    return -(status & 0x7F) if status & 0x7F else status >> 8
 
 
 def pid_space() -> str:
@@ -409,8 +396,10 @@ def stay_in_python(run_id: int, reason: str) -> None:
     _store().update_run(run_id, engine=PYTHON, reason=without_secrets(reason))
 
 
-def note_end(pid: int, code: int | None, hung: bool = False) -> None:
+def note_end(pid: int, code: int | None, hung: bool = False, unsure: bool = False) -> None:
     """Record how the native worker ``pid`` of this node ended, if nobody has.
+
+    Without a status it is a crash, or with ``unsure`` unknown: no alarm, and not counted.
 
     A witness of the exit status corrects one that only saw the process gone.
     """
@@ -422,9 +411,11 @@ def note_end(pid: int, code: int | None, hung: bool = False) -> None:
     if run is None or run.engine != NATIVE:
         return
     ended = HUNG if hung else judge_exit(code, run.told_at is not None)
+    if unsure and code is None and ended == CRASH:
+        ended = UNKNOWN
     if store.update_run(run.id, only_open=True, ended=ended, exit_code=code, ended_at=utcnow()):
         logger.info(f"{worker_name(run)}: the native engine {ended} ({describe_exit(code)})")
-    elif code is None or run.ended == UNKNOWN:
+    elif code is None:
         pass
     elif run.ended == HUNG and run.exit_code is None:
         # The daemon has killed a hung worker: that it then ends as told changes nothing.
@@ -448,13 +439,13 @@ def note_told(pids: Iterable[int], node: str | None = None) -> None:
         logger.warning(f"Could not note a planned stop of workers: {type(e).__name__}")
 
 
-def note_end_from_host(pid: int, ending: bool) -> None:
+def note_end_from_host(pid: int, ending: bool, status: int | None, was_started: bool) -> None:
     """The engine's host: its channel has closed. Never raises, and never takes long."""
-    code = exit_status_of_ending(pid) if ending else 0
+    code = status if ending else 0
     try:
         # A clean stop waits two seconds for the host. After a crash nobody waits.
         with time_limit(5.0 if ending else 1.0):
-            note_end(pid, code)
+            note_end(pid, code, unsure=not was_started)
             if ending:
                 Watch().look(only_events=True)  # there may be no daemon to log the alarm
     except Exception as e:
@@ -986,7 +977,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def build_report() -> dict:
-    """The JSON of both modes; see docs/native-engine-alarms.md."""
+    """The JSON of both modes."""
     store = _store()
     out: dict = {
         "available": store.available(),

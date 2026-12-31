@@ -9,6 +9,7 @@ It holds no database connection and claims nothing.
 
 from __future__ import annotations
 
+import fcntl
 import gc
 import importlib
 import json
@@ -17,6 +18,7 @@ import os
 import platform
 import select
 import signal
+import struct
 import sys
 from typing import TYPE_CHECKING, Callable
 
@@ -343,6 +345,7 @@ def run_forked(fd: int, queues: list[str], worker: int, given: dict[str, str]) -
         given: What the start point was told by its arguments, as variables.
     """
     code = 1
+    witness = Witness(worker)
     try:
         host = Host(wire.HostChannel(fd))
         if not host.open():
@@ -351,12 +354,11 @@ def run_forked(fd: int, queues: list[str], worker: int, given: dict[str, str]) -
             with launch.given_variables(given):
                 host.configure(queues)
             host.serve()
-            if not _report_end(worker):
+            if not witness.report():
                 return  # to the start point: exit handlers of the project run as today
             code = 0
     except wire.ChannelClosed:  # before the engine started: the launcher goes on in Python
-        if _is_ending(worker):  # or the engine has died at once
-            _report_end(worker)
+        witness.report(was_started=False)  # or the engine has died at once
         code = 0
     except wire.ProtocolError as e:
         logger.error(f"The worker engine broke the protocol: {e}")
@@ -381,18 +383,59 @@ def _is_ending(worker: int) -> bool:
     return fields[0] in "ZX" or bool(int(fields[6]) & 0x4)
 
 
-def _report_end(worker: int) -> bool:
-    """Tell the alarms how the engine ended (#97): this process is the only sure witness.
+class Witness:
+    """Sees how the engine's process ends (#97): its host is the only one that is always there."""
 
-    Returns:
-        Whether it died, and did not stop cleanly.
-    """
-    ending = _is_ending(worker)
-    from ..core.engine_watch import note_end_from_host
+    GET_INFO = 0xC040FF0B  # PIDFD_GET_INFO with the first, 64 bytes long, struct pidfd_info
+    INFO_EXIT = 1 << 3
 
-    note_end_from_host(worker, ending)
-    launch._discard_connections()
-    return ending
+    def __init__(self, worker: int):
+        self._worker = worker
+        try:
+            self._pidfd = os.pidfd_open(worker)
+        except OSError:
+            self._pidfd = -1
+
+    def _status(self) -> int | None:
+        """The exit status, negative for a signal; None when not seen.
+
+        The kernel sets it before the process closes its files, so whoever sees a channel close
+        can read it in /proc until the process is reaped, and from Linux 6.15 on through the
+        pidfd afterwards. 0 is what a field that may not be read shows as well.
+        """
+        status = 0
+        try:
+            with open(f"/proc/{self._worker}/stat") as f:
+                status = int(f.read().rsplit(")", 1)[1].split()[49])
+        except (OSError, IndexError):
+            try:
+                info = fcntl.ioctl(self._pidfd, self.GET_INFO, struct.pack("Q56x", self.INFO_EXIT))
+                if struct.unpack_from("Q", info)[0] & self.INFO_EXIT:
+                    status = struct.unpack_from("i", info, 60)[0]
+            except (OSError, ValueError):
+                pass
+        if not status:
+            return None
+        return -(status & 0x7F) if status & 0x7F else status >> 8
+
+    def report(self, was_started: bool = True) -> bool:
+        """Tell the alarms, if the engine has ended.
+
+        Args:
+            was_started: The engine has spoken. Before that it has no signal handlers, so when
+                the status is not seen, the end may as well have been a stop.
+
+        Returns:
+            Whether it died, and did not stop cleanly.
+        """
+        status = self._status()  # first: its parent may reap it any moment
+        ending = _is_ending(self._worker)
+        if ending or was_started:
+            from ..core.engine_watch import note_end_from_host
+
+            note_end_from_host(self._worker, ending, status, was_started)
+            launch._discard_connections()
+        return ending
 
 
 def main() -> int:
@@ -409,8 +452,9 @@ def main() -> int:
     try:
         if not host.open() or not host.prepare(configure_logging):
             return EXIT_REFUSED
+        witness = Witness(host._parent_pid)
         host.serve()
-        _report_end(host._parent_pid)
+        witness.report()
     except wire.ChannelClosed:
         pass
     except wire.ProtocolError as e:
