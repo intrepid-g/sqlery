@@ -1,0 +1,7 @@
+/// Every database operation of sqlery's native worker, for both integration modes. See STORE.md.
+Package {
+    name: "store"
+    version: "0.1.0"
+    caps: [.Clock, .Random, .Fs]
+    deps: [Dep { name: "db", caps: [.Clock, .Fs], allow_ffi: true }]
+}
