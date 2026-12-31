@@ -110,6 +110,17 @@ def gated(tag="gated", name="body", value="passed"):
     return value
 
 
+def gated_connected(tag="gated_connected"):
+    """Tells which database session this process has, and keeps it."""
+    from django.db import connection
+
+    with connection.cursor() as cur:
+        cur.execute("SELECT pg_backend_pid()")
+        with open(os.path.join(os.environ["PARITY_WORKDIR"], "session"), "w") as f:
+            f.write(str(cur.fetchone()[0]))
+    return gated(tag)
+
+
 def gated_failure(tag="gated_failure", name="body"):
     gated(tag, name)
     raise ValueError("failed behind the gate")

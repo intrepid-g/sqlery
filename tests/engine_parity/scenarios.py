@@ -1078,6 +1078,29 @@ def retry_after_both_lost_connection(run: Run):
     run.note("retries", retries[0]["n"])
 
 
+@scenario("DBCON-2", "DONE-8", "HOOK-1", modes=DJANGO, kinds=PG, config={"PARITY_HOOKS": True})  # fmt: skip
+def parent_killed_while_a_webhook_is_sent(run: Run):
+    """Only the child still had a connection when the job ended. The webhook is sent once."""
+    hook = {"webhook_url": "http://hook.parity/gated", "webhook_events": ["success"]}
+    run.job("hit", "gated_connected", on_success_path="parity_tasks.on_success", **hook)
+    victim = run.worker()
+    run.wait_event("start", "hit")
+    run.child_of("hit")
+    with run.outage(spare=int((run.workdir / "session").read_text())):
+        run.open_gate("body")
+        run.wait_event("end", "hit")
+        time.sleep(1)
+    run.wait_event("webhook", timeout=40)
+    victim.kill()
+    time.sleep(3)
+    for pid in run.processes():  # whoever sent it still waits for the answer
+        kill(pid)
+    # Python's parent has no connection to beat with before the job has ended, the native one had
+    # to open one to store the outcome: whether a last beat was written is not the subject.
+    run.db.query("DELETE FROM sqlery_worker")
+    run.note("webhooks", len(run.events("webhook")))
+
+
 @scenario("DBCON-1", "DBCON-4", "DONE-8", kinds=PG, time_tol=8)
 def database_outage(run: Run):
     """The database is away for seconds: while a job completes, and while the worker is idle."""

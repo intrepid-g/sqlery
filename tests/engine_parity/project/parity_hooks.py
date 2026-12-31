@@ -21,10 +21,12 @@ def install() -> None:
     def answer(self, url, *args, **kwargs):
         if not (kwargs.get("headers") or {}).get("Host", "").startswith(HOST):
             return post(self, url, *args, **kwargs)
-        from parity_tasks import emit
+        from parity_tasks import emit, gate
 
         body = json.loads(kwargs["content"])
         emit("webhook", job=str(body["job_id"]), about=body["event"], error=body["error"])
+        if url.endswith("/gated"):
+            gate("webhook")
         return httpx.Response(200)
 
     socket.getaddrinfo, httpx.Client.post = getaddrinfo, answer

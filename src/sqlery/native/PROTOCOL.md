@@ -238,7 +238,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 |---|---|---|
 | `result` | `stored`, `fenced`, `rejected` | |
 | `row` | object or null | answer to `outcome`, when stored: the job's row as it now reads; null when the job was deleted meanwhile |
-| `callbacks` | bool, default true | false: the child had lost its connection, or the parent could not open a new one at once (DONE-8). The child runs no callback, webhook or signal and goes to `done`. The parent has had the webhook sent (`call`), as today. For a failure with `will_retry` the parent has created the retry too |
+| `callbacks` | bool, default true | false: the child had lost its connection, or the parent could not open a new one at once, or lost that one too before the outcome was stored (DONE-8). The child runs no callback, webhook or signal and goes to `done`. The parent has the webhook sent (`call`), as today, and for a failure with `will_retry` creates the retry, both after this answer |
 | `retry_id` | int | answer to `retry`, when stored |
 | `created_at` | time | with `retry_id`: the retry's |
 | `existed` | bool, default false | with `retry_id`: somebody had created it before. The child then sends no `task_retry`, as today |
@@ -249,11 +249,11 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 | `code` | string | when rejected: the SQLSTATE, or SQLite's result code; empty when there is none |
 | `statement` | object or null | when rejected in standalone mode: the refused catalogue query, `{"query", "params": [[name, value], ...], "rows": [[[name, value], ...], ...]}`; an element of a list parameter is a pair of its own. Null when a COMMIT was refused. The child builds SQLAlchemy's text from it |
 
-- `stored` for an `outcome` is sent after the commit **and** after everything today's `mark_job_success` / `mark_job_failed` does: worker row idle, dependents released or failed, ancestors marked (DONE). Not the webhook.
+- `stored` for an `outcome` is sent after the commit **and** after everything today's `mark_job_success` / `mark_job_failed` does: worker row idle, dependents released or failed, ancestors marked (DONE). Not the webhook. It is flushed to the pipe at once, before a beat, a lease renewal, the webhook or anything else that may wait: a child that finds the pipe closed instead of an answer looks whether its outcome was stored, and then sends the webhook itself.
 - `fenced`: another attempt owns the job. The child runs no callback and goes to `done` (DONE-3, DONE-4).
 - `rejected`: the database refused the *data* and nothing was written. After a success the child sends a second `outcome` with `ok: false`. After a failure it gives up and goes to `done` with exit 1.
 - After `stored` the child may send another `outcome` with `ok: false`: the hard limit struck during the webhook or a callback, and today's code then tries to record the failure. Store it like any other; the attempt is closed, so the answer is `fenced`.
-- Connection lost: the parent does not answer until it has stored the outcome (DBCON-4). It answers `callbacks: false` if the child reported `connection_lost`, or if the first new connection could not be opened. A connection of the parent that died and was replaced at once changes nothing: today's child stores through its own.
+- Connection lost: the parent does not answer until it has stored the outcome (DBCON-4). It answers `callbacks: false` if the child reported `connection_lost`, if the first new connection could not be opened, or if that one was lost too before the outcome was stored. A connection of the parent that died and was replaced at once changes nothing: today's child stores through its own.
 
 `retry`: create the retry now. Sent after `on_failure`, only when `will_retry` and only after `stored`. A child whose own connection has been lost since does not send it: today's child could not create the retry either. It goes to `done` with exit 1, and the sweep creates the retry.
 

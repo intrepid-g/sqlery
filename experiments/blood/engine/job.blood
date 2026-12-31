@@ -256,9 +256,7 @@ priv fn Worker.on_frame(mut w: Worker, mut r: Running, f: Frame) needs { World }
     match f.kind {
         OUTCOME => {
             let answer = w.store_outcome(mut r, f.body)?
-            w.child.channel.send(STORED, answer)
-            // Now: a beat or a lease renewal may come before the next turn, and wait for the database.
-            w.child.channel.flush()
+            if !(answer is .Null) { w.answer(answer) }
         }
         RETRY => {
             let answer = w.make_retry(r, number_of(f.body, "delay")?.value)
@@ -275,13 +273,20 @@ priv fn Worker.on_frame(mut w: Worker, mut r: Running, f: Frame) needs { World }
     }
 }
 
+/// Answers `outcome`.
+priv fn Worker.answer(mut w: Worker, answer: db.Json) needs { World } {
+    w.child.channel.send(STORED, answer)
+    // Now: a beat or a lease renewal may come before the next turn, and wait for the database.
+    w.child.channel.flush()
+}
+
 // --- storing ---
 
 priv fn fence_of(job: store.Job) -> store.Fence {
     store.Fence { version: .Some(job.version), attempt: match job.attempt { .Some(a) => .Some(a.clone()), .None => .None } }
 }
 
-/// Stores what the child reports and says what became of it. A lost connection is waited out, the
+/// Stores what the child reports and says what became of it; `.Null` when it has told the child. A lost connection is waited out, the
 /// outcome is kept. Python runs no callback when the connection of the child is lost (DONE-8): the
 /// child says so. That the parent's own is lost means nothing, unless no new one can be had: then
 /// the child of Python could not have stored it either. Fails only when it had to be given up.
@@ -335,6 +340,11 @@ priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db
                 if ok && row.parent_job_id is .Some(_) { w.cascade(id) }
                 r.recorded = .Some(ok)
                 let answer = stored(.Some(row.clone()), kept, w.set.django)
+                if kept {
+                    // First: a child that finds its parent dead sends the webhook, even a second time.
+                    w.answer(answer)
+                    answer = .Null
+                }
                 // Storing sends the webhook, and here the parent of Python stores, not the child.
                 if kept && w.set.django && (row.webhook_url ?? "") != "" { w.deliver(id, if ok { "success" } else { "failure" }) }
                 if will_retry {
