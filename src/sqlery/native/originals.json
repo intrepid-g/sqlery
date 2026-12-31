@@ -1,5 +1,166 @@
 {
  "sqlery.compat": {
+  "=analysis": {
+   "source": "c80024e6df5be143a4e229fe905c2d09ef41ff49169c228f96f50ad12119ab0b",
+   "stores": {
+    "": [
+     "AsyncDatabaseBackend",
+     "Config",
+     "DatabaseBackend",
+     "JobFencingError",
+     "_backend",
+     "_config",
+     "_detect_mode",
+     "_initialize_backend",
+     "_initialize_config",
+     "_reset_backend",
+     "get_all_config",
+     "get_backend",
+     "get_config",
+     "initialize",
+     "is_django_mode",
+     "is_standalone_mode",
+     "set_config"
+    ],
+    "JobFencingError.": [],
+    "DatabaseBackend.": [
+     "abandon_attempts",
+     "acquire_tag_locks",
+     "add_job_to_registry",
+     "advance_scheduled_task_if_due",
+     "atomic_claim_job",
+     "attempt_table_exists",
+     "block_job",
+     "cancel_job",
+     "cascade_ancestor_status",
+     "claim_due_scheduled_task",
+     "claim_job",
+     "claim_job_by_id",
+     "claim_queue_leases",
+     "cleanup_jobs",
+     "cleanup_jobs_by_count",
+     "cleanup_registry",
+     "count_abandoned_attempts",
+     "count_jobs",
+     "count_running_with_tag",
+     "count_started_with_tag_since",
+     "create_job",
+     "create_scheduled_task",
+     "delete_scheduled_task",
+     "delete_worker_registration",
+     "expire_queued_job",
+     "fail_zombie_job",
+     "get_claimable_jobs",
+     "get_database_stats",
+     "get_due_scheduled_tasks",
+     "get_expired_ttl_jobs",
+     "get_job_by_id",
+     "get_jobs",
+     "get_jobs_pending_retry",
+     "get_latest_retry",
+     "get_open_attempts",
+     "get_queue_stats",
+     "get_raw_cursor",
+     "get_registry_jobs",
+     "get_running_jobs",
+     "get_running_jobs_for_liveness",
+     "get_scheduled_task",
+     "get_scheduled_tasks",
+     "get_worker_heartbeats",
+     "get_worker_paused_until",
+     "has_claimable_ready",
+     "has_pending_job_for_scheduled_task",
+     "has_running_jobs_in_queue",
+     "history_table_exists",
+     "idle_transaction",
+     "is_job_revoke_requested",
+     "is_worker_paused",
+     "maintain_ready_queue",
+     "mark_job_archived",
+     "mark_job_failed",
+     "mark_job_success",
+     "next_due_delay",
+     "next_scheduled_run_at",
+     "queue_lock_holders",
+     "ready_tables_exist",
+     "refresh_worker_heartbeat",
+     "release_claimed_job",
+     "release_dependents",
+     "release_job",
+     "release_queue_leases",
+     "remove_job_from_registry",
+     "renew_queue_leases",
+     "request_job_revoke",
+     "retry_failed_jobs",
+     "settle_retry_pending",
+     "update_job_child_pid",
+     "update_scheduled_task",
+     "update_scheduled_task_next_run",
+     "update_worker_heartbeat",
+     "vacuum_database"
+    ],
+    "AsyncDatabaseBackend.": [
+     "aattempt_table_exists",
+     "aclaim_job",
+     "aclaim_lease",
+     "aget_due_scheduled_tasks",
+     "aget_job",
+     "aget_paused_until",
+     "aget_status",
+     "ahistory_table_exists",
+     "amark_failed",
+     "amark_running",
+     "amark_shutting_down",
+     "amark_success",
+     "anext_due_delay",
+     "aready_tables_exist",
+     "aregister_worker",
+     "aregistry_add",
+     "aregistry_remove",
+     "arelease_dependents",
+     "arelease_lease",
+     "arenew_lease",
+     "arequeue_retry",
+     "aunregister_worker",
+     "aupdate_heartbeat"
+    ],
+    "Config.": [
+     "all",
+     "get",
+     "set"
+    ]
+   },
+   "imports": {
+    "ABC": [
+     "abc",
+     "ABC"
+    ],
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "_django_settings": [
+     "django.conf",
+     "settings"
+    ],
+    "abstractmethod": [
+     "abc",
+     "abstractmethod"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "sys": [
+     "sys",
+     null
+    ]
+   }
+  },
   "AsyncDatabaseBackend.amark_failed": [
    [
     [
@@ -444,15 +605,77 @@
    ]
   ]
  },
- "sqlery.contract": {},
+ "sqlery.contract": {
+  "=analysis": {
+   "source": "4f6fa21a26c28e9dad50794d190bf613d8e6a2fbb45b65b7c1bae1a9b06bf0bb",
+   "stores": {
+    "": []
+   },
+   "imports": {}
+  }
+ },
  "sqlery.contract.config": {
+  "=analysis": {
+   "source": "228bcc96bef8b38aad0840d98cf9d1f6d6092972fc8094e5b63cb07e9ea2cb0f",
+   "stores": {
+    "": [
+     "ALIVE_TIMEOUT_DEFAULT",
+     "HEARTBEAT_INTERVAL_DEFAULT",
+     "heartbeat_fits_alive_timeout",
+     "misconfiguration"
+    ]
+   },
+   "imports": {}
+  },
   "ALIVE_TIMEOUT_DEFAULT": "30",
   "HEARTBEAT_INTERVAL_DEFAULT": "5"
  },
  "sqlery.contract.database": {
+  "=analysis": {
+   "source": "c7ce7530bcbfb439f3f54105b772aec08306f8fa9a50a198b9db389093e3ac51",
+   "stores": {
+    "": [
+     "RUNNING_ROW_STATUS",
+     "can_be_running",
+     "closed_the_attempt",
+     "is_beating"
+    ]
+   },
+   "imports": {
+    "datetime": [
+     "datetime",
+     "datetime"
+    ]
+   }
+  },
   "RUNNING_ROW_STATUS": "'queued'"
  },
  "sqlery.contract.dead_worker_reaper": {
+  "=analysis": {
+   "source": "861dbaeff0f8eee4cb87c846f509f15729f495c36d4b6d88ed3d301f1ec14cfa",
+   "stores": {
+    "": [
+     "DAEMON_PID",
+     "is_silent_past",
+     "left_to_safety_net",
+     "probe_found_process",
+     "process_gone_on_this_node",
+     "reap_verdict",
+     "safety_net_action",
+     "silence_since"
+    ]
+   },
+   "imports": {
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ]
+   }
+  },
   "DAEMON_PID": "0",
   "reap_verdict": [
    [
@@ -481,13 +704,84 @@
   ]
  },
  "sqlery.contract.lease_holder": {
+  "=analysis": {
+   "source": "ce864e6f63b89a69021bcd573167b039de7166fa8cb0c6c36642eebdabfdba74",
+   "stores": {
+    "": [
+     "MAINTENANCE_INTERVAL_DEFAULT_MINUTES",
+     "SWEEP_STEPS",
+     "interval_elapsed",
+     "sweep_due"
+    ]
+   },
+   "imports": {
+    "datetime": [
+     "datetime",
+     "datetime"
+    ]
+   }
+  },
   "MAINTENANCE_INTERVAL_DEFAULT_MINUTES": "5",
   "SWEEP_STEPS": "tuple('zombies_failed', 'dead_workers', 'partitions')"
  },
  "sqlery.contract.queue_lock": {
+  "=analysis": {
+   "source": "207a6a2c2339c91343d54d981edd5ebce0cd26deeb4da6d2fdd8715d05b3c355",
+   "stores": {
+    "": [
+     "Holder",
+     "UNREGISTERED_HOLDER_GRACE_SECONDS",
+     "holder_is_live",
+     "must_wait"
+    ],
+    "Holder.": []
+   },
+   "imports": {
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "is_beating": [
+     "sqlery.contract.database",
+     "is_beating"
+    ],
+    "stale_threshold": [
+     "sqlery.contract.zombie_sweep",
+     "stale_threshold"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ]
+   }
+  },
   "UNREGISTERED_HOLDER_GRACE_SECONDS": "60"
  },
  "sqlery.contract.retry_policy": {
+  "=analysis": {
+   "source": "7333406689f3d6bcd708a48efa8648a9e829bc8f74168b6abc36afa2f7b7351a",
+   "stores": {
+    "": [
+     "BACKOFF_BASE",
+     "RETRY_PENDING_PREFIX",
+     "RETRY_PENDING_SEP",
+     "ZERO_RETRIES",
+     "has_retry_budget",
+     "retry_delay_seconds",
+     "retry_is_pending"
+    ]
+   },
+   "imports": {
+    "annotations": [
+     "__future__",
+     "annotations"
+    ]
+   }
+  },
   "BACKOFF_BASE": "2",
   "RETRY_PENDING_PREFIX": "'retry_pending'",
   "RETRY_PENDING_SEP": "':'",
@@ -506,15 +800,86 @@
   ]
  },
  "sqlery.contract.tag_limits": {
+  "=analysis": {
+   "source": "f04d3b683cf536b64d7ba127050429dac673efbaadd1ea240e09892d3691ee21",
+   "stores": {
+    "": [
+     "MIN_CONCURRENCY_LIMIT",
+     "effective_tag_limits",
+     "tag_at_concurrency_capacity",
+     "tag_limit_is_valid"
+    ]
+   },
+   "imports": {
+    "annotations": [
+     "__future__",
+     "annotations"
+    ]
+   }
+  },
   "MIN_CONCURRENCY_LIMIT": "1"
  },
  "sqlery.contract.worker": {
+  "=analysis": {
+   "source": "84707bfc7a3abee662ceb6d558c149896df9880bb37c86dec938199cda9b506d",
+   "stores": {
+    "": [
+     "DEAD_STATUS",
+     "RELEASE_FIELDS",
+     "RELEASE_STATEMENTS",
+     "REVIVED_STATUS",
+     "async_beat_interval",
+     "beat_owed",
+     "idle_tick_interval",
+     "may_claim",
+     "release_fields",
+     "status_after_beat"
+    ]
+   },
+   "imports": {}
+  },
   "DEAD_STATUS": "'dead'",
   "RELEASE_FIELDS": "dict('status': 'idle', 'current_job_id': None)",
   "RELEASE_STATEMENTS": "1",
   "REVIVED_STATUS": "'idle'"
  },
  "sqlery.contract.zombie_sweep": {
+  "=analysis": {
+   "source": "cf7bbf5879f804b676c2429bddcb356ccb0997e9e3c337ba119fd710ff53301f",
+   "stores": {
+    "": [
+     "DEFAULT_MAX_CRASH_REQUEUES",
+     "STALE_FACTOR",
+     "crash_recovery_action",
+     "heartbeat_is_stale",
+     "pid_is_gone",
+     "pid_probe_applies",
+     "stale_threshold",
+     "unassigned_job_is_zombie",
+     "worker_abandoned_job",
+     "worker_marked_dead",
+     "zombie_verdict"
+    ]
+   },
+   "imports": {
+    "RunningJobLiveness": [
+     "sqlery.core.liveness",
+     "RunningJobLiveness"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "silence_since": [
+     "sqlery.contract.dead_worker_reaper",
+     "silence_since"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ]
+   }
+  },
   "DEFAULT_MAX_CRASH_REQUEUES": "3",
   "STALE_FACTOR": "3",
   "heartbeat_is_stale": [
@@ -543,6 +908,76 @@
   ]
  },
  "sqlery.core.attempts": {
+  "=analysis": {
+   "source": "5f333b2a4cfcb4b90a59b777e9d98dd6aa03093ca69552d5cf90244d70519aac",
+   "stores": {
+    "": [
+     "ATTEMPT_TABLE",
+     "AttemptHandle",
+     "AttemptInfo",
+     "AttemptTableMissingError",
+     "MISSING_TABLE_MESSAGE",
+     "OUTCOMES",
+     "OUTCOME_ABANDONED",
+     "OUTCOME_FAILED",
+     "OUTCOME_SUCCESS",
+     "RUNNING",
+     "STORED_QUEUED",
+     "_HANDLE_ATTR",
+     "accepts_attempt",
+     "attach_attempt",
+     "attempt_kwargs",
+     "attempt_of",
+     "claim_verdict",
+     "decide_close",
+     "derived_status",
+     "job_kwargs",
+     "new_token",
+     "require_attempt_table"
+    ],
+    "AttemptTableMissingError.": [],
+    "AttemptHandle.": [
+     "claimed_at",
+     "worker_id",
+     "worker_pid"
+    ],
+    "AttemptInfo.": []
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "JOB_ATTEMPT": [
+     "sqlery.tables",
+     "JOB_ATTEMPT"
+    ],
+    "JobFencingError": [
+     "sqlery.compat",
+     "JobFencingError"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "uuid": [
+     "uuid",
+     null
+    ]
+   }
+  },
   "ATTEMPT_TABLE": "'sqlery_job_attempt'",
   "AttemptHandle.claimed_at": "None",
   "AttemptHandle.worker_id": "None",
@@ -569,6 +1004,81 @@
   ]
  },
  "sqlery.core.claiming": {
+  "=analysis": {
+   "source": "ab25cd00e549dfff29d51c9901af4e7b1de04abf01ddc4f50ea1ba6cc55ad029",
+   "stores": {
+    "": [
+     "QUEUE_LOCK_PREFIX",
+     "_alive_timeout",
+     "_claim_from_candidates",
+     "_config_limits",
+     "_fail_waiting_job",
+     "_is_lost_race",
+     "_locked_queue_kwargs",
+     "_release_job",
+     "check_job_dependencies",
+     "check_tag_concurrency_limits",
+     "check_tag_rate_limits",
+     "claim_next_job_with_queue_priority",
+     "dependency_state",
+     "expire_ttl_jobs",
+     "get_node_id",
+     "logger",
+     "queue_locked",
+     "release_job"
+    ]
+   },
+   "imports": {
+    "_django_F": [
+     "django.db.models",
+     "F"
+    ],
+    "_django_timezone": [
+     "django.utils",
+     "timezone"
+    ],
+    "_django_transaction": [
+     "django.db",
+     "transaction"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "parse_rate_limit": [
+     "sqlery.core.utils",
+     "parse_rate_limit"
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ],
+    "track_job_finish": [
+     "sqlery.core.registry",
+     "track_job_finish"
+    ],
+    "track_job_start": [
+     "sqlery.core.registry",
+     "track_job_start"
+    ]
+   }
+  },
   "QUEUE_LOCK_PREFIX": "'__queue__:'",
   "_claim_from_candidates": [
    [
@@ -613,6 +1123,49 @@
   ]
  },
  "sqlery.core.cleanup": {
+  "=analysis": {
+   "source": "a96129f0b779894c34006066515ae797a36c414d5d47021839dc72cd9e389cc0",
+   "stores": {
+    "": [
+     "CleanupManager",
+     "logger"
+    ],
+    "CleanupManager.": [
+     "auto_cleanup",
+     "cleanup_by_count",
+     "cleanup_old_jobs",
+     "cleanup_old_registries",
+     "get_database_stats",
+     "vacuum_database"
+    ]
+   },
+   "imports": {
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "CleanupManager.__init__": [
    [
     [
@@ -684,6 +1237,183 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.core.daemon": {
+  "=analysis": {
+   "source": "c6fa8b94c28951b96baef29c405ce0a6f5b1459f2883b8a408406b97124f47e6",
+   "stores": {
+    "": [
+     "DaemonManager",
+     "_nullable_cursor_cm",
+     "_should_run_cleanup",
+     "_should_run_partition_maintenance",
+     "_validate_partition_maintenance_interval",
+     "_validate_staging_config",
+     "logger"
+    ],
+    "DaemonManager.": [
+     "_cleanup_stale_workers_all_nodes",
+     "_daemonize",
+     "_fail_orphaned_jobs_for_worker",
+     "_fail_zombie_running_jobs",
+     "_get_default_pid_dir",
+     "_heartbeat_workers",
+     "_probe_pid",
+     "_purge_dead_workers",
+     "_run_daemon",
+     "_running_jobs_of_worker",
+     "_update_heartbeat_db",
+     "cleanup_stale",
+     "is_process_running",
+     "is_running",
+     "node_id",
+     "read_pid",
+     "remove_pid",
+     "restart",
+     "spawn_daemon",
+     "start",
+     "status",
+     "stop",
+     "write_pid"
+    ]
+   },
+   "imports": {
+    "ALIVE_TIMEOUT_DEFAULT": [
+     "sqlery.contract.config",
+     "ALIVE_TIMEOUT_DEFAULT"
+    ],
+    "CleanupManager": [
+     "sqlery.core.cleanup",
+     "CleanupManager"
+    ],
+    "JobAttempt": [
+     "sqlery.django_sqlery.models",
+     "JobAttempt"
+    ],
+    "Path": [
+     "pathlib",
+     "Path"
+    ],
+    "QueuedJob": [
+     "sqlery.django_sqlery.models",
+     "QueuedJob"
+    ],
+    "ScheduledJob": [
+     "sqlery.django_sqlery.models",
+     "ScheduledJob"
+    ],
+    "Scheduler": [
+     "sqlery.core.scheduler",
+     "Scheduler"
+    ],
+    "WorkerPoolManager": [
+     "sqlery.core.worker_pool",
+     "WorkerPoolManager"
+    ],
+    "_partitioning": [
+     "sqlery.core",
+     "partitioning"
+    ],
+    "configure_connection_resilience": [
+     "sqlery.core.db_resilience",
+     "configure_connection_resilience"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "dead_worker_reaper": [
+     "sqlery.contract",
+     "dead_worker_reaper"
+    ],
+    "django_settings": [
+     "django.conf",
+     "settings"
+    ],
+    "django_timezone": [
+     "django.utils",
+     "timezone"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "history_core": [
+     "sqlery.core",
+     "history"
+    ],
+    "is_debug_mode": [
+     "sqlery.core.log_config",
+     "is_debug_mode"
+    ],
+    "is_django_mode": [
+     "sqlery.compat",
+     "is_django_mode"
+    ],
+    "liveness": [
+     "sqlery.core",
+     "liveness"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "promote_due_scheduled_jobs": [
+     "sqlery.core.scheduler",
+     "promote_due_scheduled_jobs"
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "signal": [
+     "signal",
+     null
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "subprocess": [
+     "subprocess",
+     null
+    ],
+    "sys": [
+     "sys",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ],
+    "worker_concurrency": [
+     "sqlery.core.pool",
+     "worker_concurrency"
+    ],
+    "zombie_sweep": [
+     "sqlery.contract",
+     "zombie_sweep"
+    ]
+   }
+  },
   "DaemonManager.__init__": [
    [
     [
@@ -802,6 +1532,95 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.core.db_resilience": {
+  "=analysis": {
+   "source": "05a1e7dff777e8cb668c4cf020c1fca6ef204370adda670baae12fea9186b7a0",
+   "stores": {
+    "": [
+     "_CONNECTION_LOST_PATTERNS",
+     "_CONNECTION_LOST_SQLSTATES",
+     "_RETRYABLE_EXC",
+     "_TRANSIENT_PATTERNS",
+     "_configure_postgresql",
+     "_configure_sqlite",
+     "_get_setting",
+     "_in_open_transaction",
+     "_install_standalone_pg_settings",
+     "_is_configured",
+     "_is_transient_error",
+     "_job_child_configured",
+     "_mark_configured",
+     "_pg_session_settings",
+     "_raw_connection",
+     "_reset_connections",
+     "_resolve_active_connection_and_vendor",
+     "_standalone_session_settings",
+     "configure_connection_resilience",
+     "discard_connections",
+     "is_connection_lost",
+     "job_session_settings_sql",
+     "logger",
+     "probe_database",
+     "reconnect_backoff_settings",
+     "reconnect_delay",
+     "retry_on_db_error",
+     "standalone_session_settings_sql"
+    ]
+   },
+   "imports": {
+    "_django_DatabaseError": [
+     "django.db.utils",
+     "DatabaseError"
+    ],
+    "_django_InterfaceError": [
+     "django.db.utils",
+     "InterfaceError"
+    ],
+    "_django_OperationalError": [
+     "django.db",
+     "OperationalError"
+    ],
+    "_django_connection": [
+     "django.db",
+     "connection"
+    ],
+    "_django_connections": [
+     "django.db",
+     "connections"
+    ],
+    "_psycopg": [
+     "psycopg",
+     null
+    ],
+    "_sa_DBAPIError": [
+     "sqlalchemy.exc",
+     "DBAPIError"
+    ],
+    "_sa_OperationalError": [
+     "sqlalchemy.exc",
+     "OperationalError"
+    ],
+    "functools": [
+     "functools",
+     null
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ]
+   }
+  },
   "_CONNECTION_LOST_PATTERNS": "list(re('server closed the connection', 34), re('connection already closed', 34), re('the connection is (lost|closed)', 34), re('SSL connection has been closed unexpectedly', 34), re('could not connect to server', 34), re('connection to server .* failed', 34), re('connection refused', 34), re('terminating connection due to administrator command', 34), re('consuming input failed', 34), re('no connection to the server', 34), re('connection reset by peer', 34), re('broken pipe', 34))",
   "_CONNECTION_LOST_SQLSTATES": "tuple('57P01', '57P02', '57P03')",
   "_TRANSIENT_PATTERNS": "list(re('database is locked', 34), re('disk I/O error', 34), re('server closed the connection', 34), re('connection already closed', 34), re('deadlock detected', 34), re('could not serialize access', 34), re('canceling statement due to statement timeout', 34), re('SSL connection has been closed unexpectedly', 34), re('could not connect to server', 34))",
@@ -859,6 +1678,54 @@
   ]
  },
  "sqlery.core.fork_safety": {
+  "=analysis": {
+   "source": "8bbeab6e441097fe29530bf56a392ccae70649795084015b16f30c96996dd5fc",
+   "stores": {
+    "": [
+     "ForkSafeExecutor",
+     "KEEP_PG_CONNECTION_SETTING",
+     "_DISOWNED_PG_CONNECTIONS",
+     "_PQTRANS_IDLE",
+     "build_default_hooks",
+     "can_keep_across_fork",
+     "logger",
+     "threaded_fork_warning",
+     "verify_no_open_connections"
+    ],
+    "ForkSafeExecutor.": [
+     "_check_django_connections",
+     "_check_sqlalchemy_pool",
+     "_django_conn_keepable",
+     "_verify_pre_fork",
+     "_warn_if_threaded",
+     "auto_configure",
+     "django_close_unkept",
+     "django_disown_pg",
+     "fork",
+     "register_post_fork_child",
+     "register_post_fork_parent",
+     "register_pre_fork"
+    ]
+   },
+   "imports": {
+    "Callable": [
+     "typing",
+     "Callable"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "threading": [
+     "threading",
+     null
+    ]
+   }
+  },
   "ForkSafeExecutor._check_django_connections": [
    [
     [
@@ -902,6 +1769,93 @@
   ]
  },
  "sqlery.core.history": {
+  "=analysis": {
+   "source": "a117abd7b1b65de7caaf49eb41252793cd0383e490b950c3e39920ddae0f51d1",
+   "stores": {
+    "": [
+     "ATTEMPT_ID_SEQUENCE",
+     "ATTEMPT_OPEN_JOB_INDEX",
+     "ATTEMPT_OUTCOME_CHECK",
+     "ATTEMPT_TABLE",
+     "FROM_ATTEMPT",
+     "HISTORY_CREATED_INDEX",
+     "HISTORY_ID_INDEX",
+     "HISTORY_INDEXES",
+     "HISTORY_NAME_INDEX",
+     "HISTORY_PARENT_INDEX",
+     "HISTORY_STATUS_INDEX",
+     "HISTORY_TABLE",
+     "HistoryTableMissingError",
+     "JOB_ALL_VIEW",
+     "LIVE_ROW_PREDICATE",
+     "LIVE_TABLE",
+     "MISSING_TABLE_MESSAGE",
+     "OPEN_ATTEMPT_PREDICATE",
+     "PREMAKE_DAYS",
+     "TERMINAL_STATUSES",
+     "_RUNNING_FROM_ATTEMPT",
+     "_backfill_where",
+     "_setting",
+     "backfill_delete_sql",
+     "backfill_history_sql",
+     "daily_partition_ddl",
+     "delete_live_sql",
+     "denormalize_running_sql",
+     "drop_view_ddl",
+     "ensure_partitions",
+     "from_attempt_sql",
+     "history_index_ddl",
+     "insert_select_sql",
+     "is_terminal",
+     "move_terminal_rows",
+     "normalize_running_sql",
+     "open_job_index_ddl",
+     "partitioned_tables",
+     "postgres_attempt_partitioned_ddl",
+     "postgres_history_ddl",
+     "reclaim_partitions",
+     "require_history_table",
+     "restore_live_sql",
+     "restore_terminal_rows",
+     "settle_grace_seconds",
+     "settle_status",
+     "settled_termination_reason",
+     "view_columns_ddl",
+     "view_sql"
+    ],
+    "HistoryTableMissingError.": []
+   },
+   "imports": {
+    "Iterable": [
+     "collections.abc",
+     "Iterable"
+    ],
+    "JOB_ALL": [
+     "sqlery.tables",
+     "JOB_ALL"
+    ],
+    "JOB_ATTEMPT": [
+     "sqlery.tables",
+     "JOB_ATTEMPT"
+    ],
+    "JOB_HISTORY": [
+     "sqlery.tables",
+     "JOB_HISTORY"
+    ],
+    "Mapping": [
+     "collections.abc",
+     "Mapping"
+    ],
+    "QUEUED_JOB": [
+     "sqlery.tables",
+     "QUEUED_JOB"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ]
+   }
+  },
   "ATTEMPT_ID_SEQUENCE": "'sqlery_attempt_id_seq'",
   "ATTEMPT_OPEN_JOB_INDEX": "'sqlery_attempt_open_job_idx'",
   "ATTEMPT_OUTCOME_CHECK": "\"CONSTRAINT sqlery_attempt_outcome_chk CHECK (outcome IS NULL OR outcome IN ('success', 'failed', 'abandoned'))\"",
@@ -1087,6 +2041,88 @@
   ]
  },
  "sqlery.core.lean": {
+  "=analysis": {
+   "source": "b8b0848ed239caf1475400a0952cdd6961c36b34f183e5e1d9056e6a2bf78e26",
+   "stores": {
+    "": [
+     "_Dialect",
+     "_MODELS",
+     "_TYPES",
+     "_columns",
+     "_dialects",
+     "_fetch",
+     "_of",
+     "execute",
+     "first",
+     "objects",
+     "observed",
+     "rows",
+     "scalar"
+    ],
+    "_Dialect.": [
+     "decoders",
+     "statement"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Callable": [
+     "collections.abc",
+     "Callable"
+    ],
+    "CursorResult": [
+     "sqlalchemy",
+     "CursorResult"
+    ],
+    "JobAll": [
+     "sqlery.core.models",
+     "JobAll"
+    ],
+    "JobAttempt": [
+     "sqlery.core.models",
+     "JobAttempt"
+    ],
+    "JobHistory": [
+     "sqlery.core.models",
+     "JobHistory"
+    ],
+    "JobReady": [
+     "sqlery.core.models",
+     "JobReady"
+    ],
+    "QueuedJob": [
+     "sqlery.core.models",
+     "QueuedJob"
+    ],
+    "Statement": [
+     "sqlery.sql",
+     "Statement"
+    ],
+    "WeakKeyDictionary": [
+     "weakref",
+     "WeakKeyDictionary"
+    ],
+    "Worker": [
+     "sqlery.core.models",
+     "Worker"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "make_transient_to_detached": [
+     "sqlalchemy.orm",
+     "make_transient_to_detached"
+    ],
+    "sa_inspect": [
+     "sqlalchemy",
+     "inspect"
+    ]
+   }
+  },
   "_MODELS": "dict('queued_job': sqlery.core.models.QueuedJob, 'job_history': sqlery.core.models.JobHistory, 'job_all': sqlery.core.models.JobAll, 'job_ready': sqlery.core.models.JobReady, 'job_attempt': sqlery.core.models.JobAttempt, 'worker': sqlery.core.models.Worker)",
   "_TYPES": "dict('timestamptz': <sqlery.core.sqltypes.UTCDateTime>, 'json': <sqlalchemy.sql.sqltypes.JSON>, 'uuid': <sqlalchemy.sql.sqltypes.Uuid>)",
   "_dialects": "<weakref.WeakKeyDictionary>",
@@ -1104,6 +2140,54 @@
   ]
  },
  "sqlery.core.liveness": {
+  "=analysis": {
+   "source": "b66b1d4b598d8754b13f9ea8a4fded59372801c34d0479960e7e43797794d816",
+   "stores": {
+    "": [
+     "RunningJobLiveness",
+     "_env_bool",
+     "_env_int",
+     "check_liveness_config",
+     "logger",
+     "pid_exists",
+     "resolve_crash_policy"
+    ],
+    "RunningJobLiveness.": [
+     "abandoned_attempts",
+     "task_path"
+    ]
+   },
+   "imports": {
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "misconfiguration": [
+     "sqlery.contract.config",
+     "misconfiguration"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "probe_found_process": [
+     "sqlery.contract.dead_worker_reaper",
+     "probe_found_process"
+    ]
+   }
+  },
   "RunningJobLiveness.abandoned_attempts": "0",
   "RunningJobLiveness.task_path": "None",
   "logger": "<logging.Logger>",
@@ -1121,9 +2205,415 @@
   ]
  },
  "sqlery.core.maintenance": {
+  "=analysis": {
+   "source": "bc0ab2d9a2d4c8e0b002dc02772504e3ee210a680f2cb0cb871e78754944c1bb",
+   "stores": {
+    "": [
+     "_raw_cursor",
+     "is_due",
+     "logger",
+     "maintenance_tick",
+     "now_utc",
+     "partition_tick"
+    ]
+   },
+   "imports": {
+    "DaemonManager": [
+     "sqlery.core.daemon",
+     "DaemonManager"
+    ],
+    "WorkerPoolManager": [
+     "sqlery.core.worker_pool",
+     "WorkerPoolManager"
+    ],
+    "_nullable_cursor_cm": [
+     "sqlery.core.daemon",
+     "_nullable_cursor_cm"
+    ],
+    "_partitioning": [
+     "sqlery.core.daemon",
+     "_partitioning"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "history_core": [
+     "sqlery.core",
+     "history"
+    ],
+    "lease_holder": [
+     "sqlery.contract",
+     "lease_holder"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "logger": "<logging.Logger>"
  },
  "sqlery.core.models": {
+  "=analysis": {
+   "source": "3e68167c498763713a6397ad409249707cd7c045fff30e312ddbfcf58c2a2374",
+   "stores": {
+    "": [
+     "DaemonLease",
+     "JOB_ALL_TABLE",
+     "JOB_COLUMNS",
+     "JobAll",
+     "JobAttempt",
+     "JobBlocked",
+     "JobHistory",
+     "JobReady",
+     "JobRegistry",
+     "QueuedJob",
+     "ResultCache",
+     "ScheduledJob",
+     "ScheduledTask",
+     "TagLock",
+     "Worker",
+     "_assign_composite_pk_ids",
+     "_build_job_all_table",
+     "_col_name",
+     "_cols",
+     "_column",
+     "_create_job_view",
+     "_drop_job_view",
+     "_expressions",
+     "_generate_job_id_from_uuid7",
+     "_job_all_registry",
+     "_job_view_exists",
+     "_kwargs",
+     "_name",
+     "_order",
+     "_part",
+     "_where"
+    ],
+    "ScheduledTask.": [
+     "created_at",
+     "cron_expression",
+     "enabled",
+     "id",
+     "jobs",
+     "last_run_at",
+     "name",
+     "next_run_at",
+     "priority",
+     "queue_name",
+     "task_path",
+     "updated_at"
+    ],
+    "QueuedJob.": [
+     "_record_run",
+     "allow_parallel",
+     "calculate_retry_delay",
+     "child_pid",
+     "created_at",
+     "dependencies",
+     "duration_seconds",
+     "error",
+     "failure_ttl",
+     "finished_at",
+     "id",
+     "job_name",
+     "kwargs",
+     "mark_failed",
+     "mark_running",
+     "mark_success",
+     "max_retries",
+     "meta",
+     "on_failure_path",
+     "on_success_path",
+     "output",
+     "parent_job_id",
+     "priority",
+     "queue_name",
+     "registry_entries",
+     "result_ttl",
+     "retry_backoff",
+     "retry_count",
+     "retry_intervals",
+     "runs",
+     "scheduled_at",
+     "scheduled_task",
+     "scheduled_task_id",
+     "should_retry",
+     "started_at",
+     "status",
+     "tags",
+     "task_path",
+     "termination_reason",
+     "timeout_seconds",
+     "traceback",
+     "ttl",
+     "version",
+     "worker",
+     "worker_id",
+     "worker_pid"
+    ],
+    "ScheduledJob.": [
+     "created_at",
+     "id",
+     "max_retries",
+     "payload",
+     "priority",
+     "queue_name",
+     "scheduled_at",
+     "task_path"
+    ],
+    "JobRegistry.": [
+     "entered_at",
+     "exited_at",
+     "extra_data",
+     "id",
+     "job",
+     "job_id",
+     "registry_type"
+    ],
+    "Worker.": [
+     "assigned_jobs",
+     "current_job_id",
+     "id",
+     "is_alive",
+     "jobs_processed",
+     "last_heartbeat",
+     "node_id",
+     "pid",
+     "queues",
+     "started_at",
+     "status"
+    ],
+    "JobAttempt.": [
+     "child_pid",
+     "claimed_at",
+     "finished_at",
+     "id",
+     "job_id",
+     "node_id",
+     "outcome",
+     "token",
+     "worker_id",
+     "worker_pid"
+    ],
+    "JobReady.": [
+     "created_at",
+     "job_id",
+     "priority",
+     "queue_name",
+     "scheduled_at",
+     "slot"
+    ],
+    "JobBlocked.": [
+     "blocked_at",
+     "created_at",
+     "dependency_id",
+     "job_id"
+    ],
+    "JobHistory.": [
+     "allow_parallel",
+     "child_pid",
+     "created_at",
+     "dependencies",
+     "duration_seconds",
+     "error",
+     "failure_ttl",
+     "finished_at",
+     "id",
+     "job_name",
+     "kwargs",
+     "max_retries",
+     "meta",
+     "on_failure_path",
+     "on_success_path",
+     "output",
+     "parent_job_id",
+     "priority",
+     "queue_name",
+     "result_ttl",
+     "retry_backoff",
+     "retry_count",
+     "retry_intervals",
+     "runs",
+     "scheduled_at",
+     "scheduled_task_id",
+     "should_retry",
+     "started_at",
+     "status",
+     "tags",
+     "task_path",
+     "termination_reason",
+     "timeout_seconds",
+     "traceback",
+     "ttl",
+     "version",
+     "worker_id",
+     "worker_pid"
+    ],
+    "JobAll.": [
+     "is_read_only_view",
+     "should_retry"
+    ],
+    "DaemonLease.": [
+     "acquired_at",
+     "daemon_id",
+     "expires_at",
+     "node_id",
+     "queue_name",
+     "version"
+    ],
+    "TagLock.": [
+     "concurrency_limit",
+     "tag"
+    ],
+    "ResultCache.": [
+     "cache_key",
+     "created_at",
+     "expires_at",
+     "output",
+     "task_path"
+    ]
+   },
+   "imports": {
+    "BigInteger": [
+     "sqlalchemy",
+     "BigInteger"
+    ],
+    "CheckConstraint": [
+     "sqlalchemy",
+     "CheckConstraint"
+    ],
+    "Column": [
+     "sqlmodel",
+     "Column"
+    ],
+    "DateTime": [
+     "sqlalchemy",
+     "DateTime"
+    ],
+    "Field": [
+     "sqlmodel",
+     "Field"
+    ],
+    "ForeignKey": [
+     "sqlalchemy",
+     "ForeignKey"
+    ],
+    "Index": [
+     "sqlalchemy",
+     "Index"
+    ],
+    "Integer": [
+     "sqlalchemy",
+     "Integer"
+    ],
+    "JOB_ALL": [
+     "sqlery.tables",
+     "JOB_ALL"
+    ],
+    "JSON": [
+     "sqlmodel",
+     "JSON"
+    ],
+    "MetaData": [
+     "sqlalchemy",
+     "MetaData"
+    ],
+    "Relationship": [
+     "sqlmodel",
+     "Relationship"
+    ],
+    "SQLModel": [
+     "sqlmodel",
+     "SQLModel"
+    ],
+    "SmallInteger": [
+     "sqlalchemy",
+     "SmallInteger"
+    ],
+    "Table": [
+     "sqlalchemy",
+     "Table"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "UTCDateTime": [
+     "sqlery.core.sqltypes",
+     "UTCDateTime"
+    ],
+    "UUID": [
+     "uuid",
+     "UUID"
+    ],
+    "_SASession": [
+     "sqlalchemy.orm",
+     "Session"
+    ],
+    "_history": [
+     "sqlery.core",
+     "history"
+    ],
+    "_ready_sql": [
+     "sqlery.core",
+     "ready_sql"
+    ],
+    "_sa_event": [
+     "sqlalchemy",
+     "event"
+    ],
+    "_sa_registry": [
+     "sqlalchemy.orm",
+     "registry"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "is_beating": [
+     "sqlery.contract.database",
+     "is_beating"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "reject_unawaited_coroutine": [
+     "sqlery.core.utils",
+     "reject_unawaited_coroutine"
+    ],
+    "relationship": [
+     "sqlalchemy.orm",
+     "relationship"
+    ],
+    "storable_text": [
+     "sqlery.core.utils",
+     "storable_text"
+    ],
+    "text": [
+     "sqlalchemy",
+     "text"
+    ],
+    "uuid7": [
+     "uuid6",
+     "uuid7"
+    ]
+   }
+  },
   "DaemonLease (its table)": "tuple(<sqlalchemy.sql.elements.quoted_name>, list('queue_name', 'daemon_id', 'node_id', 'pid', 'acquired_at', 'expires_at', 'version'))",
   "JOB_ALL_TABLE": "<sqlalchemy.sql.schema.Table>",
   "JOB_COLUMNS": "list('id', 'task_path', 'kwargs', 'queue_name', 'priority', 'status', 'parent_job_id', 'retry_count', 'max_retries', 'retry_backoff', 'allow_parallel', 'timeout_seconds', 'worker_pid', 'child_pid', 'job_name', <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, <sqlalchemy.sql.elements.quoted_name>, 'on_success_path', 'on_failure_path', 'ttl', 'result_ttl', 'failure_ttl', 'version', 'runs', 'scheduled_task_id', 'worker_id', 'created_at', 'scheduled_at', 'started_at', 'finished_at', 'duration_seconds', 'output', 'error', 'traceback', 'termination_reason')",
@@ -1202,6 +2692,87 @@
   "_where": "None"
  },
  "sqlery.core.partitioning": {
+  "=analysis": {
+   "source": "3c7bdab82ea1beaf311ac4cea9961cd2b601a44b0289e88eff816a1af85553ef",
+   "stores": {
+    "": [
+     "ADVISORY_LOCK_ENSURE",
+     "ADVISORY_LOCK_RECLAIM",
+     "CHECK_ROWS",
+     "DEFAULT_LIVE_PARTITION_GRACE",
+     "DEFAULT_LIVE_PARTITION_INTERVAL",
+     "DROP",
+     "LIVE_LOOKAHEAD",
+     "LIVE_WORK_PREDICATE",
+     "MIN_LIVE_PARTITION_GRACE_SECONDS",
+     "RECLAIM_LOCK_TIMEOUT_MS",
+     "RECLAIM_STATEMENT_TIMEOUT_MS",
+     "SKIP_DEFAULT",
+     "SKIP_GRACE",
+     "SKIP_HAS_ROWS",
+     "SKIP_LOCKED",
+     "TAKE_LOCK",
+     "_BOUND_FROM_RE",
+     "_BOUND_TO_RE",
+     "_INTERVAL_RE",
+     "_INTERVAL_UNIT_SECONDS",
+     "_SUB_DAILY_RE",
+     "_end_implicit_transaction",
+     "_is_attach_conflict",
+     "_is_db_error",
+     "_is_sub_daily_interval",
+     "_list_partition_ranges",
+     "_list_partitions",
+     "_parse_ts",
+     "_parse_upper_bound",
+     "_partition_has_rows",
+     "_try_reclaim_one",
+     "check_default_partition",
+     "decide_partition_reclaim",
+     "ensure_future_partitions",
+     "ensure_live_partitions",
+     "is_partitioned",
+     "logger",
+     "parse_interval",
+     "reclaim_drained_live_partitions",
+     "reclaim_drained_partitions"
+    ]
+   },
+   "imports": {
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "pgsql": [
+     "psycopg",
+     "sql"
+    ],
+    "psycopg": [
+     "psycopg",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "ADVISORY_LOCK_ENSURE": "6003663638844494420",
   "ADVISORY_LOCK_RECLAIM": "6003663638878178369",
   "CHECK_ROWS": "'check_rows'",
@@ -1265,9 +2836,124 @@
   ]
  },
  "sqlery.core.pg_notify": {
+  "=analysis": {
+   "source": "33128132ed87256ead47c0fc6207b3bba7415b7f3a61afbcec311e3d1e750280",
+   "stores": {
+    "": [
+     "_fire_django_notify",
+     "describe_connect_error",
+     "django_pg_dsn",
+     "libpq_url",
+     "logger",
+     "notify_queue_django",
+     "notify_queue_sqlalchemy",
+     "resolve_pg_dsn",
+     "sanitize_queue_name_to_channel"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "_django_connection": [
+     "django.db",
+     "connection"
+    ],
+    "_django_transaction": [
+     "django.db",
+     "transaction"
+    ],
+    "_sa_text": [
+     "sqlalchemy",
+     "text"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ]
+   }
+  },
   "logger": "<logging.Logger>"
  },
  "sqlery.core.pool": {
+  "=analysis": {
+   "source": "40d8149d69e7dc15558bb4c7b36b720cbec52218f80aa0ecb1b3fdf23aa1169f",
+   "stores": {
+    "": [
+     "CONCURRENCY_ENV",
+     "DEFAULT_DB_REUSE_MAX",
+     "POOLS",
+     "POOL_ENV",
+     "POOL_FORK",
+     "POOL_PREFORK",
+     "PoolSettings",
+     "_FRAME_HEADER",
+     "_close_unusable_django_connections",
+     "_positive_int",
+     "_read_exact",
+     "_setting",
+     "add_pool_arguments",
+     "available_cpus",
+     "cpus_from",
+     "db_refresh_due",
+     "encode_frame",
+     "export_pool_arguments",
+     "export_pool_options",
+     "load_pool_settings",
+     "logger",
+     "max_rss_kib",
+     "ping_db_connections",
+     "read_frame",
+     "refresh_db_connections",
+     "resolve_concurrency",
+     "resolve_pool_settings",
+     "should_recycle",
+     "worker_concurrency",
+     "write_all"
+    ],
+    "PoolSettings.": [
+     "db_reuse_max",
+     "max_memory_per_child",
+     "max_tasks_per_child",
+     "pool"
+    ]
+   },
+   "imports": {
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "pickle": [
+     "pickle",
+     null
+    ],
+    "struct": [
+     "struct",
+     null
+    ],
+    "sys": [
+     "sys",
+     null
+    ]
+   }
+  },
   "CONCURRENCY_ENV": "'SQLERY_WORKER_CONCURRENCY'",
   "DEFAULT_DB_REUSE_MAX": "100",
   "POOLS": "tuple('prefork', 'fork')",
@@ -1378,6 +3064,76 @@
   ]
  },
  "sqlery.core.ready": {
+  "=analysis": {
+   "source": "5c700f3cda9d82152c15f42c8c0db54b8b5bf089a094614f442cb1fb5a383bce",
+   "stores": {
+    "": [
+     "BLOCKED_DEPENDENCY_INDEX",
+     "BLOCKED_TABLE",
+     "DependencyVerdict",
+     "FAILED",
+     "MAX_CHAIN_HOPS",
+     "MET",
+     "MISSING_TABLE_MESSAGE",
+     "PENDING",
+     "READY_CLAIM_INDEX",
+     "READY_TABLE",
+     "ReadyTablesMissingError",
+     "SLOTS",
+     "SLOT_CURRENT",
+     "Throttle",
+     "backfill_ready_sql",
+     "dependency_ids",
+     "judge_dependencies",
+     "postgres_blocked_ddl",
+     "postgres_ready_ddl",
+     "require_ready_tables",
+     "sqlite_ready_ddl"
+    ],
+    "ReadyTablesMissingError.": [],
+    "DependencyVerdict.": [
+     "failed",
+     "runnable"
+    ],
+    "Throttle.": [
+     "due"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Callable": [
+     "typing",
+     "Callable"
+    ],
+    "JOB_BLOCKED": [
+     "sqlery.tables",
+     "JOB_BLOCKED"
+    ],
+    "JOB_READY": [
+     "sqlery.tables",
+     "JOB_READY"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "field": [
+     "dataclasses",
+     "field"
+    ],
+    "time": [
+     "time",
+     null
+    ]
+   }
+  },
   "BLOCKED_DEPENDENCY_INDEX": "'sqlery_blocked_dependency_idx'",
   "BLOCKED_TABLE": "'sqlery_job_blocked'",
   "FAILED": "'failed'",
@@ -1415,6 +3171,133 @@
   ]
  },
  "sqlery.core.ready_sql": {
+  "=analysis": {
+   "source": "cb7aa80b5e3b19ec53815df1da2642c0d531bd2685102a3017c3054fc1fa4b91",
+   "stores": {
+    "": [
+     "_EDITABLE",
+     "_drop_entries",
+     "_edit_entry",
+     "_ensure_entry",
+     "_insert",
+     "_rotation_enabled",
+     "_scalar_ids",
+     "_sync_ready_with_jobs",
+     "awrite_ready",
+     "delete_blocked_stmt",
+     "delete_entry_stmt",
+     "delete_ready_stmt",
+     "insert_blocked_stmt",
+     "insert_ready_stmt",
+     "job_of_entry_stmt",
+     "next_due_stmt",
+     "next_entry_stmt",
+     "not_serial_in",
+     "open_attempt_job_ids_stmt",
+     "ready_values",
+     "update_ready_stmt",
+     "write_ready"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "JobAttempt": [
+     "sqlery.core.models",
+     "JobAttempt"
+    ],
+    "JobBlocked": [
+     "sqlery.core.models",
+     "JobBlocked"
+    ],
+    "JobReady": [
+     "sqlery.core.models",
+     "JobReady"
+    ],
+    "QueuedJob": [
+     "sqlery.core.models",
+     "QueuedJob"
+    ],
+    "SLOTS": [
+     "sqlery.core.ready",
+     "SLOTS"
+    ],
+    "SLOT_CURRENT": [
+     "sqlery.core.ready",
+     "SLOT_CURRENT"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "_SASession": [
+     "sqlalchemy.orm",
+     "Session"
+    ],
+    "_generate_job_id_from_uuid7": [
+     "sqlery.core.models",
+     "_generate_job_id_from_uuid7"
+    ],
+    "and_": [
+     "sqlalchemy",
+     "and_"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "delete": [
+     "sqlalchemy",
+     "delete"
+    ],
+    "dependency_ids": [
+     "sqlery.core.ready",
+     "dependency_ids"
+    ],
+    "event": [
+     "sqlalchemy",
+     "event"
+    ],
+    "inspect": [
+     "sqlalchemy",
+     "inspect"
+    ],
+    "lean": [
+     "sqlery.core",
+     "lean"
+    ],
+    "not_": [
+     "sqlalchemy",
+     "not_"
+    ],
+    "or_": [
+     "sqlalchemy",
+     "or_"
+    ],
+    "rotation": [
+     "sqlery.core",
+     "rotation"
+    ],
+    "select": [
+     "sqlalchemy",
+     "select"
+    ],
+    "text": [
+     "sqlalchemy",
+     "text"
+    ],
+    "update": [
+     "sqlalchemy",
+     "update"
+    ]
+   }
+  },
   "_EDITABLE": "tuple('queue_name', 'priority', 'scheduled_at')",
   "_ensure_entry": [
    [
@@ -1493,6 +3376,59 @@
   ]
  },
  "sqlery.core.registry": {
+  "=analysis": {
+   "source": "75da5188876be597b085b3c630e627357f3c1bd5f62541570b5459933c39fbf7",
+   "stores": {
+    "": [
+     "RegistryManager",
+     "get_registry",
+     "logger",
+     "track_job_cancel",
+     "track_job_finish",
+     "track_job_schedule",
+     "track_job_start"
+    ],
+    "RegistryManager.": [
+     "add_to_registry",
+     "cleanup_registry",
+     "count",
+     "get_canceled_jobs",
+     "get_deferred_jobs",
+     "get_failed_jobs",
+     "get_finished_jobs",
+     "get_registry",
+     "get_scheduled_jobs",
+     "get_started_jobs",
+     "remove_from_registry"
+    ]
+   },
+   "imports": {
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "RegistryManager.__init__": [
    [
     [
@@ -1581,6 +3517,82 @@
   ]
  },
  "sqlery.core.result": {
+  "=analysis": {
+   "source": "8310674c725184ed6c2d1cbb5614226834c492fce3111fe8e538d639fb6d2097",
+   "stores": {
+    "": [
+     "AsyncResult",
+     "REVOKED_ERROR",
+     "TaskFailedError",
+     "TaskRevokedError",
+     "_READY_STATES",
+     "_REVOKED_ERRORS",
+     "_STATE_MAP",
+     "apply_async_job",
+     "deserialize_result",
+     "logger",
+     "revoke",
+     "serialize_result"
+    ],
+    "TaskRevokedError.": [],
+    "TaskFailedError.": [],
+    "AsyncResult.": [
+     "_MAX_RETRY_HOPS",
+     "_job",
+     "backend",
+     "error",
+     "exists",
+     "failed",
+     "get",
+     "output",
+     "ready",
+     "result",
+     "revoke",
+     "state",
+     "status",
+     "successful",
+     "traceback"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "json": [
+     "json",
+     null
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "AsyncResult._MAX_RETRY_HOPS": "1000",
   "AsyncResult.__init__": [
    [
@@ -1679,6 +3691,92 @@
   ]
  },
  "sqlery.core.retry": {
+  "=analysis": {
+   "source": "47e4abb8001150a382159a3a468fbb7c4092282430486b99141b32545c11c702",
+   "stores": {
+    "": [
+     "RETRY_PENDING",
+     "Retry",
+     "RetryPolicy",
+     "TaskContext",
+     "_global_jitter",
+     "_load_task",
+     "get_retry_policy",
+     "is_retry_pending",
+     "logger",
+     "pending_reason",
+     "policy_allows_retry",
+     "retry_budget_left",
+     "retry_countdown",
+     "retry_job_fields",
+     "settled_reason",
+     "shape_retry_delay"
+    ],
+    "Retry.": [],
+    "TaskContext.": [
+     "from_job",
+     "id",
+     "max_retries",
+     "meta",
+     "queue",
+     "request",
+     "retries",
+     "retry",
+     "task_path"
+    ],
+    "RetryPolicy.": [
+     "autoretry_for",
+     "backoff_max",
+     "jitter"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "RETRY_PENDING_PREFIX": [
+     "sqlery.contract.retry_policy",
+     "RETRY_PENDING_PREFIX"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "field": [
+     "dataclasses",
+     "field"
+    ],
+    "has_retry_budget": [
+     "sqlery.contract.retry_policy",
+     "has_retry_budget"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "random": [
+     "random",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "retry_delay_seconds": [
+     "sqlery.contract.retry_policy",
+     "retry_delay_seconds"
+    ],
+    "retry_is_pending": [
+     "sqlery.contract.retry_policy",
+     "retry_is_pending"
+    ]
+   }
+  },
   "RETRY_PENDING": "'retry_pending'",
   "Retry.__init__": [
    [
@@ -1745,6 +3843,152 @@
   ]
  },
  "sqlery.core.rotation": {
+  "=analysis": {
+   "source": "c3f47b7edbfd77d6c36e908d44fa05e78cc98944e86ec46df49da61e694660ef",
+   "stores": {
+    "": [
+     "Action",
+     "DEGRADED",
+     "DRAIN",
+     "GEN_SEQUENCE",
+     "GEN_SQL",
+     "IDLE",
+     "LOCK_SHARED_SQL",
+     "MAX_STEPS_PER_TICK",
+     "OK",
+     "RECLAIM",
+     "RECLAIM_TS_SEQUENCE",
+     "RETRY",
+     "ROTATION_LOCK_KEY",
+     "RotationConfig",
+     "RotationState",
+     "Rotator",
+     "SEQUENCE_PROBE_SQL",
+     "SLOT_COUNT",
+     "SLOT_DEFAULT",
+     "SQLSTATE_LOCK_NOT_AVAILABLE",
+     "STATUS_SQL",
+     "SWITCH",
+     "SWITCH_TS_SEQUENCE",
+     "SqlRotationIO",
+     "TRY_LOCK_SQL",
+     "TxFactory",
+     "UNKNOWN",
+     "WriterPlan",
+     "_PLACEHOLDER",
+     "_PROBE_RETRY_SECONDS",
+     "_ROW_COLUMNS",
+     "_SequenceProbe",
+     "_database_is_postgres",
+     "_move_sql",
+     "_probe",
+     "_state_sql",
+     "_truthy",
+     "_ts",
+     "assess_rotation",
+     "awriter_slot",
+     "check_rotation",
+     "config_from_getter",
+     "decide_rotation_step",
+     "default_io",
+     "django_tx",
+     "drop_rotation_ddl",
+     "is_lock_not_available",
+     "logger",
+     "partition_name",
+     "plan_writer",
+     "postgres_rotation_ddl",
+     "reset_probe",
+     "rotation_enabled",
+     "rotation_lag",
+     "run_rotation_tick",
+     "slot_for_generation",
+     "sqlalchemy_tx",
+     "status_from_row",
+     "writer_slot"
+    ],
+    "RotationConfig.": [
+     "drain_batch",
+     "enabled",
+     "interval",
+     "lag_degraded_seconds",
+     "lag_threshold"
+    ],
+    "WriterPlan.": [],
+    "_SequenceProbe.": [
+     "check"
+    ],
+    "RotationState.": [
+     "current",
+     "interval_elapsed",
+     "others",
+     "reclaim_lock",
+     "switch_lock"
+    ],
+    "Action.": [
+     "reason",
+     "slot"
+    ],
+    "SqlRotationIO.": [
+     "_read_state",
+     "drain",
+     "read_state",
+     "reclaim",
+     "status",
+     "switch"
+    ],
+    "Rotator.": [
+     "check_interval",
+     "tick"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Callable": [
+     "typing",
+     "Callable"
+    ],
+    "Iterator": [
+     "typing",
+     "Iterator"
+    ],
+    "JOB_READY": [
+     "sqlery.tables",
+     "JOB_READY"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "replace": [
+     "dataclasses",
+     "replace"
+    ],
+    "time": [
+     "time",
+     null
+    ]
+   }
+  },
   "Action.reason": "''",
   "Action.slot": "None",
   "DEGRADED": "'degraded'",
@@ -1850,6 +4094,100 @@
   ]
  },
  "sqlery.core.scheduler": {
+  "=analysis": {
+   "source": "b298efbd967b1a89cffaea50550ade389f0f254ccccac1a4012490c0c1d060a8",
+   "stores": {
+    "": [
+     "ADVISORY_LOCK_PROMOTE",
+     "Scheduler",
+     "_MAX_CLAMP_ITERATIONS",
+     "_NEUTRAL_BY_TYPE",
+     "_PROMOTION_LOOKAHEAD_SECONDS",
+     "_PSYCOPG_AVAILABLE",
+     "_is_undefined",
+     "_orm_column_defaults",
+     "_promotion_insert_parts",
+     "_quote_ident",
+     "_read_target_columns",
+     "logger",
+     "promote_due_scheduled_jobs"
+    ],
+    "Scheduler.": [
+     "_enqueue_for_scheduled_task",
+     "_get_jitter_seconds",
+     "calculate_next_run",
+     "delete_scheduled_task",
+     "get_scheduled_task",
+     "get_scheduled_tasks",
+     "maintain_ready_queue",
+     "register_scheduled_task",
+     "run_due_tasks",
+     "update_scheduled_task"
+    ]
+   },
+   "imports": {
+    "Throttle": [
+     "sqlery.core.ready",
+     "Throttle"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "is_django_mode": [
+     "sqlery.compat",
+     "is_django_mode"
+    ],
+    "json": [
+     "json",
+     null
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "next_cron_occurrence": [
+     "sqlery.crontab",
+     "next_cron_occurrence"
+    ],
+    "pgsql": [
+     "psycopg",
+     "sql"
+    ],
+    "psycopg": [
+     "psycopg",
+     null
+    ],
+    "random": [
+     "random",
+     null
+    ],
+    "rotation": [
+     "sqlery.core",
+     "rotation"
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ]
+   }
+  },
   "ADVISORY_LOCK_PROMOTE": "6003663638845607757",
   "Scheduler.__init__": [
    [
@@ -1957,6 +4295,29 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.core.security": {
+  "=analysis": {
+   "source": "77c35b84dee8b2b559a5822ee7b9b5865f164f301ff9c2fd30a2278b30d52640",
+   "stores": {
+    "": [
+     "TaskModuleNotAllowed",
+     "check_task_module_allowed",
+     "is_production_env",
+     "logger",
+     "warn_if_unconfigured"
+    ],
+    "TaskModuleNotAllowed.": []
+   },
+   "imports": {
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ]
+   }
+  },
   "is_production_env": [
    [
     [
@@ -1972,10 +4333,70 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.core.sqltypes": {
+  "=analysis": {
+   "source": "43bf12739afc7397eeb9de72cb860e4c044afce3a6b7c15cb06370197d14a407",
+   "stores": {
+    "": [
+     "UTCDateTime"
+    ],
+    "UTCDateTime.": [
+     "cache_ok",
+     "impl",
+     "process_bind_param",
+     "process_result_value"
+    ]
+   },
+   "imports": {
+    "DateTime": [
+     "sqlalchemy",
+     "DateTime"
+    ],
+    "TypeDecorator": [
+     "sqlalchemy.types",
+     "TypeDecorator"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ]
+   }
+  },
   "UTCDateTime.cache_ok": "True",
   "UTCDateTime.impl": "<sqlalchemy.sql.sqltypes.DateTime>"
  },
  "sqlery.core.tag_limits": {
+  "=analysis": {
+   "source": "a4828803a0b3d9d7695aa10f5e1302e9d2bd784f0f1d2b095ec2f77b760f9268",
+   "stores": {
+    "": [
+     "delete_tag_concurrency_limit",
+     "get_tag_concurrency_limits",
+     "set_tag_concurrency_limit"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "effective_tag_limits": [
+     "sqlery.contract.tag_limits",
+     "effective_tag_limits"
+    ],
+    "tag_limit_is_valid": [
+     "sqlery.contract.tag_limits",
+     "tag_limit_is_valid"
+    ]
+   }
+  },
   "delete_tag_concurrency_limit": [
    [
     [
@@ -2014,6 +4435,60 @@
   ]
  },
  "sqlery.core.utils": {
+  "=analysis": {
+   "source": "f888b48a9544304776d78a09b92760a42e16a28207bc530f8aa33f8c7c21e91d",
+   "stores": {
+    "": [
+     "calculate_next_run",
+     "calculate_rate_limit_seconds",
+     "describe_task_args",
+     "get_rate_limit_description",
+     "import_task",
+     "parse_rate_limit",
+     "reject_unawaited_coroutine",
+     "storable_text",
+     "validate_cron_expression"
+    ]
+   },
+   "imports": {
+    "InvalidExpression": [
+     "sqlery.crontab",
+     "InvalidExpression"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "dt_timezone": [
+     "datetime",
+     "timezone"
+    ],
+    "import_module": [
+     "importlib",
+     "import_module"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "next_cron_occurrence": [
+     "sqlery.crontab",
+     "next_cron_occurrence"
+    ],
+    "parse_cron_string": [
+     "sqlery.crontab",
+     "parse_cron_string"
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ]
+   }
+  },
   "calculate_next_run": [
    [
     [
@@ -2028,6 +4503,421 @@
   ]
  },
  "sqlery.core.worker": {
+  "=analysis": {
+   "source": "4f5e5291cf6df722f7de63dafcc8c323cd75051379de3e41df8c7ad53d9fa484",
+   "stores": {
+    "": [
+     "JobExecutor",
+     "UnpersistedOutcome",
+     "Worker",
+     "WorkerProcess",
+     "_ORPHANED_LISTEN_CONNS",
+     "_PoolChild",
+     "_current_job_var",
+     "_disarm_alarm",
+     "_pg_notify_import_ok",
+     "_psycopg_available",
+     "_wait_readable",
+     "compute_retry_delay",
+     "finish_pool_job",
+     "logger"
+    ],
+    "UnpersistedOutcome.": [
+     "attempt",
+     "countdown",
+     "error",
+     "expected_version",
+     "output",
+     "traceback",
+     "will_retry"
+    ],
+    "JobExecutor.": [
+     "_finish_retry_bookkeeping",
+     "_hand_over",
+     "_import_task",
+     "_kill_worker_process",
+     "_mark_failed",
+     "_reaped",
+     "_reset_db_connections",
+     "_retry_delay",
+     "_retry_job",
+     "_should_retry",
+     "can_execute_job",
+     "cleanup_stale_jobs",
+     "execute_job",
+     "execute_job_in_child",
+     "persist_outcome",
+     "recover_lost_retries",
+     "run_job_in_child"
+    ],
+    "_PoolChild.": [
+     "reaped",
+     "recycling"
+    ],
+    "WorkerProcess.": [
+     "FRESH_CONN_WAIT_SECONDS",
+     "POOL_CHILD_STOP_SECONDS",
+     "SHUTDOWN_RECONNECT_ATTEMPTS",
+     "WAIT_SPURIOUS_MAX",
+     "WAIT_TICK_MAX",
+     "WAIT_TICK_MIN",
+     "_CLAIM_RETRIES",
+     "_CLAIM_RETRY_BASE",
+     "_LISTEN_RETRY_SECONDS",
+     "_await_child",
+     "_check_heartbeat",
+     "_claim_retry_delay",
+     "_close_listen_conn",
+     "_ensure_pool_child",
+     "_execute_claimed",
+     "_fork_and_execute",
+     "_heartbeat",
+     "_idle_housekeeping",
+     "_idle_tick",
+     "_idle_timeout",
+     "_kill_child",
+     "_lazy_open_listen_conn",
+     "_may_claim",
+     "_maybe_recover_lost_retries",
+     "_maybe_run_maintenance",
+     "_open_listen_conn",
+     "_orphan_listen_conn",
+     "_poll_forked_child",
+     "_poll_pool_child",
+     "_pool_child_alive",
+     "_pool_child_main",
+     "_prefork_execute",
+     "_ready_work_remains",
+     "_receive_handed_over",
+     "_record_child_pid",
+     "_refresh_idle_delay",
+     "_scheduler_election_step",
+     "_scheduler_recheck_interval",
+     "_sleep_unless_shutdown",
+     "_stop_pool_child",
+     "_tick_due",
+     "_tick_interval",
+     "_wait_for_database",
+     "_wait_for_notify",
+     "_with_reconnect",
+     "run"
+    ]
+   },
+   "imports": {
+    "ALIVE_TIMEOUT_DEFAULT": [
+     "sqlery.contract.config",
+     "ALIVE_TIMEOUT_DEFAULT"
+    ],
+    "ForkSafeExecutor": [
+     "sqlery.core.fork_safety",
+     "ForkSafeExecutor"
+    ],
+    "HEARTBEAT_INTERVAL_DEFAULT": [
+     "sqlery.contract.config",
+     "HEARTBEAT_INTERVAL_DEFAULT"
+    ],
+    "JobFencingError": [
+     "sqlery.compat",
+     "JobFencingError"
+    ],
+    "POOL_FORK": [
+     "sqlery.core.pool",
+     "POOL_FORK"
+    ],
+    "POOL_PREFORK": [
+     "sqlery.core.pool",
+     "POOL_PREFORK"
+    ],
+    "REVOKED_ERROR": [
+     "sqlery.core.result",
+     "REVOKED_ERROR"
+    ],
+    "Scheduler": [
+     "sqlery.core.scheduler",
+     "Scheduler"
+    ],
+    "_psycopg": [
+     "psycopg",
+     null
+    ],
+    "_psycopg_sql": [
+     "psycopg.sql",
+     null
+    ],
+    "attempt_kwargs": [
+     "sqlery.core.attempts",
+     "attempt_kwargs"
+    ],
+    "attempt_of": [
+     "sqlery.core.attempts",
+     "attempt_of"
+    ],
+    "check_liveness_config": [
+     "sqlery.core.liveness",
+     "check_liveness_config"
+    ],
+    "check_task_module_allowed": [
+     "sqlery.core.security",
+     "check_task_module_allowed"
+    ],
+    "configure_connection_resilience": [
+     "sqlery.core.db_resilience",
+     "configure_connection_resilience"
+    ],
+    "connections": [
+     "django.db",
+     "connections"
+    ],
+    "contextvars": [
+     "contextvars",
+     null
+    ],
+    "dataclass": [
+     "dataclasses",
+     "dataclass"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "db_refresh_due": [
+     "sqlery.core.pool",
+     "db_refresh_due"
+    ],
+    "describe_connect_error": [
+     "sqlery.core.pg_notify",
+     "describe_connect_error"
+    ],
+    "describe_task_args": [
+     "sqlery.core.utils",
+     "describe_task_args"
+    ],
+    "discard_connections": [
+     "sqlery.core.db_resilience",
+     "discard_connections"
+    ],
+    "django_pg_dsn": [
+     "sqlery.core.pg_notify",
+     "django_pg_dsn"
+    ],
+    "encode_frame": [
+     "sqlery.core.pool",
+     "encode_frame"
+    ],
+    "errno": [
+     "errno",
+     null
+    ],
+    "finish_job_sessions": [
+     "sqlery.core.session_reset",
+     "finish_job_sessions"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "import_task": [
+     "sqlery.core.utils",
+     "import_task"
+    ],
+    "initialize": [
+     "sqlery.compat",
+     "initialize"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "invoke_task": [
+     "sqlery.core.execution",
+     "invoke_task"
+    ],
+    "is_connection_lost": [
+     "sqlery.core.db_resilience",
+     "is_connection_lost"
+    ],
+    "is_standalone_mode": [
+     "sqlery.compat",
+     "is_standalone_mode"
+    ],
+    "job_kwargs": [
+     "sqlery.core.attempts",
+     "job_kwargs"
+    ],
+    "json": [
+     "json",
+     null
+    ],
+    "lease_holder": [
+     "sqlery.contract",
+     "lease_holder"
+    ],
+    "libpq_url": [
+     "sqlery.core.pg_notify",
+     "libpq_url"
+    ],
+    "load_pool_settings": [
+     "sqlery.core.pool",
+     "load_pool_settings"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "maintenance": [
+     "sqlery.core",
+     "maintenance"
+    ],
+    "max_rss_kib": [
+     "sqlery.core.pool",
+     "max_rss_kib"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "pending_reason": [
+     "sqlery.core.retry",
+     "pending_reason"
+    ],
+    "ping_db_connections": [
+     "sqlery.core.pool",
+     "ping_db_connections"
+    ],
+    "policy_allows_retry": [
+     "sqlery.core.retry",
+     "policy_allows_retry"
+    ],
+    "probe_database": [
+     "sqlery.core.db_resilience",
+     "probe_database"
+    ],
+    "random": [
+     "random",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ],
+    "read_frame": [
+     "sqlery.core.pool",
+     "read_frame"
+    ],
+    "reconnect_backoff_settings": [
+     "sqlery.core.db_resilience",
+     "reconnect_backoff_settings"
+    ],
+    "reconnect_delay": [
+     "sqlery.core.db_resilience",
+     "reconnect_delay"
+    ],
+    "refresh_db_connections": [
+     "sqlery.core.pool",
+     "refresh_db_connections"
+    ],
+    "require_attempt_table": [
+     "sqlery.core.attempts",
+     "require_attempt_table"
+    ],
+    "require_history_table": [
+     "sqlery.core.history",
+     "require_history_table"
+    ],
+    "require_ready_tables": [
+     "sqlery.core.ready",
+     "require_ready_tables"
+    ],
+    "retry_budget_left": [
+     "sqlery.core.retry",
+     "retry_budget_left"
+    ],
+    "retry_countdown": [
+     "sqlery.core.retry",
+     "retry_countdown"
+    ],
+    "run_failure_callback": [
+     "sqlery.core.execution",
+     "run_failure_callback"
+    ],
+    "run_success_callback": [
+     "sqlery.core.execution",
+     "run_success_callback"
+    ],
+    "sanitize_queue_name_to_channel": [
+     "sqlery.core.pg_notify",
+     "sanitize_queue_name_to_channel"
+    ],
+    "select": [
+     "select",
+     null
+    ],
+    "serialize_result": [
+     "sqlery.core.result",
+     "serialize_result"
+    ],
+    "shape_retry_delay": [
+     "sqlery.core.retry",
+     "shape_retry_delay"
+    ],
+    "should_recycle": [
+     "sqlery.core.pool",
+     "should_recycle"
+    ],
+    "signal": [
+     "signal",
+     null
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "sys": [
+     "sys",
+     null
+    ],
+    "task_retry": [
+     "sqlery.core.signals",
+     "task_retry"
+    ],
+    "tb": [
+     "traceback",
+     null
+    ],
+    "threading": [
+     "threading",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ],
+    "warn_if_unconfigured": [
+     "sqlery.core.security",
+     "warn_if_unconfigured"
+    ],
+    "worker_contract": [
+     "sqlery.contract",
+     "worker"
+    ],
+    "write_all": [
+     "sqlery.core.pool",
+     "write_all"
+    ]
+   }
+  },
   "JobExecutor.__init__": [
    [
     [
@@ -2194,6 +5084,136 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.core.worker_pool": {
+  "=analysis": {
+   "source": "6af39bfdc0811dc942b13b85f6d982a779d33248f5380bdc0d919efff0337ffb",
+   "stores": {
+    "": [
+     "WORKER_QUEUES_ENV",
+     "WorkerPoolManager",
+     "logger"
+    ],
+    "WorkerPoolManager.": [
+     "_get_log_dir",
+     "_get_node_id",
+     "_kill_job_child",
+     "_kill_worker_process",
+     "_pid_exists",
+     "_process_gone",
+     "cleanup_dead_workers",
+     "close",
+     "count_active_workers",
+     "detect_and_fix_irregularities",
+     "ensure_workers",
+     "get_status",
+     "reap_children",
+     "spawn_worker",
+     "started_pids",
+     "stop_all_workers"
+    ]
+   },
+   "imports": {
+    "ALIVE_TIMEOUT_DEFAULT": [
+     "sqlery.contract.config",
+     "ALIVE_TIMEOUT_DEFAULT"
+    ],
+    "Path": [
+     "pathlib",
+     "Path"
+    ],
+    "START_FORK": [
+     "sqlery.core.launcher",
+     "START_FORK"
+    ],
+    "WorkerLauncher": [
+     "sqlery.core.launcher",
+     "WorkerLauncher"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "dead_worker_reaper": [
+     "sqlery.contract",
+     "dead_worker_reaper"
+    ],
+    "django_settings": [
+     "django.conf",
+     "settings"
+    ],
+    "get_backend": [
+     "sqlery.compat",
+     "get_backend"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "is_debug_mode": [
+     "sqlery.core.log_config",
+     "is_debug_mode"
+    ],
+    "is_django_mode": [
+     "sqlery.compat",
+     "is_django_mode"
+    ],
+    "isoparse": [
+     "dateutil.parser",
+     "isoparse"
+    ],
+    "json": [
+     "json",
+     null
+    ],
+    "liveness": [
+     "sqlery.core",
+     "liveness"
+    ],
+    "load_start_method": [
+     "sqlery.core.launcher",
+     "load_start_method"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "signal": [
+     "signal",
+     null
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "subprocess": [
+     "subprocess",
+     null
+    ],
+    "sys": [
+     "sys",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "datetime",
+     "timezone"
+    ],
+    "zombie_sweep": [
+     "sqlery.contract",
+     "zombie_sweep"
+    ]
+   }
+  },
   "WORKER_QUEUES_ENV": "'SQLERY_WORKER_QUEUES'",
   "WorkerPoolManager.__init__": [
    [
@@ -2222,6 +5242,45 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.crontab": {
+  "=analysis": {
+   "source": "a7dc1b81f5eb8d44ae827558076dbeb2491fcd451d05641976eb01b67c29f769",
+   "stores": {
+    "": [
+     "Crontab",
+     "InvalidExpression",
+     "MACROS",
+     "_day_of_week_to_cron",
+     "_expression_to_list",
+     "_try_int",
+     "next_cron_occurrence",
+     "parse_cron_string"
+    ],
+    "InvalidExpression.": [],
+    "Crontab.": [
+     "date_times",
+     "dates",
+     "next_from"
+    ]
+   },
+   "imports": {
+    "Iterator": [
+     "collections.abc",
+     "Iterator"
+    ],
+    "calendar": [
+     "calendar",
+     null
+    ],
+    "dataclasses": [
+     "dataclasses",
+     null
+    ],
+    "datetime": [
+     "datetime",
+     null
+    ]
+   }
+  },
   "Crontab.date_times": [
    [
     [
@@ -2286,6 +5345,325 @@
   ]
  },
  "sqlery.django_sqlery.backend": {
+  "=analysis": {
+   "source": "420b24e2fb54a805618942caa93aa1b761a1b4cee2669aa8eaa438af2f3a280e",
+   "stores": {
+    "": [
+     "CLEANUP_BATCH_SIZE",
+     "DjangoBackend",
+     "FINISHED_STATUSES",
+     "_BEAT",
+     "_BEATS",
+     "_EPHEMERAL_CLAIMER_PREFIXES",
+     "aware_or_none",
+     "logger"
+    ],
+    "DjangoBackend.": [
+     "_already_finished",
+     "_attempt_worker_id",
+     "_auto_register_worker",
+     "_claim_one_lease",
+     "_count_with_tag",
+     "_delete_history_batch",
+     "_failed_job",
+     "_jobs_of_entries",
+     "_partitioned_pg",
+     "_prune_attempts_without_history",
+     "_ready_page",
+     "_resolve_worker",
+     "abandon_attempts",
+     "acquire_tag_locks",
+     "add_job_to_registry",
+     "advance_scheduled_task_if_due",
+     "atomic_claim_job",
+     "attempt_table_exists",
+     "block_job",
+     "cancel_job",
+     "cascade_ancestor_status",
+     "claim_due_scheduled_task",
+     "claim_job",
+     "claim_job_by_id",
+     "claim_marks_worker_busy",
+     "claim_queue_leases",
+     "cleanup_jobs",
+     "cleanup_jobs_by_count",
+     "cleanup_registry",
+     "count_abandoned_attempts",
+     "count_jobs",
+     "count_running_with_tag",
+     "count_started_with_tag_since",
+     "create_job",
+     "create_scheduled_task",
+     "delete_result_cache",
+     "delete_scheduled_task",
+     "delete_tag_concurrency_limit",
+     "delete_worker_registration",
+     "expire_queued_job",
+     "fail_zombie_job",
+     "get_claimable_jobs",
+     "get_database_stats",
+     "get_due_scheduled_tasks",
+     "get_expired_ttl_jobs",
+     "get_job_by_id",
+     "get_jobs",
+     "get_jobs_pending_retry",
+     "get_latest_retry",
+     "get_open_attempts",
+     "get_queue_stats",
+     "get_raw_cursor",
+     "get_registry_jobs",
+     "get_result_cache",
+     "get_running_jobs",
+     "get_running_jobs_for_liveness",
+     "get_scheduled_task",
+     "get_scheduled_tasks",
+     "get_staged_jobs",
+     "get_tag_concurrency_limits",
+     "get_worker_heartbeats",
+     "get_worker_paused_until",
+     "has_claimable_ready",
+     "has_pending_job_for_scheduled_task",
+     "has_running_jobs_in_queue",
+     "history_table_exists",
+     "idle_transaction",
+     "is_job_revoke_requested",
+     "is_worker_paused",
+     "maintain_ready_queue",
+     "mark_job_archived",
+     "mark_job_failed",
+     "mark_job_success",
+     "next_due_delay",
+     "next_scheduled_run_at",
+     "queue_lock_holders",
+     "raw_cursor",
+     "ready_tables_exist",
+     "refresh_worker_heartbeat",
+     "release_claimed_job",
+     "release_dependents",
+     "release_job",
+     "release_queue_leases",
+     "remove_job_from_registry",
+     "renew_queue_leases",
+     "request_job_revoke",
+     "retry_failed_jobs",
+     "save_job_checkpoint",
+     "set_result_cache",
+     "set_tag_concurrency_limit",
+     "settle_retry_pending",
+     "update_job_child_pid",
+     "update_scheduled_task",
+     "update_scheduled_task_next_run",
+     "update_worker_heartbeat",
+     "vacuum_database"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "AttemptInfo": [
+     "sqlery.core.attempts",
+     "AttemptInfo"
+    ],
+    "ConcurrentModificationError": [
+     "sqlery.django_sqlery.models",
+     "ConcurrentModificationError"
+    ],
+    "Count": [
+     "django.db.models",
+     "Count"
+    ],
+    "DaemonLease": [
+     "sqlery.django_sqlery.models",
+     "DaemonLease"
+    ],
+    "DatabaseBackend": [
+     "sqlery.compat",
+     "DatabaseBackend"
+    ],
+    "IntegrityError": [
+     "django.db",
+     "IntegrityError"
+    ],
+    "JobAll": [
+     "sqlery.django_sqlery.models",
+     "JobAll"
+    ],
+    "JobAttempt": [
+     "sqlery.django_sqlery.models",
+     "JobAttempt"
+    ],
+    "JobBlocked": [
+     "sqlery.django_sqlery.models",
+     "JobBlocked"
+    ],
+    "JobFencingError": [
+     "sqlery.compat",
+     "JobFencingError"
+    ],
+    "JobHistory": [
+     "sqlery.django_sqlery.models",
+     "JobHistory"
+    ],
+    "JobReady": [
+     "sqlery.django_sqlery.models",
+     "JobReady"
+    ],
+    "JobRegistry": [
+     "sqlery.django_sqlery.models",
+     "JobRegistry"
+    ],
+    "OUTCOME_ABANDONED": [
+     "sqlery.core.attempts",
+     "OUTCOME_ABANDONED"
+    ],
+    "OUTCOME_SUCCESS": [
+     "sqlery.core.attempts",
+     "OUTCOME_SUCCESS"
+    ],
+    "Q": [
+     "django.db.models",
+     "Q"
+    ],
+    "QueuedJob": [
+     "sqlery.django_sqlery.models",
+     "QueuedJob"
+    ],
+    "ScheduledJob": [
+     "sqlery.django_sqlery.models",
+     "ScheduledJob"
+    ],
+    "ScheduledTask": [
+     "sqlery.django_sqlery.models",
+     "ScheduledTask"
+    ],
+    "TagLock": [
+     "sqlery.django_sqlery.models",
+     "TagLock"
+    ],
+    "Worker": [
+     "sqlery.django_sqlery.models",
+     "Worker"
+    ],
+    "_notify_queue_django": [
+     "sqlery.core.pg_notify",
+     "notify_queue_django"
+    ],
+    "_partitioning": [
+     "sqlery.core",
+     "partitioning"
+    ],
+    "assert_in_atomic_block": [
+     "sqlery.django_sqlery.db_compat",
+     "assert_in_atomic_block"
+    ],
+    "atomic_claim_job_queryset": [
+     "sqlery.django_sqlery.db_compat",
+     "atomic_claim_job_queryset"
+    ],
+    "claim_next_job_with_queue_priority": [
+     "sqlery.core.claiming",
+     "claim_next_job_with_queue_priority"
+    ],
+    "connection": [
+     "django.db",
+     "connection"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "db_contract": [
+     "sqlery.contract",
+     "database"
+    ],
+    "db_models": [
+     "django.db",
+     "models"
+    ],
+    "get_setting": [
+     "sqlery.django_sqlery.settings",
+     "get_setting"
+    ],
+    "history": [
+     "sqlery.django_sqlery",
+     "history"
+    ],
+    "history_core": [
+     "sqlery.core",
+     "history"
+    ],
+    "is_sqlite": [
+     "sqlery.django_sqlery.db_compat",
+     "is_sqlite"
+    ],
+    "judge_claim": [
+     "sqlery.django_sqlery.db_compat",
+     "judge_claim"
+    ],
+    "lean": [
+     "sqlery.django_sqlery",
+     "lean"
+    ],
+    "lock_unclaimed": [
+     "sqlery.django_sqlery.db_compat",
+     "lock_unclaimed"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "ready": [
+     "sqlery.django_sqlery",
+     "ready"
+    ],
+    "retry_on_db_error": [
+     "sqlery.core.db_resilience",
+     "retry_on_db_error"
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "threading": [
+     "threading",
+     null
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ],
+    "uuid": [
+     "uuid",
+     null
+    ],
+    "write_atomic": [
+     "sqlery.django_sqlery.db_compat",
+     "write_atomic"
+    ]
+   }
+  },
   "CLEANUP_BATCH_SIZE": "500",
   "DjangoBackend._claim_one_lease": [
    [
@@ -2828,6 +6206,71 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.django_sqlery.cleanup": {
+  "=analysis": {
+   "source": "b5737f7d190873e2bb25f89c446fb7a5da0c3fdaf7025bec917fc96833a57467",
+   "stores": {
+    "": [
+     "BATCH_SIZE",
+     "CleanupManager",
+     "_delete_history"
+    ],
+    "CleanupManager.": [
+     "auto_cleanup",
+     "cleanup_by_count",
+     "cleanup_old_jobs",
+     "cleanup_old_registries",
+     "cleanup_per_job_ttl",
+     "get_database_stats",
+     "vacuum_database"
+    ]
+   },
+   "imports": {
+    "Count": [
+     "django.db.models",
+     "Count"
+    ],
+    "DaemonCommand": [
+     "sqlery.django_sqlery.models",
+     "DaemonCommand"
+    ],
+    "JobAll": [
+     "sqlery.django_sqlery.models",
+     "JobAll"
+    ],
+    "JobHistory": [
+     "sqlery.django_sqlery.models",
+     "JobHistory"
+    ],
+    "JobRegistry": [
+     "sqlery.django_sqlery.models",
+     "JobRegistry"
+    ],
+    "Sum": [
+     "django.db.models",
+     "Sum"
+    ],
+    "connection": [
+     "django.db",
+     "connection"
+    ],
+    "get_setting": [
+     "sqlery.django_sqlery.settings",
+     "get_setting"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ]
+   }
+  },
   "BATCH_SIZE": "500",
   "CleanupManager.auto_cleanup": [
    [
@@ -2897,6 +6340,34 @@
   ]
  },
  "sqlery.django_sqlery.config": {
+  "=analysis": {
+   "source": "0e11c8424ed9cc814b22484a55bb360c545c8fc8aae846aa3c8fe3bd488ec650",
+   "stores": {
+    "": [
+     "DjangoConfig"
+    ],
+    "DjangoConfig.": [
+     "_settings",
+     "all",
+     "get",
+     "set"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Config": [
+     "sqlery.compat",
+     "Config"
+    ],
+    "settings": [
+     "django.conf",
+     "settings"
+    ]
+   }
+  },
   "DjangoConfig.get": [
    [
     [
@@ -2911,6 +6382,59 @@
   ]
  },
  "sqlery.django_sqlery.db_compat": {
+  "=analysis": {
+   "source": "222a610ff5b10d7de8949005cb4faae1802c18ef118ddb6f36ea53401f507f79",
+   "stores": {
+    "": [
+     "_claim_fenced",
+     "assert_in_atomic_block",
+     "atomic_claim_job",
+     "atomic_claim_job_postgres",
+     "atomic_claim_job_queryset",
+     "atomic_claim_job_sqlite",
+     "execute_rds_data_api_query",
+     "get_boto3_rds_client",
+     "get_database_vendor",
+     "is_postgresql",
+     "is_sqlite",
+     "is_using_rds_data_api",
+     "judge_claim",
+     "lock_unclaimed",
+     "logger",
+     "write_atomic"
+    ]
+   },
+   "imports": {
+    "boto3": [
+     "boto3",
+     null
+    ],
+    "connection": [
+     "django.db",
+     "connection"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "get_setting": [
+     "sqlery.django_sqlery.settings",
+     "get_setting"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ]
+   }
+  },
   "execute_rds_data_api_query": [
    [
     [
@@ -2945,6 +6469,69 @@
   ]
  },
  "sqlery.django_sqlery.history": {
+  "=analysis": {
+   "source": "69dc05dc04e0a0d827c7a505a4005566d60c4614259c53f37ebe7ce6ae19921d",
+   "stores": {
+    "": [
+     "_expr",
+     "_models",
+     "_move_statements",
+     "_prep",
+     "find",
+     "get",
+     "insert_finished",
+     "latest_retry",
+     "live_columns",
+     "logger",
+     "move",
+     "move_current",
+     "settle",
+     "settle_finished"
+    ]
+   },
+   "imports": {
+    "TERMINAL_STATUSES": [
+     "sqlery.core.history",
+     "TERMINAL_STATUSES"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "connection": [
+     "django.db",
+     "connection"
+    ],
+    "history_core": [
+     "sqlery.core",
+     "history"
+    ],
+    "lean": [
+     "sqlery.django_sqlery",
+     "lean"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ],
+    "write_atomic": [
+     "sqlery.django_sqlery.db_compat",
+     "write_atomic"
+    ]
+   }
+  },
   "logger": "<logging.Logger>",
   "move": [
    [
@@ -3001,6 +6588,83 @@
   ]
  },
  "sqlery.django_sqlery.lean": {
+  "=analysis": {
+   "source": "7df86c8e582e87ba3cb6b10660cb51beea86c4c903febc7c29ccd8c13f3f8b2f",
+   "stores": {
+    "": [
+     "_BIGGEST",
+     "_FROM_ATTEMPT",
+     "_MODELS",
+     "_OUTCOMES",
+     "_RAN",
+     "_connection",
+     "_convert",
+     "_converters",
+     "_encoders",
+     "_field_converters",
+     "_read",
+     "_run",
+     "_standard_columns",
+     "_statement",
+     "_statements",
+     "_text",
+     "execute",
+     "finish_queries",
+     "finish_statements",
+     "first",
+     "insert",
+     "objects",
+     "observed",
+     "rows"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Statement": [
+     "sqlery.sql",
+     "Statement"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "apps": [
+     "django.apps",
+     "apps"
+    ],
+    "available": [
+     "sqlery.sql",
+     "available"
+    ],
+    "catalogue": [
+     "sqlery.sql",
+     "catalogue"
+    ],
+    "connections": [
+     "django.db",
+     "connections"
+    ],
+    "lru_cache": [
+     "functools",
+     "lru_cache"
+    ],
+    "router": [
+     "django.db",
+     "router"
+    ],
+    "signals": [
+     "django.db.models",
+     "signals"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ]
+   }
+  },
   "_BIGGEST": "9223372036854775807",
   "_FROM_ATTEMPT": "set('child_pid', 'started_at', 'worker_id', 'worker_pid')",
   "_MODELS": "dict('queued_job': 'QueuedJob', 'job_history': 'JobHistory', 'job_all': 'JobAll', 'job_ready': 'JobReady', 'job_attempt': 'JobAttempt', 'worker': 'Worker', 'tag_lock': 'TagLock')",
@@ -3045,6 +6709,530 @@
   ]
  },
  "sqlery.django_sqlery.models": {
+  "=analysis": {
+   "source": "ad260d67b1ca69dd365c19c6a4deb76640c5730506a8331d954144dd1a03e912",
+   "stores": {
+    "": [
+     "ConcurrentModificationError",
+     "DaemonCommand",
+     "DaemonLease",
+     "INTERVAL_UNIT_CHOICES",
+     "JobAll",
+     "JobAttempt",
+     "JobBlocked",
+     "JobHistory",
+     "JobReady",
+     "JobRegistry",
+     "QueuedJob",
+     "QueuedJobQuerySet",
+     "RELEASED_WORKER_FIELDS",
+     "ResultCache",
+     "SCHEDULE_TYPE_CHOICES",
+     "ScheduledJob",
+     "ScheduledTask",
+     "ScheduledTaskManager",
+     "TERMINAL_STATUSES",
+     "TagLock",
+     "TaskExecution",
+     "Worker",
+     "_HistoryMeta",
+     "_InsertOnly",
+     "_JobAllMeta",
+     "_JobRowMixin",
+     "_ReadOnlyView",
+     "_attempt_outcome_check",
+     "_generate_job_id",
+     "_is_retry_marker",
+     "_job_row_fields",
+     "_open_attempt_exists",
+     "cleanup_eventbridge_rule",
+     "logger"
+    ],
+    "ConcurrentModificationError.": [],
+    "ScheduledTaskManager.": [
+     "get_by_natural_key"
+    ],
+    "ScheduledTask.": [
+     "Meta",
+     "_calculate_next_run",
+     "_sync_eventbridge_rule",
+     "all_jobs",
+     "clean",
+     "created_at",
+     "cron_expression",
+     "enabled",
+     "get_interval_seconds",
+     "get_kwargs_dict",
+     "interval",
+     "interval_unit",
+     "last_run_at",
+     "name",
+     "natural_key",
+     "next_run_at",
+     "objects",
+     "priority",
+     "queue_name",
+     "recent_jobs",
+     "repeat",
+     "save",
+     "schedule_display",
+     "schedule_type",
+     "scheduled_time",
+     "task_kwargs",
+     "task_path",
+     "updated_at"
+    ],
+    "ScheduledTask.Meta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "QueuedJobQuerySet.": [
+     "_READY_FIELDS",
+     "_update_to_terminal",
+     "fail_running",
+     "list_shown",
+     "running",
+     "update",
+     "update_in_place",
+     "waiting"
+    ],
+    "QueuedJob.": [
+     "Meta",
+     "STATUS_CHOICES",
+     "_DERIVED_FIELDS",
+     "_READY_RELEVANT",
+     "_attempt_columns",
+     "_awaits_webhook",
+     "_close_attempt",
+     "_forget_running",
+     "_record_final",
+     "_record_run",
+     "_release_worker",
+     "_save_row",
+     "_save_terminal",
+     "allow_parallel",
+     "calculate_retry_delay",
+     "check_dependencies_met",
+     "child_pid",
+     "created_at",
+     "delete",
+     "dependencies",
+     "duration_seconds",
+     "error",
+     "fail_dependent_jobs",
+     "failure_ttl",
+     "finished_at",
+     "force_stop",
+     "get_by_name",
+     "get_status",
+     "hide_running",
+     "id",
+     "job_name",
+     "kwargs",
+     "mark_failed",
+     "mark_running",
+     "mark_success",
+     "max_retries",
+     "meta",
+     "objects",
+     "on_failure_path",
+     "on_success_path",
+     "open_attempt",
+     "output",
+     "parent_job_id",
+     "pk",
+     "priority",
+     "queue_name",
+     "refresh_from_db",
+     "refresh_meta",
+     "result_ttl",
+     "retry_backoff",
+     "retry_count",
+     "retry_intervals",
+     "runs",
+     "save",
+     "save_meta",
+     "scheduled_at",
+     "scheduled_task",
+     "settle_finished",
+     "should_retry",
+     "show_running",
+     "started_at",
+     "status",
+     "tags",
+     "task_path",
+     "termination_reason",
+     "then",
+     "timeout_seconds",
+     "traceback",
+     "ttl",
+     "version",
+     "webhook_events",
+     "webhook_max_retries",
+     "webhook_retries",
+     "webhook_status",
+     "webhook_url",
+     "worker",
+     "worker_pid"
+    ],
+    "QueuedJob.Meta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "JobRegistry.": [
+     "Meta",
+     "REGISTRY_TYPES",
+     "entered_at",
+     "exited_at",
+     "job_id",
+     "metadata",
+     "registry_type"
+    ],
+    "JobRegistry.Meta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name_plural"
+    ],
+    "Worker.": [
+     "Meta",
+     "STATUS_CHOICES",
+     "current_job_id",
+     "friendly_name",
+     "id",
+     "is_alive",
+     "jobs_processed",
+     "last_heartbeat",
+     "node_id",
+     "paused_until",
+     "pid",
+     "queues",
+     "save",
+     "started_at",
+     "status",
+     "total_busy_seconds"
+    ],
+    "Worker.Meta.": [
+     "constraints",
+     "db_table",
+     "indexes",
+     "ordering"
+    ],
+    "DaemonCommand.": [
+     "COMMAND_CHOICES",
+     "Meta",
+     "STATUS_CHOICES",
+     "command",
+     "created_at",
+     "payload",
+     "processed_at",
+     "result",
+     "status"
+    ],
+    "DaemonCommand.Meta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "TagLock.": [
+     "Meta",
+     "concurrency_limit",
+     "tag"
+    ],
+    "TagLock.Meta.": [
+     "db_table",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "ResultCache.": [
+     "Meta",
+     "cache_key",
+     "created_at",
+     "expires_at",
+     "output",
+     "task_path"
+    ],
+    "ResultCache.Meta.": [
+     "db_table",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "DaemonLease.": [
+     "Meta",
+     "acquired_at",
+     "daemon_id",
+     "expires_at",
+     "node_id",
+     "pid",
+     "queue_name"
+    ],
+    "DaemonLease.Meta.": [
+     "db_table",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "ScheduledJob.": [
+     "Meta",
+     "created_at",
+     "id",
+     "max_retries",
+     "payload",
+     "priority",
+     "queue_name",
+     "scheduled_at",
+     "task_path"
+    ],
+    "ScheduledJob.Meta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "JobAttempt.": [
+     "Meta",
+     "child_pid",
+     "claimed_at",
+     "close",
+     "close_open",
+     "finished_at",
+     "id",
+     "job_id",
+     "latest_for",
+     "node_id",
+     "open_for",
+     "open_new",
+     "outcome",
+     "process_ids",
+     "token",
+     "worker_id",
+     "worker_pid",
+     "worker_pids_for"
+    ],
+    "JobAttempt.Meta.": [
+     "constraints",
+     "db_table",
+     "indexes"
+    ],
+    "JobReady.": [
+     "Meta",
+     "created_at",
+     "job_id",
+     "pk",
+     "priority",
+     "queue_name",
+     "scheduled_at",
+     "slot"
+    ],
+    "JobReady.Meta.": [
+     "db_table",
+     "indexes"
+    ],
+    "JobBlocked.": [
+     "Meta",
+     "blocked_at",
+     "created_at",
+     "dependency_id",
+     "job_id",
+     "pk"
+    ],
+    "JobBlocked.Meta.": [
+     "db_table",
+     "indexes"
+    ],
+    "_JobRowMixin.": [
+     "STATUS_CHOICES",
+     "calculate_retry_delay",
+     "get_status",
+     "scheduled_task",
+     "should_retry",
+     "worker"
+    ],
+    "_InsertOnly.": [
+     "save"
+    ],
+    "_ReadOnlyView.": [
+     "delete",
+     "save"
+    ],
+    "_HistoryMeta.": [
+     "db_table",
+     "indexes",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ],
+    "_JobAllMeta.": [
+     "db_table",
+     "managed",
+     "ordering",
+     "verbose_name",
+     "verbose_name_plural"
+    ]
+   },
+   "imports": {
+    "AttemptHandle": [
+     "sqlery.core.attempts",
+     "AttemptHandle"
+    ],
+    "AwareDateTimeField": [
+     "sqlery.django_sqlery.timezone",
+     "AwareDateTimeField"
+    ],
+    "DjangoJSONEncoder": [
+     "django.core.serializers.json",
+     "DjangoJSONEncoder"
+    ],
+    "Exists": [
+     "django.db.models",
+     "Exists"
+    ],
+    "F": [
+     "django.db.models",
+     "F"
+    ],
+    "OUTCOME_ABANDONED": [
+     "sqlery.core.attempts",
+     "OUTCOME_ABANDONED"
+    ],
+    "OUTCOME_FAILED": [
+     "sqlery.core.attempts",
+     "OUTCOME_FAILED"
+    ],
+    "OUTCOME_SUCCESS": [
+     "sqlery.core.attempts",
+     "OUTCOME_SUCCESS"
+    ],
+    "OuterRef": [
+     "django.db.models",
+     "OuterRef"
+    ],
+    "Q": [
+     "django.db.models",
+     "Q"
+    ],
+    "ValidationError": [
+     "django.core.exceptions",
+     "ValidationError"
+    ],
+    "_django_now": [
+     "django.utils.timezone",
+     "now"
+    ],
+    "apps": [
+     "django.apps",
+     "apps"
+    ],
+    "attach_attempt": [
+     "sqlery.core.attempts",
+     "attach_attempt"
+    ],
+    "attempt_of": [
+     "sqlery.core.attempts",
+     "attempt_of"
+    ],
+    "calculate_next_run": [
+     "sqlery.django_sqlery.utils",
+     "calculate_next_run"
+    ],
+    "db_contract": [
+     "sqlery.contract",
+     "database"
+    ],
+    "decide_close": [
+     "sqlery.core.attempts",
+     "decide_close"
+    ],
+    "get_setting": [
+     "sqlery.django_sqlery.settings",
+     "get_setting"
+    ],
+    "is_sqlite": [
+     "sqlery.django_sqlery.db_compat",
+     "is_sqlite"
+    ],
+    "lean": [
+     "sqlery.django_sqlery",
+     "lean"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "models": [
+     "django.db",
+     "models"
+    ],
+    "new_token": [
+     "sqlery.core.attempts",
+     "new_token"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "post_delete": [
+     "django.db.models.signals",
+     "post_delete"
+    ],
+    "receiver": [
+     "django.dispatch",
+     "receiver"
+    ],
+    "reject_unawaited_coroutine": [
+     "sqlery.core.utils",
+     "reject_unawaited_coroutine"
+    ],
+    "router": [
+     "django.db",
+     "router"
+    ],
+    "storable_text": [
+     "sqlery.core.utils",
+     "storable_text"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "uuid": [
+     "uuid",
+     null
+    ],
+    "uuid7": [
+     "uuid6",
+     "uuid7"
+    ],
+    "uuid_to_friendly": [
+     "sqlery.django_sqlery.friendly_name",
+     "uuid_to_friendly"
+    ],
+    "validate_cron_expression": [
+     "sqlery.django_sqlery.utils",
+     "validate_cron_expression"
+    ],
+    "worker_contract": [
+     "sqlery.contract",
+     "worker"
+    ],
+    "write_atomic": [
+     "sqlery.django_sqlery.db_compat",
+     "write_atomic"
+    ]
+   }
+  },
   "DaemonCommand (its table)": "tuple('sqlery_daemon_command', list('id', 'command', 'payload', 'status', 'result', 'created_at', 'processed_at'), list('created_at'), list('django.db.models.manager.Manager'))",
   "DaemonCommand.COMMAND_CHOICES": "list(tuple('manual_intervention', 'Manual Intervention'), tuple('restart_workers', 'Restart Workers'), tuple('cleanup_now', 'Cleanup Now'), tuple('enforce_deadlines', 'Enforce Deadlines'))",
   "DaemonCommand.STATUS_CHOICES": "list(tuple('pending', 'Pending'), tuple('processing', 'Processing'), tuple('completed', 'Completed'), tuple('failed', 'Failed'))",
@@ -3302,6 +7490,105 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.django_sqlery.ready": {
+  "=analysis": {
+   "source": "37c92b4a592299b0e124c467c0646229b65b4b4a4a8c097829c5c51542ad7f76",
+   "stores": {
+    "": [
+     "_CHUNK",
+     "_bounded_statements",
+     "_bulk_write",
+     "_chunks",
+     "_fenced_write",
+     "_models",
+     "_rotating",
+     "_sweep_timeout",
+     "_unblock",
+     "_write_slot",
+     "add",
+     "after_save",
+     "after_update",
+     "before_save",
+     "before_update",
+     "block",
+     "delete_entry",
+     "entry_for",
+     "logger",
+     "maintain",
+     "recheck_blocked",
+     "recheck_quietly",
+     "release_dependents",
+     "release_dependents_quietly",
+     "remove",
+     "running_ids"
+    ]
+   },
+   "imports": {
+    "Exists": [
+     "django.db.models",
+     "Exists"
+    ],
+    "OuterRef": [
+     "django.db.models",
+     "OuterRef"
+    ],
+    "SLOTS": [
+     "sqlery.core.ready",
+     "SLOTS"
+    ],
+    "SLOT_CURRENT": [
+     "sqlery.core.ready",
+     "SLOT_CURRENT"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "connection": [
+     "django.db",
+     "connection"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "lean": [
+     "sqlery.django_sqlery",
+     "lean"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "ready_core": [
+     "sqlery.core",
+     "ready"
+    ],
+    "rotation": [
+     "sqlery.core",
+     "rotation"
+    ],
+    "router": [
+     "django.db",
+     "router"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ],
+    "write_atomic": [
+     "sqlery.django_sqlery.db_compat",
+     "write_atomic"
+    ]
+   }
+  },
   "_CHUNK": "500",
   "_bounded_statements": [
    [
@@ -3436,6 +7723,58 @@
   ]
  },
  "sqlery.django_sqlery.registries": {
+  "=analysis": {
+   "source": "24582b2344c8b362674fc40626b953996ecdee16b7adbae7cc00fee464e714ed",
+   "stores": {
+    "": [
+     "RegistryManager",
+     "get_registry",
+     "track_job_cancel",
+     "track_job_finish",
+     "track_job_schedule",
+     "track_job_start"
+    ],
+    "RegistryManager.": [
+     "add_to_registry",
+     "cleanup_registry",
+     "count",
+     "get_canceled_jobs",
+     "get_deferred_jobs",
+     "get_failed_jobs",
+     "get_finished_jobs",
+     "get_registry",
+     "get_scheduled_jobs",
+     "get_started_jobs",
+     "remove_from_registry"
+    ]
+   },
+   "imports": {
+    "JobRegistry": [
+     "sqlery.django_sqlery.models",
+     "JobRegistry"
+    ],
+    "QueuedJob": [
+     "sqlery.django_sqlery.models",
+     "QueuedJob"
+    ],
+    "get_setting": [
+     "sqlery.django_sqlery.settings",
+     "get_setting"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "timezone": [
+     "sqlery.django_sqlery",
+     "timezone"
+    ],
+    "transaction": [
+     "django.db",
+     "transaction"
+    ]
+   }
+  },
   "RegistryManager.__init__": [
    [
     [
@@ -3522,6 +7861,26 @@
   ]
  },
  "sqlery.django_sqlery.settings": {
+  "=analysis": {
+   "source": "018bbd33cf711430e02ed38df5f54043619accad369397734935ad1f1a0eb23f",
+   "stores": {
+    "": [
+     "DEFAULTS",
+     "get_setting",
+     "migrate_settings"
+    ]
+   },
+   "imports": {
+    "logging": [
+     "logging",
+     null
+    ],
+    "settings": [
+     "django.conf",
+     "settings"
+    ]
+   }
+  },
   "DEFAULTS": "dict('ENABLE_MIDDLEWARE_TRIGGER': True, 'CHECK_INTERVAL_SECONDS': 60, 'SCHEDULER_JITTER_SECONDS': 0, 'SCHEDULER_RECHECK_INTERVAL': 10, 'KEEP_PG_CONNECTION_ACROSS_FORK': False, 'DEFAULT_QUEUE': 'default', 'DEFAULT_PRIORITY': 0, 'AUTO_TRIGGER_WORKER': False, 'USE_DJANGO_TASKS': True, 'EXECUTION_MODE': 'auto', 'MAX_JOBS_PER_RUN': 100, 'TRIGGER_MODE': 'middleware', 'SUBPROCESS_TRIGGER_LOG': None, 'SUBPROCESS_JOBS_PER_PROCESS': 1, 'SUBPROCESS_IDLE_LINGER_S': 0, 'MAX_SUBPROCESS_WORKERS': 2, 'SUBPROCESS_SLOT_DIR': None, 'INTERNAL_BASE_URL': None, 'INTERNAL_SECRET': None, 'SIGNATURE_MAX_AGE': 5, 'INTERNAL_ALLOWED_IPS': list('127.0.0.1', '::1'), 'EVENTBRIDGE_LAMBDA_ARN': None, 'EVENTBRIDGE_BUS_NAME': 'default', 'AWS_REGION': None, 'ENABLE_DAEMON': False, 'DAEMON_CHECK_INTERVAL': 10, 'MAX_WORKERS_PER_NODE': None, 'WORKER_HEARTBEAT_INTERVAL': 5, 'WORKER_POLL_INTERVAL': 5, 'WORKER_ALIVE_TIMEOUT': 30, 'WORKER_QUEUES': list('high', 'default', 'low'), 'WORKER_POOL': 'prefork', 'WORKER_MAX_TASKS_PER_CHILD': None, 'WORKER_MAX_MEMORY_PER_CHILD': None, 'WORKER_DB_REUSE_MAX': None, 'WORKER_ENGINE': 'python', 'WORKER_START_METHOD': 'fork', 'WORKER_PRELOAD_MODULES': None, 'TASK_ACKS_LATE': False, 'TASK_REJECT_ON_WORKER_LOST': False, 'MAX_CRASH_REQUEUES': 3, 'DB_RECONNECT_BACKOFF_BASE': 0.5, 'DB_RECONNECT_BACKOFF_MAX': 30, 'QUEUE_PRIORITIES': dict('high': 100, 'default': 50, 'low': 10), 'ENABLE_REGISTRIES': True, 'REGISTRY_RETENTION': dict('finished': 7, 'failed': 30, 'started': 1, 'canceled': 7, 'scheduled': 30, 'deferred': 30), 'AUTO_CLEANUP_REGISTRIES': True, 'JOB_RETENTION': dict('success_max_age_days': 7, 'failed_max_age_days': 30, 'success_max_count': 10000, 'failed_max_count': 5000, 'default_max_age_days': 30, 'default_max_count': 10000), 'AUTO_CLEANUP_JOBS': True, 'CLEANUP_INTERVAL_HOURS': 24, 'DEFAULT_TIMEOUT_SECONDS': 600, 'DEFAULT_MAX_RETRIES': 0, 'DEFAULT_RETRY_BACKOFF': 1.0, 'DEFAULT_ALLOW_PARALLEL': False, 'TAG_CONCURRENCY_LIMITS': dict(), 'TAG_RATE_LIMITS': dict(), 'ALLOWED_TASK_MODULES': None, 'SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS': 1, 'DB_RETRY_MAX_ATTEMPTS': 3, 'DB_RETRY_BACKOFF_BASE': 0.1, 'SQLITE_BUSY_TIMEOUT_MS': 5000, 'SQLITE_WAL_MODE': True, 'PG_STATEMENT_TIMEOUT_MS': 30000, 'PG_LOCK_TIMEOUT_MS': 10000, 'PG_IDLE_IN_TRANSACTION_TIMEOUT_MS': 60000, 'PG_XMIN_AGE_DEGRADED_SECONDS': 300, 'PG_DEAD_TUPLE_RATIO_DEGRADED': 0.5, 'PG_DEAD_TUPLE_MIN': 10000, 'PG_SLOT_XID_AGE_DEGRADED': 5000000, 'PG_LIVE_PARTITION_STUCK_DEGRADED_SECONDS': 900, 'READY_ROTATION_ENABLED': False, 'READY_ROTATION_INTERVAL': 60, 'READY_ROTATION_DRAIN_BATCH': 1000, 'READY_ROTATION_LAG_DEGRADED_SECONDS': 0, 'SQLERY_PG_NOTIFY': False)",
   "get_setting": [
    [
@@ -3550,6 +7909,63 @@
   ]
  },
  "sqlery.django_sqlery.timezone": {
+  "=analysis": {
+   "source": "63fce34ccd20d1a1539a422331a7521bf6c619c416beceb7234ddcb5b9a55878",
+   "stores": {
+    "": [
+     "AwareDateTimeField",
+     "_AwareAttribute",
+     "aware_cursor",
+     "now",
+     "to_aware",
+     "to_local"
+    ],
+    "_AwareAttribute.": [],
+    "AwareDateTimeField.": [
+     "deconstruct",
+     "descriptor_class",
+     "from_db_value",
+     "get_db_prep_value",
+     "get_prep_value",
+     "pre_save",
+     "value_from_object"
+    ]
+   },
+   "imports": {
+    "DeferredAttribute": [
+     "django.db.models.query_utils",
+     "DeferredAttribute"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "django_timezone": [
+     "django.utils",
+     "timezone"
+    ],
+    "fixed_offset": [
+     "datetime",
+     "timezone"
+    ],
+    "models": [
+     "django.db",
+     "models"
+    ],
+    "settings": [
+     "django.conf",
+     "settings"
+    ]
+   }
+  },
   "AwareDateTimeField.deconstruct": [
    [
     [
@@ -3626,8 +8042,117 @@
    ]
   ]
  },
- "sqlery.django_sqlery.utils": {},
+ "sqlery.django_sqlery.utils": {
+  "=analysis": {
+   "source": "82109cbea1b7fd6e8116091dba8142f4b31feee5836fca350b6fd7ec4c85b5bd",
+   "stores": {
+    "": [
+     "enqueue_task"
+    ]
+   },
+   "imports": {
+    "calculate_next_run": [
+     "sqlery.core.utils",
+     "calculate_next_run"
+    ],
+    "import_task": [
+     "sqlery.core.utils",
+     "import_task"
+    ],
+    "validate_cron_expression": [
+     "sqlery.core.utils",
+     "validate_cron_expression"
+    ]
+   }
+  }
+ },
  "sqlery.fastapi_sqlery.attempt_sql": {
+  "=analysis": {
+   "source": "4435c7a619e28bdc68a6efc6dede611ec93256df06ad1ddfb22897cd828cb5da",
+   "stores": {
+    "": [
+     "abandon_open_stmt",
+     "abandoned_counts_stmt",
+     "child_pid_stmt",
+     "close_exact_stmt",
+     "close_unfenced_stmt",
+     "new_attempt",
+     "open_attempt_exists",
+     "open_attempts_stmt",
+     "overlay_running",
+     "row_columns",
+     "running_clause",
+     "running_with_attempts_stmt",
+     "waiting_clause"
+    ]
+   },
+   "imports": {
+    "AttemptHandle": [
+     "sqlery.core.attempts",
+     "AttemptHandle"
+    ],
+    "JobAttempt": [
+     "sqlery.core.models",
+     "JobAttempt"
+    ],
+    "OUTCOME_ABANDONED": [
+     "sqlery.core.attempts",
+     "OUTCOME_ABANDONED"
+    ],
+    "OUTCOME_SUCCESS": [
+     "sqlery.core.attempts",
+     "OUTCOME_SUCCESS"
+    ],
+    "QueuedJob": [
+     "sqlery.core.models",
+     "QueuedJob"
+    ],
+    "RUNNING": [
+     "sqlery.core.attempts",
+     "RUNNING"
+    ],
+    "and_": [
+     "sqlalchemy",
+     "and_"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "func": [
+     "sqlalchemy",
+     "func"
+    ],
+    "get_node_id": [
+     "sqlery.core.claiming",
+     "get_node_id"
+    ],
+    "new_token": [
+     "sqlery.core.attempts",
+     "new_token"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "select": [
+     "sqlalchemy",
+     "select"
+    ],
+    "set_committed_value": [
+     "sqlalchemy.orm.attributes",
+     "set_committed_value"
+    ],
+    "update": [
+     "sqlalchemy",
+     "update"
+    ]
+   }
+  },
   "open_attempt_exists": [
    [
     [
@@ -3654,6 +8179,371 @@
   ]
  },
  "sqlery.fastapi_sqlery.backend": {
+  "=analysis": {
+   "source": "c27774fa92d9c232c5946b20284aa1ace9937129b484daa00493815deabf4aa1",
+   "stores": {
+    "": [
+     "CLEANUP_BATCH_SIZE",
+     "FINISHED_STATUSES",
+     "SQLAlchemyBackend",
+     "_FROM_ATTEMPT",
+     "_OUTCOMES",
+     "_RAN",
+     "_finish_queries",
+     "determine_claim_strategy",
+     "logger"
+    ],
+    "SQLAlchemyBackend.": [
+     "_EPHEMERAL_CLAIMERS",
+     "_already_finished",
+     "_as_running",
+     "_attempt_worker_id",
+     "_attempts_partitioned",
+     "_beat",
+     "_blocked_rows",
+     "_build_queued_job",
+     "_claim_decision",
+     "_claim_from_ready",
+     "_claim_one_lease",
+     "_close_attempt",
+     "_count_tag_in_session",
+     "_delete_entry",
+     "_delete_history_batch",
+     "_dependents_of",
+     "_fail_queued",
+     "_failed_job",
+     "_fenced_update",
+     "_find_job",
+     "_finish_in",
+     "_is_running",
+     "_judge_dependencies",
+     "_next_entry",
+     "_open_attempt",
+     "_open_attempts_in",
+     "_partitioned_pg",
+     "_prune_attempts_without_history",
+     "_queue_lock_holders",
+     "_queue_locked",
+     "_recheck_blocked",
+     "_recheck_blocked_quietly",
+     "_release_dependents_quietly",
+     "_resolve_worker",
+     "_start_attempt",
+     "_tag_limited",
+     "_tag_limits_for",
+     "_worker_pk",
+     "abandon_attempts",
+     "acquire_tag_locks",
+     "add_job_to_registry",
+     "advance_scheduled_task_if_due",
+     "atomic_claim_job",
+     "attempt_table_exists",
+     "block_job",
+     "cancel_job",
+     "cascade_ancestor_status",
+     "claim_due_scheduled_task",
+     "claim_job",
+     "claim_job_by_id",
+     "claim_queue_leases",
+     "cleanup_jobs",
+     "cleanup_jobs_by_count",
+     "cleanup_per_job_ttl",
+     "cleanup_registry",
+     "count_abandoned_attempts",
+     "count_jobs",
+     "count_running_with_tag",
+     "count_started_with_tag_since",
+     "create_job",
+     "create_scheduled_task",
+     "delete_result_cache",
+     "delete_scheduled_task",
+     "delete_tag_concurrency_limit",
+     "delete_worker_registration",
+     "expire_queued_job",
+     "fail_zombie_job",
+     "get_claimable_jobs",
+     "get_database_stats",
+     "get_due_scheduled_tasks",
+     "get_expired_ttl_jobs",
+     "get_job_by_id",
+     "get_jobs",
+     "get_jobs_pending_retry",
+     "get_latest_retry",
+     "get_open_attempts",
+     "get_queue_stats",
+     "get_raw_cursor",
+     "get_registry_jobs",
+     "get_result_cache",
+     "get_running_jobs",
+     "get_running_jobs_for_liveness",
+     "get_scheduled_task",
+     "get_scheduled_tasks",
+     "get_staged_jobs",
+     "get_tag_concurrency_limits",
+     "get_worker_heartbeats",
+     "has_claimable_ready",
+     "has_pending_job_for_scheduled_task",
+     "has_running_jobs_in_queue",
+     "history_table_exists",
+     "is_job_revoke_requested",
+     "is_worker_paused",
+     "maintain_ready_queue",
+     "mark_job_archived",
+     "mark_job_failed",
+     "mark_job_success",
+     "next_due_delay",
+     "next_scheduled_run_at",
+     "queue_lock_holders",
+     "raw_cursor",
+     "ready_tables_exist",
+     "refresh_worker_heartbeat",
+     "release_claimed_job",
+     "release_dependents",
+     "release_job",
+     "release_queue_leases",
+     "remove_job_from_registry",
+     "renew_queue_leases",
+     "request_job_revoke",
+     "retry_failed_jobs",
+     "save_job_checkpoint",
+     "set_result_cache",
+     "set_tag_concurrency_limit",
+     "settle_finished_jobs",
+     "settle_retry_pending",
+     "update_job_child_pid",
+     "update_scheduled_task",
+     "update_scheduled_task_next_run",
+     "update_worker_heartbeat",
+     "vacuum_database"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "AttemptHandle": [
+     "sqlery.core.attempts",
+     "AttemptHandle"
+    ],
+    "AttemptInfo": [
+     "sqlery.core.attempts",
+     "AttemptInfo"
+    ],
+    "DaemonLease": [
+     "sqlery.core.models",
+     "DaemonLease"
+    ],
+    "DatabaseBackend": [
+     "sqlery.compat",
+     "DatabaseBackend"
+    ],
+    "IntegrityError": [
+     "sqlalchemy.exc",
+     "IntegrityError"
+    ],
+    "JobAll": [
+     "sqlery.core.models",
+     "JobAll"
+    ],
+    "JobAttempt": [
+     "sqlery.core.models",
+     "JobAttempt"
+    ],
+    "JobBlocked": [
+     "sqlery.core.models",
+     "JobBlocked"
+    ],
+    "JobFencingError": [
+     "sqlery.compat",
+     "JobFencingError"
+    ],
+    "JobHistory": [
+     "sqlery.core.models",
+     "JobHistory"
+    ],
+    "JobReady": [
+     "sqlery.core.models",
+     "JobReady"
+    ],
+    "JobRegistry": [
+     "sqlery.core.models",
+     "JobRegistry"
+    ],
+    "OUTCOME_ABANDONED": [
+     "sqlery.core.attempts",
+     "OUTCOME_ABANDONED"
+    ],
+    "OUTCOME_FAILED": [
+     "sqlery.core.attempts",
+     "OUTCOME_FAILED"
+    ],
+    "OUTCOME_SUCCESS": [
+     "sqlery.core.attempts",
+     "OUTCOME_SUCCESS"
+    ],
+    "QueuedJob": [
+     "sqlery.core.models",
+     "QueuedJob"
+    ],
+    "ScheduledJob": [
+     "sqlery.core.models",
+     "ScheduledJob"
+    ],
+    "ScheduledTask": [
+     "sqlery.core.models",
+     "ScheduledTask"
+    ],
+    "Session": [
+     "sqlmodel",
+     "Session"
+    ],
+    "StaleDataError": [
+     "sqlalchemy.orm.exc",
+     "StaleDataError"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "Worker": [
+     "sqlery.core.models",
+     "Worker"
+    ],
+    "_notify_queue_sqlalchemy": [
+     "sqlery.core.pg_notify",
+     "notify_queue_sqlalchemy"
+    ],
+    "_partitioning": [
+     "sqlery.core",
+     "partitioning"
+    ],
+    "and_": [
+     "sqlalchemy",
+     "and_"
+    ],
+    "attach_attempt": [
+     "sqlery.core.attempts",
+     "attach_attempt"
+    ],
+    "attempt_sql": [
+     "sqlery.fastapi_sqlery",
+     "attempt_sql"
+    ],
+    "claim_verdict": [
+     "sqlery.core.attempts",
+     "claim_verdict"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "db_contract": [
+     "sqlery.contract",
+     "database"
+    ],
+    "decide_close": [
+     "sqlery.core.attempts",
+     "decide_close"
+    ],
+    "delete": [
+     "sqlmodel",
+     "delete"
+    ],
+    "func": [
+     "sqlmodel",
+     "func"
+    ],
+    "get_config": [
+     "sqlery.compat",
+     "get_config"
+    ],
+    "get_engine": [
+     "sqlery.fastapi_sqlery.database",
+     "get_engine"
+    ],
+    "get_node_id": [
+     "sqlery.core.claiming",
+     "get_node_id"
+    ],
+    "get_session": [
+     "sqlery.fastapi_sqlery.database",
+     "get_session"
+    ],
+    "history_core": [
+     "sqlery.core",
+     "history"
+    ],
+    "history_sql": [
+     "sqlery.fastapi_sqlery",
+     "history_sql"
+    ],
+    "lean": [
+     "sqlery.core",
+     "lean"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "new_token": [
+     "sqlery.core.attempts",
+     "new_token"
+    ],
+    "next_cron_occurrence": [
+     "sqlery.crontab",
+     "next_cron_occurrence"
+    ],
+    "or_": [
+     "sqlalchemy",
+     "or_"
+    ],
+    "os": [
+     "os",
+     null
+    ],
+    "ready_core": [
+     "sqlery.core",
+     "ready"
+    ],
+    "ready_sql": [
+     "sqlery.core",
+     "ready_sql"
+    ],
+    "select": [
+     "sqlmodel",
+     "select"
+    ],
+    "socket": [
+     "socket",
+     null
+    ],
+    "text": [
+     "sqlalchemy",
+     "text"
+    ],
+    "time": [
+     "time",
+     null
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ],
+    "update": [
+     "sqlalchemy",
+     "update"
+    ],
+    "uuid": [
+     "uuid",
+     null
+    ]
+   }
+  },
   "CLEANUP_BATCH_SIZE": "500",
   "FINISHED_STATUSES": "tuple('success', 'failed', 'archived')",
   "SQLAlchemyBackend._EPHEMERAL_CLAIMERS": "tuple('lambda-', 'trigger-')",
@@ -4198,6 +9088,38 @@
   "logger": "<logging.Logger>"
  },
  "sqlery.fastapi_sqlery.config": {
+  "=analysis": {
+   "source": "c0b984807c53c46e687ffa1ee4ede50caf08358aee5eb9a24a4e62b4146ad644",
+   "stores": {
+    "": [
+     "StandaloneConfig"
+    ],
+    "StandaloneConfig.": [
+     "_PARTITION_KEYS",
+     "_interval_to_days",
+     "_interval_to_minutes",
+     "_load_from_env",
+     "_validate_partition_config",
+     "all",
+     "get",
+     "set"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Config": [
+     "sqlery.compat",
+     "Config"
+    ],
+    "os": [
+     "os",
+     null
+    ]
+   }
+  },
   "StandaloneConfig._PARTITION_KEYS": "frozenset('PARTITION_MAINTENANCE_INTERVAL_MINUTES', 'SQLERY_PARTITION_INTERVAL', 'SQLERY_PARTITION_PREMAKE', 'SQLERY_PARTITION_RETENTION', 'SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS')",
   "StandaloneConfig.get": [
    [
@@ -4213,6 +9135,88 @@
   ]
  },
  "sqlery.fastapi_sqlery.database": {
+  "=analysis": {
+   "source": "fde5d19a217940385494719f7c3354a7417f360af032c30aa2e77345c4b53502",
+   "stores": {
+    "": [
+     "_BOOTSTRAP_LOCK_KEY",
+     "_async_engine",
+     "_async_session_factory",
+     "_backfill_history",
+     "_backfill_ready",
+     "_bootstrap_schema",
+     "_build_partitioned_jobs_ddl",
+     "_engine",
+     "_ensure_job_view",
+     "_has_table",
+     "_init_from_config",
+     "_init_partitioned_pg",
+     "_pg_bootstrap_lock",
+     "_to_async_url",
+     "_view_definition",
+     "get_async_engine",
+     "get_async_session_factory",
+     "get_engine",
+     "get_session",
+     "init_database",
+     "reset_async_engine"
+    ]
+   },
+   "imports": {
+    "QueuePool": [
+     "sqlalchemy.pool",
+     "QueuePool"
+    ],
+    "SQLModel": [
+     "sqlmodel",
+     "SQLModel"
+    ],
+    "Session": [
+     "sqlmodel",
+     "Session"
+    ],
+    "StaticPool": [
+     "sqlalchemy.pool",
+     "StaticPool"
+    ],
+    "_history": [
+     "sqlery.core",
+     "history"
+    ],
+    "_models": [
+     "sqlery.core",
+     "models"
+    ],
+    "_ready": [
+     "sqlery.core",
+     "ready"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
+    ],
+    "create_engine": [
+     "sqlmodel",
+     "create_engine"
+    ],
+    "date": [
+     "datetime",
+     "date"
+    ],
+    "event": [
+     "sqlalchemy",
+     "event"
+    ],
+    "text": [
+     "sqlalchemy",
+     "text"
+    ],
+    "timedelta": [
+     "datetime",
+     "timedelta"
+    ]
+   }
+  },
   "_BOOTSTRAP_LOCK_KEY": "126930987086457",
   "_pg_bootstrap_lock": [
    [
@@ -4284,6 +9288,103 @@
   ]
  },
  "sqlery.fastapi_sqlery.history_sql": {
+  "=analysis": {
+   "source": "2a35dbcf4e8cf11c88f625994d4e7ac958b78b83bca0788e797585f7f01fdf11",
+   "stores": {
+    "": [
+     "_HIST",
+     "_LIVE",
+     "_where",
+     "anywhere_by_id_stmt",
+     "anywhere_in_stmt",
+     "close_stragglers_stmt",
+     "has_retry_child_stmt",
+     "history_by_id_stmt",
+     "latest_retry_stmt",
+     "move_statements",
+     "moved",
+     "stray_terminal_stmt"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "FROM_ATTEMPT": [
+     "sqlery.core.history",
+     "FROM_ATTEMPT"
+    ],
+    "JOB_COLUMNS": [
+     "sqlery.core.models",
+     "JOB_COLUMNS"
+    ],
+    "JobAll": [
+     "sqlery.core.models",
+     "JobAll"
+    ],
+    "JobAttempt": [
+     "sqlery.core.models",
+     "JobAttempt"
+    ],
+    "JobHistory": [
+     "sqlery.core.models",
+     "JobHistory"
+    ],
+    "QueuedJob": [
+     "sqlery.core.models",
+     "QueuedJob"
+    ],
+    "TERMINAL_STATUSES": [
+     "sqlery.core.history",
+     "TERMINAL_STATUSES"
+    ],
+    "UTC": [
+     "datetime",
+     "UTC"
+    ],
+    "and_": [
+     "sqlalchemy",
+     "and_"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "datetime": [
+     "datetime",
+     "datetime"
+    ],
+    "delete": [
+     "sqlalchemy",
+     "delete"
+    ],
+    "func": [
+     "sqlalchemy",
+     "func"
+    ],
+    "insert": [
+     "sqlalchemy",
+     "insert"
+    ],
+    "literal": [
+     "sqlalchemy",
+     "literal"
+    ],
+    "or_": [
+     "sqlalchemy",
+     "or_"
+    ],
+    "select": [
+     "sqlmodel",
+     "select"
+    ],
+    "update": [
+     "sqlalchemy",
+     "update"
+    ]
+   }
+  },
   "_HIST": "<sqlalchemy.sql.schema.Table>",
   "_LIVE": "<sqlalchemy.sql.schema.Table>",
   "_where": [
@@ -4333,6 +9434,74 @@
   ]
  },
  "sqlery.solar": {
+  "=analysis": {
+   "source": "e498b785a153a08f5d3f06197dc548c41ff8f0129a5a489f9c0c81275eadfe94",
+   "stores": {
+    "": [
+     "CELERY_SOLAR_EVENTS",
+     "EVENTS",
+     "InvalidSolarSpec",
+     "PREFIX",
+     "SchedState",
+     "SolarSchedule",
+     "_EVENT_ALTITUDE_DEG",
+     "_EVENT_LABELS",
+     "_HORIZON_DAYS",
+     "_J2000_DATE",
+     "_MORNING_EVENTS",
+     "_OFFSET_RE",
+     "_UNIT_SECONDS",
+     "_UTC",
+     "_jd_to_datetime",
+     "_normalize_utc",
+     "_solar_event",
+     "describe_solar",
+     "is_solar",
+     "parse_solar",
+     "solar",
+     "solar_spec"
+    ],
+    "InvalidSolarSpec.": [],
+    "SchedState.": [],
+    "SolarSchedule.": [
+     "describe",
+     "event_on",
+     "is_due",
+     "lat",
+     "lon",
+     "next_from",
+     "offset_seconds",
+     "remaining_estimate",
+     "to_spec"
+    ]
+   },
+   "imports": {
+    "NamedTuple": [
+     "typing",
+     "NamedTuple"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "dataclasses": [
+     "dataclasses",
+     null
+    ],
+    "datetime": [
+     "datetime",
+     null
+    ],
+    "math": [
+     "math",
+     null
+    ],
+    "re": [
+     "re",
+     null
+    ]
+   }
+  },
   "CELERY_SOLAR_EVENTS": "tuple('dawn_astronomical', 'dawn_nautical', 'dawn_civil', 'sunrise', 'solar_noon', 'sunset', 'dusk_civil', 'dusk_nautical', 'dusk_astronomical')",
   "EVENTS": "tuple('dawn_astronomical', 'dawn_nautical', 'dawn_civil', 'sunrise', 'solar_noon', 'sunset', 'dusk_civil', 'dusk_nautical', 'dusk_astronomical', 'dawn', 'dusk')",
   "PREFIX": "'solar:'",
@@ -4395,6 +9564,59 @@
   ]
  },
  "sqlery.sql": {
+  "=analysis": {
+   "source": "93f8ef024085d358d2a14636fe2762dd402f770abdf664f6dba88d653e3b15e4",
+   "stores": {
+    "": [
+     "CATALOGUE_PATH",
+     "Statement",
+     "_TOKEN",
+     "_WRITTEN",
+     "_identity",
+     "_written",
+     "available",
+     "catalogue"
+    ],
+    "Statement.": [
+     "_encoder",
+     "_render"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "Callable": [
+     "collections.abc",
+     "Callable"
+    ],
+    "Mapping": [
+     "collections.abc",
+     "Mapping"
+    ],
+    "Path": [
+     "pathlib",
+     "Path"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "json": [
+     "json",
+     null
+    ],
+    "lru_cache": [
+     "functools",
+     "lru_cache"
+    ],
+    "re": [
+     "re",
+     null
+    ]
+   }
+  },
   "CATALOGUE_PATH": "<pathlib.PosixPath>",
   "_TOKEN": "re('(?<!:):(?P<name>[a-z_][a-z0-9_]*)(?P<list>\\\\[\\\\])?(?P<cast>::(?:TIMESTAMP WITH TIME ZONE|[A-Z]+))?|\\\\{(?P<columns>[a-z_]+)\\\\.\\\\*\\\\}|\\\\{(?P<repeat>[a-z_]+)\\\\}', 32)",
   "_WRITTEN": "tuple('identifier', 'literal')",
@@ -4413,6 +9635,25 @@
   ]
  },
  "sqlery.tables": {
+  "=analysis": {
+   "source": "717f7cb85becd9b12c4be2bc2d4c6a78cdef71d90a5b9ab96609b9a47ffb5344",
+   "stores": {
+    "": [
+     "DAEMON_LEASE",
+     "JOB_ALL",
+     "JOB_ATTEMPT",
+     "JOB_BLOCKED",
+     "JOB_HISTORY",
+     "JOB_READY",
+     "QUEUED_JOB",
+     "REGISTRY",
+     "SCHEDULED_JOB",
+     "SCHEDULED_TASK",
+     "WORKER"
+    ]
+   },
+   "imports": {}
+  },
   "DAEMON_LEASE": "'sqlery_daemon_lease'",
   "JOB_ALL": "'sqlery_job_all'",
   "JOB_ATTEMPT": "'sqlery_job_attempt'",

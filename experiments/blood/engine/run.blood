@@ -260,11 +260,7 @@ priv fn Worker.schedule(mut w: Worker, owned: Vec<str>) -> f64 needs { World } f
     let now = monotonic()
     if w.set.ready_sweep > 0.0 && (if w.last_ready_sweep is .Some(t) { now - t >= w.set.ready_sweep } else { true }) {
         w.last_ready_sweep = .Some(now)
-        try {
-            let after = w.ready_cursor
-            let repair = store.maintain_ready_queue(mut w.db, owned, after)?
-            w.ready_cursor = repair.cursor
-        } catch {
+        try { w.sweep_ready(owned)? } catch {
             e => {
                 w.noted(e)
                 w.host.log(w.set.levels, "sqlery.core.scheduler", ERROR, "Ready-queue maintenance failed: ${e.message}", .Some(e.message.clone()))
@@ -287,10 +283,7 @@ priv fn Worker.recover_retries(mut w: Worker) needs { World } {
     if w.set.recovery <= 0.0 { return }
     if w.last_recovery is .Some(t) { if now - t < w.set.recovery { return } }
     w.last_recovery = .Some(now)
-    let lost: Vec<store.Job> = try {
-        w.connected()?
-        store.get_jobs_pending_retry(mut w.db, 60.0, 100)?
-    } catch {
+    let lost: Vec<store.Job> = try { w.lost_retries()? } catch {
         e => {
             w.noted(e)
             w.log(WARNING, "Could not look for lost retries: ${e.message}")
@@ -301,11 +294,8 @@ priv fn Worker.recover_retries(mut w: Worker) needs { World } {
         let budget = store.retry_budget_left(job)
         let (_, shape) = if budget { w.policy(job.task_path) } else { (store.CrashPolicy { acks_late: false, reject_on_worker_lost: false, max_crash_requeues: 0 }, store.RetryShape {}) }
         try {
-            w.connected()?
-            if budget {
-                let _ = store.retry_job(mut w.db, job, shape)?
-                w.log(WARNING, "Recovered lost retry for failed job ${job.id}")
-            } else { store.settle_retry_pending(mut w.db, job.id)? }
+            w.recover(job, budget, shape)?
+            if budget { w.log(WARNING, "Recovered lost retry for failed job ${job.id}") }
         } catch {
             e => {
                 w.noted(e)
@@ -321,9 +311,7 @@ priv fn Worker.may_claim(mut w: Worker) -> bool needs { World } {
     if if w.pause_read_at is .Some(t) { now - t >= std.num.max(w.set.beat.value, 1.0) } else { true } {
         w.pause_read_at = .Some(now)
         try {
-            w.connected()?
-            let id = w.worker_id.clone()
-            w.paused_until = store.get_worker_paused_until(mut w.db, id)?
+            w.paused_until = w.pause_read()?
         } catch {
             e => {
                 w.noted(e)
@@ -341,9 +329,7 @@ priv fn Worker.look_idle(mut w: Worker) needs { World } {
     w.beat("idle", .None)
     w.idle_dirty = false
     try {
-        w.connected()?
-        let queues = w.set.queues.clone()
-        w.idle_delay = store.next_due_delay(mut w.db, queues)?
+        w.idle_delay = w.next_delay()?
     } catch {
         e => {
             w.noted(e)
@@ -352,6 +338,54 @@ priv fn Worker.look_idle(mut w: Worker) needs { World } {
         }
     }
     w.idle_delay_at = monotonic()
+}
+
+// Reads in savepoints of their own, like the beat.
+
+priv fn Worker.next_delay(mut w: Worker) -> Option<f64> needs { World } fails { db.Error } {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    let queues = w.set.queues.clone()
+    let delay = store.next_due_delay(mut w.db, queues)?
+    w.db.leave()?
+    delay
+}
+
+priv fn Worker.pause_read(mut w: Worker) -> Option<db.Timestamp> needs { World } fails { db.Error } {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    let id = w.worker_id.clone()
+    let until = store.get_worker_paused_until(mut w.db, id)?
+    w.db.leave()?
+    until
+}
+
+priv fn Worker.lost_retries(mut w: Worker) -> Vec<store.Job> needs { World } fails { db.Error } {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    let jobs = store.get_jobs_pending_retry(mut w.db, 60.0, 100)?
+    w.db.leave()?
+    jobs
+}
+
+priv fn Worker.recover(mut w: Worker, job: store.Job, budget: bool, shape: store.RetryShape) needs { World } fails { db.Error } {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    if budget { let _ = store.retry_job(mut w.db, job, shape)? } else { store.settle_retry_pending(mut w.db, job.id)? }
+    w.db.leave()?
+}
+
+priv fn Worker.sweep_ready(mut w: Worker, owned: Vec<str>) needs { World } fails { db.Error } {
+    w.db.enter()?
+    errdefer w.db.abort()
+    let after = w.ready_cursor
+    let repair = store.maintain_ready_queue(mut w.db, owned, after)?
+    w.db.leave()?
+    w.ready_cursor = repair.cursor
 }
 
 /// The same in a transaction of its own, after a job.

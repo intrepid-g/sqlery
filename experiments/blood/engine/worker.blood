@@ -308,17 +308,23 @@ priv fn fixed(x: f64) -> str {
 /// A beat; a failure is logged and forgotten.
 pub fn Worker.beat(mut w: Worker, status: str, job: Option<i64>) needs { World } {
     let beat = store.Beat { status: status.clone(), current_job_id: job, jobs_processed: .Some(w.processed), total_busy_seconds: .Some(w.busy_seconds) }
-    try {
-        w.connected()?
-        let id = w.worker_id.clone()
-        store.update_worker_heartbeat(mut w.db, id, beat)?
-    } catch {
+    try { w.send_beat(beat)? } catch {
         e => {
             w.noted(e)
             w.log(WARNING, "Heartbeat failed: ${e.message}")
         }
     }
     w.collect()
+}
+
+/// In a savepoint of its own: a beat that is refused must not end the transaction around it (#110).
+priv fn Worker.send_beat(mut w: Worker, beat: store.Beat) needs { World } fails { db.Error } {
+    w.connected()?
+    w.db.enter()?
+    errdefer w.db.abort()
+    let id = w.worker_id.clone()
+    store.update_worker_heartbeat(mut w.db, id, beat)?
+    w.db.leave()?
 }
 
 /// The beat SIGUSR1 asked for, and the check that the main loop still turns (BEAT-3, BEAT-4).

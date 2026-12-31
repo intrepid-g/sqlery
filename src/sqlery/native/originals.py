@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dis
 import functools
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -163,6 +164,7 @@ STATE = frozenset(
 
 _PLAIN = (type(None), bool, int, float, str, bytes, timedelta)
 _FUNCTIONS = (types.FunctionType, functools._lru_cache_wrapper)
+_ANALYSIS = "=analysis"  # the manifest's key for it; no path has a "="
 _SKIPPED = ("__annotations__", "__conditional_annotations__", "__classdictcell__", "__all__")
 
 
@@ -174,14 +176,21 @@ _SKIPPED = ("__annotations__", "__conditional_annotations__", "__classdictcell__
 class Definition:
     """What a module's compiled file says it defines, without running it."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, fresh: bool = False):
         spec = importlib.util.find_spec(name)
+        #: What :meth:`_stores` found, by class; read from the manifest if the source is the same
+        self.stores: dict[str, list[str]] = {}
+        self.source = hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
+        known = {} if fresh else _manifest().get(name, {}).get(_ANALYSIS, {})
+        self._known = known if known.get("source") == self.source else None
         self.code = code = spec.loader.get_code(name)
         self.functions: dict[str, set[types.CodeType]] = {}  # qualified name -> its bodies
         self.classes: set[str] = set()
         self.data: set[str] = set()  # NAME or Class.NAME that a plain assignment binds
         self.imports: dict[str, tuple[str, str | None]] = {}  # name -> (module, attribute)
         self.names: set[str] = set()  # every global or attribute the code mentions
+        if self._known:
+            self.imports = {k: (m, a) for k, (m, a) in self._known["imports"].items()}
         package = name if spec.submodule_search_locations else name.rpartition(".")[0]
         self._scan(code, "", package)
 
@@ -189,7 +198,12 @@ class Definition:
         nested = {c.co_name: c for c in code.co_consts if isinstance(c, types.CodeType)}
         for body in _codes(code):
             self.names.update(body.co_names)
-        stored = self._stores(code, prefix, package)
+        if self._known:
+            stored = set(self._known["stores"].get(prefix, ()))
+        else:
+            stored = self._stores(code, prefix, package)
+            # dunders differ by Python version, and none counts below
+            self.stores[prefix] = sorted(n for n in stored if not n.startswith("__"))
         for body in (c for c in code.co_consts if isinstance(c, types.CodeType)):
             if body.co_name.startswith("<") or body.co_name == "__annotate__":
                 continue
@@ -228,6 +242,14 @@ class Definition:
             elif op.opname == "POP_TOP" and not whole:
                 module = None
         return stored - set(self.imports)
+
+
+def analysis(name: str) -> dict[str, Any]:
+    """What reading a module's bytecode finds, for the manifest: it is slow, and every worker
+    that starts would do it."""
+    own = Definition(name, fresh=True)
+    imports = {k: list(v) for k, v in sorted(own.imports.items())}
+    return {"source": own.source, "stores": own.stores, "imports": imports}
 
 
 def _codes(code: types.CodeType) -> Iterator[types.CodeType]:
@@ -496,7 +518,10 @@ def other_packages(mode: str) -> dict[str, set[str]]:
     for name in modules:
         module = sys.modules.get(name)
         if module is not None and name.partition(".")[0] not in ("sqlery", "__future__", "typing"):
-            used = {n for n in names if callable(getattr(module, n, None))}
+            here = vars(module)
+            # asking a module for every name is slow; one with __getattr__ may have more than it shows
+            asked = names if "__getattr__" in here else names & here.keys()
+            used = {n for n in asked if callable(getattr(module, n, None))}
             if used:
                 out[name] = used
     return out
@@ -548,6 +573,7 @@ def manifest_of(name: str) -> dict[str, Any]:
         if (found := _describe_all(_unbound(_resolve(module, path)))) is not None:
             out[path] = found
     out.update(_values(module, own))
+    out[_ANALYSIS] = analysis(name)
     return dict(sorted(out.items()))
 
 
