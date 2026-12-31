@@ -812,6 +812,11 @@ def django_calls(vendor: str) -> dict:
     beat = {c: v[c] for c in ("status", "current_job_id", "last_heartbeat")}
     count = {"jobs_processed": v["jobs_processed"]}
     busy = {"total_busy_seconds": v["total_busy_seconds"]}
+    dead = {"status": "dead", "current_job_id": v["current_job_id"]}
+
+    def by_id():
+        return workers.filter(id=v["worker_id"])
+
     failed = {c: v[c] for c in ("finished_at", "duration_seconds", "error", "traceback",
                                 "termination_reason", "runs", *ATTEMPT)}
     started = any_job.filter(
@@ -956,6 +961,12 @@ def django_calls(vendor: str) -> dict:
         "worker.beat.count": lambda: worker_row.update(**beat, **count),
         "worker.beat.count.busy": lambda: worker_row.update(**beat, **count, **busy),
         "worker.claimed": at("last_heartbeat", saved_worker),
+        "worker.claimed.busy": lambda: by_id().update(**beat, **busy),
+        "worker.released.busy": lambda: by_id().update(**beat, **count, **busy),
+        "worker.dead": lambda: by_id().update(**dead),
+        "worker.dead.count": lambda: by_id().update(**dead, **count),
+        "worker.dead.busy": lambda: by_id().update(**dead, **busy),
+        "worker.dead.count.busy": lambda: by_id().update(**dead, **count, **busy),
         "worker.release": lambda: workers.filter(
             id=v["worker_id"], current_job_id=job_id
         ).update(**worker_contract.release_fields()),
