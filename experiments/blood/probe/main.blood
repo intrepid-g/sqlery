@@ -140,7 +140,7 @@ priv fn load_zone(request: db.Json) -> db.Zone needs { std.sys.Fs } fails { db.N
 priv fn times_of(request: db.Json) -> db.Times needs { db.Native, std.sys.Fs } fails { db.NoZone } {
     match request.field("use_tz") {
         .Some(.Bool(true)) => db.Times.aware(if get(request, "zone") == "" { db.Zone.utc() } else { load_zone(request)? })
-        .Some(.Bool(false)) => db.Times.naive(load_zone(request)?, if get(request, "tz") == "" { .None } else { .Some(get(request, "tz")) })
+        .Some(.Bool(false)) => db.Times.naive(load_zone(request)?)
         _ => db.Times.utc()
     }
 }

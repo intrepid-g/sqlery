@@ -99,7 +99,8 @@ priv fn judge(mut s: Store, job: Job) -> Verdict needs { db.Native } fails { db.
     if ids.len() == 0 { .Met } else { judge_standalone(mut s, ids)? }
 }
 
-/// `check_dependencies_met`: the first dependency that is not complete ends it; a missing one fails the job.
+/// `check_dependencies_met`: a failed or missing dependency decides, else one that is not complete, which
+/// also is one whose retry is still owed.
 /// An id written as text is found and still counts as missing: to Python `"5"` is not `5`.
 priv fn judge_django(mut s: Store, job_id: i64, items: [db.Json]) -> Verdict needs { db.Native } fails { db.Error } {
     let params: Vec<(str, db.Value)> = []
@@ -121,11 +122,12 @@ priv fn judge_django(mut s: Store, job_id: i64, items: [db.Json]) -> Verdict nee
     }
     let deps = q(mut s, "any_job.by_ids", params)?
     let failed: Vec<i64> = []
+    let pending = false
     for i in 0..deps.len() {
-        let (id, status, _) = newest(mut s, int_of(deps, i, "id")?, text_of(deps, i, "status")?, "")?
-        if status == "failed" { failed.push(id) } else if status != "success" { return .Pending }
+        let (id, status, reason) = newest(mut s, int_of(deps, i, "id")?, text_of(deps, i, "status")?, text_or_empty(deps, i, "termination_reason")?)?
+        if status == "failed" && !retry_pending(reason) { failed.push(id) } else if status != "success" { pending = true }
     }
-    if failed.len() > 0 { .Failed(list_text(failed)) } else { .Met }
+    if failed.len() > 0 { .Failed(list_text(failed)) } else if pending { .Pending } else { .Met }
 }
 
 /// Follows a failed or archived job to its newest retry: `(id, status, termination_reason)`.

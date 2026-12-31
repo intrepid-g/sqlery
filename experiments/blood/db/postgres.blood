@@ -117,8 +117,7 @@ priv fn oid_of(value: Value, options: Options) -> u32 {
         .Float(_) => 701
         .Bytes(_) => 17
         .Bool(_) => 16
-        .Time(_) => if options.times.clock is .Naive { 1114 } else { 1184 }
-        .Local(_) => if options.times.clock is .Naive { 1114 } else { 1184 }
+        .Time(_) | .Local(_) => 1184
         .Uuid(_) => 2950
         // json for SQLAlchemy, jsonb for Django: only jsonb refuses a lone surrogate or \u0000.
         .Json(_) => if options.writer is .Django { 3802 } else { 114 }
@@ -134,10 +133,8 @@ priv fn parameter_text(value: Value, options: Options) -> Option<str> needs { Na
         .Json(s) => .Some(s.clone())
         .Bytes(b) => .Some("\\x${std.enc.hex_str(b)}")
         .Bool(b) => .Some(if b { "t" } else { "f" })
-        // Django sends a naive time as `timestamp`; the server applies the session's zone, and takes
-        // the second pass of an hour that happens twice.
-        .Time(t) => .Some(if options.times.clock is .Naive { options.times.local(t)?.text() } else { t.postgres_text() })
-        .Local(l) => .Some(if options.times.clock is .Naive { l.text() } else { options.times.instant(l)?.postgres_text() })
+        .Time(t) => .Some(t.postgres_text())
+        .Local(l) => .Some(options.times.instant(l, clock_now())?.postgres_text())
         .Uuid(u) => .Some(u.text())
     }
 }
@@ -233,7 +230,7 @@ priv fn read_rows(result: u64) -> Rows needs { Native } fails { Error } {
         }
     }
     let affected: u64 = if changed { std.num.parse_u64(text_at(Libpq.affected(result))) ?? 0 } else { 0 }
-    Rows { engine: .Postgres, columns, cells, count: count.to_u64(), affected }
+    Rows { engine: .Postgres, columns, cells, count: count.to_u64(), affected, at: clock_now() }
 }
 
 /// A value of type `oid`. Types sqlery has no use for stay text, as PostgreSQL shows them.

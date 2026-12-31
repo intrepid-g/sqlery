@@ -176,6 +176,7 @@ priv fn config(request: db.Json) -> store.Config {
     store.Config {
         integration: if get(request, "mode") == "django" { .Django } else { .Standalone },
         live_interval: text_or(request, "live_interval", "1 hour"), live_grace: text_or(request, "live_grace", "1 hour"),
+        transaction_mode: if get(request, "transaction_mode") == "EXCLUSIVE" { .Exclusive } else { .Default },
         unicode: number(request, "unicode", 16), node_id: get(request, "node_id"), hostname: get(request, "hostname"), pid: number(request, "pid", 1),
         alive_timeout: real(request, "alive_timeout", 30.0), tag_concurrency: limits, tag_rates: rates,
         default_timeout: real(request, "default_timeout", 600.0), rotation: flag(request, "rotation"),
@@ -190,8 +191,9 @@ priv fn times_of(request: db.Json) -> db.Times needs { db.Native, std.sys.Fs } f
     let paths = names(request, "zone_paths")
     let name = get(request, "zone")
     match request.field("use_tz") {
-        .Some(.Bool(true)) => db.Times.aware(db.Zone.utc())  // TIME_ZONE only matters without USE_TZ
-        .Some(.Bool(false)) => db.Times.naive(db.Zone.load(name, paths)?, .Some(name))
+        // TIME_ZONE only matters without USE_TZ, else the one of the database does.
+        .Some(.Bool(true)) => db.Times.aware(if get(request, "db_zone") == "" { db.Zone.utc() } else { db.Zone.load(get(request, "db_zone"), paths)? })
+        .Some(.Bool(false)) => db.Times.naive(db.Zone.load(name, paths)?)
         _ => db.Times.utc()
     }
 }
@@ -279,7 +281,6 @@ priv fn call(mut s: store.Store, request: db.Json, mut held: Option<store.Job>) 
             let policy = store.CrashPolicy { acks_late: flag(request, "acks_late"), reject_on_worker_lost: false, max_crash_requeues: number(request, "max_requeues", 3) }
             let n: i64 = 0
             for z in store.find_zombies(mut s, queues)? { if store.recover_zombie(mut s, z, policy)? { n += 1 } }
-            store.end_zombies(mut s)?
             return db.Json.int(n)
         }
         "rotate" => {

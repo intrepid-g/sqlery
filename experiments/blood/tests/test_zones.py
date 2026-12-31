@@ -153,7 +153,7 @@ def compare(probe, engine, target, dsn, zone, use_tz, stored, env=None):
     instants, walls = moments(zone)
     n = len(instants) + len(walls)
     django(engine, target, use_tz, zone, "write", env, utc=instants, wall=walls, first=1)
-    options = dict(zone=zone, use_tz=use_tz, paths=list(zoneinfo.TZPATH), writer="django", tz="" if env else zone)
+    options = dict(zone=zone, use_tz=use_tz, paths=list(zoneinfo.TZPATH), writer="django")
     p = probe(env=env)
     p.open(engine, dsn, **options)
     mark = [f"${i}" for i in range(1, 4)] if engine == "postgres" else ["?"] * 3
@@ -196,11 +196,11 @@ def test_django_zones_in_a_file(probe, tmp_path, engine, zone, use_tz):
 
 
 def test_clock_without_zone_data(probe, tmp_path):
-    """USE_TZ=False where the C library lacks the zone but Python has it: `now()` is UTC, `make_aware` is not."""
+    """USE_TZ=False where the C library lacks the zone but Python has it: nothing asks the C library."""
     file = tmp_path / "jobs.db"
     env = {"TZDIR": str(tmp_path / "none"), "TZ": "America/New_York"}
     compare(probe, "sqlite", str(file), file, "America/New_York", False, lambda: sqlite3.connect(file).execute("SELECT id, claimed_at FROM sqlery_job_attempt ORDER BY id").fetchall(), env)
-    assert sqlite3.connect(file).execute("SELECT claimed_at FROM sqlery_job_attempt WHERE id IN (1, 1001)").fetchall() == [("2026-07-01 12:00:00",)] * 2
+    assert sqlite3.connect(file).execute("SELECT claimed_at FROM sqlery_job_attempt WHERE id IN (1, 1001)").fetchall() == [("2026-07-01 08:00:00",)] * 2
 
 
 @pytest.mark.parametrize("use_tz", [True, False])
