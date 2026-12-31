@@ -1136,7 +1136,9 @@ class WorkerProcess:
                             f"Worker {self.worker_id}: Job {job.id} blocked by running job "
                             f"(allow_parallel={job.allow_parallel}) - releasing"
                         )
-                        self.backend.release_job(job.id)
+                        self.backend.release_job(
+                            job.id, **attempt_kwargs(job, self.backend.release_job)
+                        )
                         self._heartbeat('idle')
                         # Sleep before retrying — without this the worker spins
                         # in a tight loop claiming and releasing the same job
@@ -1607,11 +1609,20 @@ class WorkerProcess:
             )
             if action == "requeue" and hasattr(self.backend, "release_job"):
                 try:
-                    self.backend.release_job(job_id)
-                    logger.warning(
-                        f"Requeued job {job_id} after child crash "
-                        f"(exit {exit_status}, crash {abandoned + 1}/{max_requeues})"
+                    # Only the attempt of the child that crashed: meanwhile a sweep may have
+                    # requeued the job and another worker may be running it (#85).
+                    released = self.backend.release_job(
+                        job_id, **attempt_kwargs(job, self.backend.release_job)
                     )
+                    if released is False:
+                        logger.warning(
+                            f"Job {job_id} was recovered already after its child crashed"
+                        )
+                    else:
+                        logger.warning(
+                            f"Requeued job {job_id} after child crash "
+                            f"(exit {exit_status}, crash {abandoned + 1}/{max_requeues})"
+                        )
                 except Exception as e:
                     logger.error(f"Failed to requeue crashed job {job_id}: {e}")
                 return {'success': False, 'error': f'Child exited with status {exit_status}'}

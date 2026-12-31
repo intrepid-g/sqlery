@@ -551,6 +551,22 @@ class SQLAlchemyBackend(DatabaseBackend):
             outcome=OUTCOME_SUCCESS if outcome == OUTCOME_SUCCESS else OUTCOME_ABANDONED,
         )
 
+    @staticmethod
+    def _abandon(session, job_id, attempt) -> bool:
+        """Abandon the given open attempt, or whichever is open if None; False if there is none
+        (any more)."""
+        now = datetime.now(UTC)
+        if attempt is None:
+            closed = lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=now, outcome=OUTCOME_ABANDONED,
+            )
+        else:
+            closed = lean.execute(
+                session, "attempt.close", attempt_id=attempt.id, token=attempt.token, now=now,
+                outcome=OUTCOME_ABANDONED,
+            )
+        return db_contract.closed_the_attempt(closed.rowcount)
+
     def attempt_table_exists(self) -> bool:
         from sqlalchemy import inspect as sa_inspect
 
@@ -2540,17 +2556,19 @@ class SQLAlchemyBackend(DatabaseBackend):
                         has_worker=worker is not None,
                         task_path=job.task_path,
                         abandoned_attempts=abandoned_counts.get(job.id, 0),
+                        attempt=AttemptHandle(attempt.id, attempt.token, job.id),
                     )
                 )
             return records
 
-    def fail_zombie_job(self, job_id: int, reason: str) -> bool:
+    def fail_zombie_job(self, job_id: int, reason: str, attempt=None) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction, so a late completion from the
         dead worker is rejected by the attempt fence (and by the job being in history). A job
         that is not running (it finished, or was requeued, since the sweep looked) is left
-        alone and False is returned: recovery acts on exactly one open attempt, once.
+        alone and False is returned: recovery acts on exactly one open attempt, once. With
+        ``attempt`` only that one is recovered: if it has ended, the job is another worker's.
         """
         with self._get_session() as session:
             job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
@@ -2560,12 +2578,8 @@ class SQLAlchemyBackend(DatabaseBackend):
             attempts = self._open_attempts_in(session, [job_id])
             if job_id not in attempts:
                 return False  # not running
-            closed = lean.execute(
-                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
-                outcome=OUTCOME_ABANDONED,
-            ).rowcount
             # Old: if closed < 1  (clause DB-3)
-            if not db_contract.closed_the_attempt(closed):
+            if not self._abandon(session, job_id, attempt):
                 session.rollback()
                 return False
             # Detach before mutating: the in-memory mark_failed only computes the outcome
@@ -3143,12 +3157,13 @@ class SQLAlchemyBackend(DatabaseBackend):
             task = session.exec(stmt).first()
             return task
 
-    def release_job(self, job_id: int) -> bool:
+    def release_job(self, job_id: int, attempt=None) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once. Returns True iff an open attempt was released.
+        queues the job once. With ``attempt`` only that attempt is released, never a later one
+        of another worker (#85). Returns True iff an open attempt was released.
         """
         with self._get_session() as session:
             dialect = session.bind.dialect.name if session.bind is not None else ""
@@ -3156,11 +3171,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             if job is None or job.status != "queued":
                 return False
             # Lock order of every writer: ready entry first (insert below), then the row.
-            closed = lean.execute(
-                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
-                outcome=OUTCOME_ABANDONED,
-            ).rowcount
-            if closed < 1:
+            if not self._abandon(session, job_id, attempt):
                 session.rollback()
                 return False  # not running: nothing to release
             ready_sql.write_ready(session, dialect, [job])

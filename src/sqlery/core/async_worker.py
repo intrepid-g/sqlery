@@ -119,8 +119,9 @@ class _SyncLivenessAdapter:
     def get_running_jobs_for_liveness(self, queue_names: list[str] | None = None) -> list:
         return self._call(self._backend.aget_running_jobs_for_liveness(queue_names))
 
-    def fail_zombie_job(self, job_id: Any, reason: str) -> bool:
-        return self._call(self._backend.afail_zombie_job(job_id, reason))
+    def fail_zombie_job(self, job_id: Any, reason: str, attempt: Any = None) -> bool:
+        fenced = attempt_kwargs(attempt, self._backend.afail_zombie_job)
+        return self._call(self._backend.afail_zombie_job(job_id, reason, **fenced))
 
 
 class _SkipJobsBackend:
@@ -139,8 +140,9 @@ class _SkipJobsBackend:
         skip = set(self._skip_ids())
         return [r for r in records if r.job_id not in skip]
 
-    def fail_zombie_job(self, job_id: Any, reason: str) -> bool:
-        return self._backend.fail_zombie_job(job_id, reason)
+    def fail_zombie_job(self, job_id: Any, reason: str, attempt: Any = None) -> bool:
+        fenced = attempt_kwargs(attempt, self._backend.fail_zombie_job)
+        return self._backend.fail_zombie_job(job_id, reason, **fenced)
 
 
 class AsyncWorker:

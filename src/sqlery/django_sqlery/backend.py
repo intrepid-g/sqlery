@@ -24,6 +24,7 @@ from sqlery.core import history as history_core
 from sqlery.core.attempts import (
     OUTCOME_ABANDONED,
     OUTCOME_SUCCESS,
+    AttemptHandle,
     AttemptInfo,
 )
 
@@ -1486,7 +1487,11 @@ class DjangoBackend(DatabaseBackend):
 
         jobs = list(query)
         job_ids = [j.id for j in jobs]
-        attempts = self.get_open_attempts(job_ids)
+        # Old: self.get_open_attempts(job_ids), whose view has no token (#85)
+        attempts = {
+            a.job_id: a
+            for a in lean.objects("attempt.open_of_jobs.ordered", JobAttempt, job_ids=job_ids)
+        } if job_ids else {}
         abandoned_counts: dict[int, int] = {}
         if job_ids:
             from django.db.models import Count
@@ -1523,30 +1528,45 @@ class DjangoBackend(DatabaseBackend):
                     has_worker=worker is not None,
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
+                    attempt=AttemptHandle(attempt.id, attempt.token, job.id),
                 )
             )
         return records
 
-    def fail_zombie_job(self, job_id: int, reason: str) -> bool:
+    @staticmethod
+    def _abandon(job_id: int, attempt) -> bool:
+        """Abandon the given open attempt, or whichever is open if None; False if there is none
+        (any more)."""
+        if attempt is None:
+            closed = JobAttempt.close_open(job_id, OUTCOME_ABANDONED)
+            return db_contract.closed_the_attempt(closed)
+        try:
+            JobAttempt.close(attempt, OUTCOME_ABANDONED)
+        except JobFencingError:
+            return False
+        return True
+
+    def fail_zombie_job(self, job_id: int, reason: str, attempt=None) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction as the failure (a late completion
         from the dead worker is rejected). A job that is not running (it finished, or was
-        requeued, since the sweep looked) is left alone and False is returned.
+        requeued, since the sweep looked) is left alone and False is returned. With ``attempt``
+        only that attempt is recovered: if it has ended, the job belongs to another worker.
         """
         job = self.QueuedJob.objects.filter(id=job_id).first()
         # Old: job.status != "queued"  (clause DB-2)
         if job is None or not db_contract.can_be_running(job.status):
             return False
-        attempt = job.open_attempt()
-        if attempt is None:
+        running = job.open_attempt()
+        if running is None:
             return False  # not running
-        job.show_running(attempt)
+        job.show_running(running)
         with write_atomic():
             # Closing the open attempt is the arbiter between recovery, a completion and a
             # requeue (each closes it exactly once): lose that race and there is nothing to do.
             # Old: close_open(...) < 1  (clause DB-3)
-            if not db_contract.closed_the_attempt(JobAttempt.close_open(job_id, OUTCOME_ABANDONED)):
+            if not self._abandon(job_id, attempt):
                 return False
             job.mark_failed(error=reason, termination_reason="zombie_job")
         return True
@@ -1879,12 +1899,13 @@ class DjangoBackend(DatabaseBackend):
         except self.ScheduledTask.DoesNotExist:
             return None
 
-    def release_job(self, job_id: int) -> bool:
+    def release_job(self, job_id: int, attempt=None) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once. Returns True iff an open attempt was released.
+        queues the job once. With ``attempt`` only that attempt is released, never a later one
+        of another worker (#85). Returns True iff an open attempt was released.
         """
         with write_atomic():
             job = lean.first("job.queued_by_id", self.QueuedJob, job_id=job_id)
@@ -1892,7 +1913,7 @@ class DjangoBackend(DatabaseBackend):
                 return False
             # Closing the open attempt is the arbiter between a requeue, a completion and a
             # recovery (each closes it exactly once).
-            if JobAttempt.close_open(job_id, OUTCOME_ABANDONED) < 1:
+            if not self._abandon(job_id, attempt):
                 return False
             ready.add([job])
             return True

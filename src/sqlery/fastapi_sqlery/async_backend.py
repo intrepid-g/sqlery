@@ -376,11 +376,12 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     has_worker=worker is not None,
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
+                    attempt=AttemptHandle(attempt.id, attempt.token, job.id),
                 )
             )
         return records
 
-    async def afail_zombie_job(self, job_id, reason: str) -> bool:
+    async def afail_zombie_job(self, job_id, reason: str, attempt=None) -> bool:
         """Async twin of ``SQLAlchemyBackend.fail_zombie_job`` (still-running jobs only)."""
         factory = get_async_session_factory()
         async with factory() as session:
@@ -399,6 +400,8 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             # Abandon the open attempt in the same transaction as the failure.
             closed = await session.execute(
                 attempt_sql.close_unfenced_stmt(job_id, OUTCOME_ABANDONED, _utcnow())
+                if attempt is None  # else only the attempt that the sweep looked at (#85)
+                else attempt_sql.close_exact_stmt(attempt, OUTCOME_ABANDONED, _utcnow())
             )
             if closed.rowcount < 1:
                 await session.rollback()

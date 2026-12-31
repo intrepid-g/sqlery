@@ -17,6 +17,7 @@ from pathlib import Path
 from ..compat import get_backend, get_config, is_django_mode
 from . import history as history_core
 from . import liveness
+from .attempts import attempt_kwargs
 from .claiming import get_node_id
 from sqlery.contract import dead_worker_reaper, zombie_sweep
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
@@ -939,7 +940,9 @@ class DaemonManager:
                 )
                 if action == "requeue" and hasattr(backend, "release_job"):
                     try:
-                        released = backend.release_job(rec.job_id)
+                        released = backend.release_job(
+                            rec.job_id, **attempt_kwargs(rec.attempt, backend.release_job)
+                        )
                         if released is not False:
                             failed_count += 1
                             logger.info(
@@ -953,7 +956,8 @@ class DaemonManager:
                     # transaction as the failure, so a late completion from the dead worker's
                     # attempt is rejected (JobFencingError) and cannot clobber the recovery.
                     try:
-                        if backend.fail_zombie_job(rec.job_id, reason):
+                        fenced = attempt_kwargs(rec.attempt, backend.fail_zombie_job)
+                        if backend.fail_zombie_job(rec.job_id, reason, **fenced):
                             failed_count += 1
                             logger.info(f"Failed zombie running job #{rec.job_id}: {reason}")
                     except Exception as e:
