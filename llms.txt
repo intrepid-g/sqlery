@@ -162,6 +162,7 @@ Accurate as of the 0.28 source (spot-checked; confirm a setting name in `setting
 
 - [CHANGELOG.md](CHANGELOG.md): the most current statement of semantics (claims, retries, worker pool, upgrade notes). Read the top sections first.
 - [docs/CELERY_PARITY.md](docs/CELERY_PARITY.md): `apply_async`, `AsyncResult`, retries, canvas, revoke, signals, time limits, solar schedules.
+- `sqlery.compat.celery`: Celery 5.5's import paths (`Celery`, `shared_task`, `canvas`, `result`, `schedules`, `signals`, `exceptions`, `states`, `utils.log`) for projects that migrate; for new code use `from sqlery import job`. What sqlery lacks is a no-op with `CompatWarning`, or raises `CompatNotSupportedError` where that would lose work. `beat_schedule` runs only after `app.sync_beat_schedule()` (call it at each deploy). Table of all paths: docs/CELERY_PARITY.md, "Import paths".
 - [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md): `SQLERY_*` variables (the worker-pool section is current; check the rest).
 - [docs/design/queue-robustness.md](docs/design/queue-robustness.md): claiming, ready queue, partitions, recovery.
 - [docs/guides/scheduled-tasks-vs-tick-loop.md](docs/guides/scheduled-tasks-vs-tick-loop.md): when to use `ScheduledTask` instead of a custom polling loop.
@@ -173,7 +174,7 @@ Accurate as of the 0.28 source (spot-checked; confirm a setting name in `setting
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): worker-pool and tuning sections are current; the database-connection examples use `BackendFactory` and are stale.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): large; some parts predate v0.13. Verify against source.
-- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked. `sqlery.compat.rq` is a drop-in package supporting RQ 1.x, 2.x, and 3.x public APIs (submodules `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, `webhook`), with documented approximations for `Repeat`, `RateLimit`, and `Webhook`.
+- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked. `sqlery.compat.rq` is a drop-in package supporting RQ 1.x, 2.x, and 3.x public APIs (submodules `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, `webhook`, `timeouts`, `cron`), with documented approximations for `Repeat`, `RateLimit`, and `Webhook`.
 - [docs/SECURITY.md](docs/SECURITY.md), [docs/TESTING.md](docs/TESTING.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): background reading, unchecked.
 - [tests/](tests/): behaviour reference (for example `test_canvas.py`, `test_async_worker.py`, `test_async_result.py`).
 
