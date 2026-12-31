@@ -36,8 +36,8 @@ def expect(channel: wire.Channel, kind: int) -> dict:
     return body
 
 
-def own_connection_lost() -> bool:
-    """Whether today's child could not store an outcome now, as its own connection is gone.
+def own_connection_loss() -> Exception | None:
+    """What today's child would meet storing something now, if its own connection is gone.
 
     Django keeps one connection for the whole job. After a failure the executor has closed it, so
     there a new one is opened, which today's child needs too. A connection that is open costs no
@@ -46,14 +46,14 @@ def own_connection_lost() -> bool:
     that cannot be reached loses the outcome, and the parent finds that out.
     """
     if not is_django_mode():
-        return False
+        return None
     from django.db import connections, router
 
     from ..django_sqlery.models import QueuedJob
 
     connection = connections[router.db_for_write(QueuedJob)]
     if connection.vendor != "postgresql":
-        return False
+        return None
     try:
         raw = connection.connection
         if raw is None:
@@ -62,8 +62,9 @@ def own_connection_lost() -> bool:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
     except Exception as e:
-        return is_connection_lost(e)
-    return False
+        if is_connection_lost(e):
+            return e
+    return None
 
 
 def _readable(fd: int) -> bool:
@@ -206,7 +207,7 @@ class ParentBackend:
         ok = body["ok"]
         if not self.alone:
             body["seconds"] = time.monotonic() - self.started
-            body["connection_lost"] = own_connection_lost()
+            body["connection_lost"] = own_connection_loss() is not None
             unsendable = None
             try:
                 reply = self._ask(wire.OUTCOME, body)
@@ -279,7 +280,13 @@ class ParentBackend:
     # --- retries: the parent creates the retry and archives the original in one step ---
 
     def get_latest_retry(self, job_id):
-        return get_backend().get_latest_retry(job_id) if self.alone else None
+        if self.alone:
+            return get_backend().get_latest_retry(job_id)
+        # Lost since the failure was stored: today's child fails here, and the sweep makes the retry.
+        lost = own_connection_loss()
+        if lost is not None:
+            raise lost
+        return None
 
     def mark_job_archived(self, job_id):
         if self.alone:

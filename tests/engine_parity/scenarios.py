@@ -1055,6 +1055,29 @@ def webhooks_after_cut_connections(run: Run):
     _cut_and_call_back(run, **hook)
 
 
+@scenario("DBCON-2", "RETRY-3", modes=DJANGO, kinds=PG)
+def retry_after_parent_lost_connection(run: Run):
+    """Only the parent's connection dies, during ``on_failure``: the retry is made at once."""
+    run.job(
+        "hit", "boom", max_retries=1, retry_backoff=1,
+        on_failure_path="parity_tasks.on_failure_cut_others",
+    )  # fmt: skip
+    run.worker()
+    run.wait_done(timeout=20)
+
+
+@scenario("DBCON-2", "RETRY-3", modes=DJANGO, kinds=PG)
+def retry_after_both_lost_connection(run: Run):
+    """The child's connection dies too: the retry is left to the sweep, a minute later."""
+    run.job("hit", "boom", max_retries=1, on_failure_path="parity_tasks.on_failure_cut_all")
+    run.worker()
+    run.wait_event("on_failure")
+    run.wait_idle(timeout=20)
+    time.sleep(2)
+    retries = run.db.query("SELECT count(*) AS n FROM sqlery_queued_job WHERE parent_job_id > 0")
+    run.note("retries", retries[0]["n"])
+
+
 @scenario("DBCON-1", "DBCON-4", "DONE-8", kinds=PG, time_tol=8)
 def database_outage(run: Run):
     """The database is away for seconds: while a job completes, and while the worker is idle."""

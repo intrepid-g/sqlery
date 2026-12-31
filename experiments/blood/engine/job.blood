@@ -378,26 +378,39 @@ priv fn Worker.retry_kept(mut w: Worker, row: store.Job, delay: Option<f64>) nee
     }
 }
 
-/// Answers `retry`: makes the retry of the failure just stored.
+/// Answers `retry`: makes the retry of the failure just stored. That the parent's connection is
+/// lost means nothing (Python's child makes it through its own), unless no new one can be had.
 priv fn Worker.make_retry(mut w: Worker, r: Running, delay: f64) -> db.Json needs { World } {
     let .Some(row) = r.failed else {
         return .Object([entry("result", text("rejected")), entry("error", text("no failure to retry")), entry("error_type", text("RuntimeError"))])
     }
-    let answer = try {
-        w.connected()?
-        let made = store.retry_job(mut w.db, row, store.RetryShape { countdown: .Some(delay), told: true })?
-        db.Json.Object([
-            entry("result", text("stored")), entry("retry_id", int(made.id)), entry("created_at", time(made.created_at)),
-            entry("existed", .Bool(made.existed)), entry("staged", .Bool(made.staged)),
-        ])
-    } catch {
-        e => {
-            w.noted(e)
-            rejection(e, w.set.django, w.db.take_refused())
+    let renewed = false
+    while true {
+        let reached = false
+        let answer = try {
+            w.connected()?
+            reached = true
+            let made = store.retry_job(mut w.db, row, store.RetryShape { countdown: .Some(delay), told: true })?
+            db.Json.Object([
+                entry("result", text("stored")), entry("retry_id", int(made.id)), entry("created_at", time(made.created_at)),
+                // At the second try, one that exists is that of the first, whose COMMIT got no answer.
+                entry("existed", .Bool(made.existed && !renewed)), entry("staged", .Bool(made.staged)),
+            ])
+        } catch {
+            e => {
+                w.noted(e)
+                if reached && !renewed && e.is_connection_lost() {
+                    w.collect()
+                    renewed = true
+                    continue
+                }
+                rejection(e, w.set.django, w.db.take_refused())
+            }
         }
+        w.collect()
+        return answer
     }
-    w.collect()
-    answer
+    .Null
 }
 
 /// A retry that succeeded makes its live ancestors succeed (DONE-5). Python passes no failure up.

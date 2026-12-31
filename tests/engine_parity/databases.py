@@ -86,7 +86,9 @@ class Database:
         if self.kind == "pg":
             import psycopg
 
-            return psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
+            return psycopg.connect(
+                self.dsn, autocommit=True, connect_timeout=5, application_name="parity-harness"
+            )
         conn = sqlite3.connect(self.name, timeout=20, isolation_level=None)
         conn.execute("PRAGMA busy_timeout=20000")
         return conn

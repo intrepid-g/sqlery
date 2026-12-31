@@ -255,13 +255,13 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 - After `stored` the child may send another `outcome` with `ok: false`: the hard limit struck during the webhook or a callback, and today's code then tries to record the failure. Store it like any other; the attempt is closed, so the answer is `fenced`.
 - Connection lost: the parent does not answer until it has stored the outcome (DBCON-4). It answers `callbacks: false` if the child reported `connection_lost`, or if the first new connection could not be opened. A connection of the parent that died and was replaced at once changes nothing: today's child stores through its own.
 
-`retry`: create the retry now. Sent after `on_failure`, only when `will_retry` and only after `stored`.
+`retry`: create the retry now. Sent after `on_failure`, only when `will_retry` and only after `stored`. A child whose own connection has been lost since does not send it: today's child could not create the retry either. It goes to `done` with exit 1, and the sweep creates the retry.
 
 | Field | Type | |
 |---|---|---|
 | `delay` | number | seconds from now |
 
-The parent creates the retry from the job's row (RETRY-3, 4, 7), archives the original, clears the marker, and answers `stored` with `retry_id`, or `rejected` when it could not: the child logs it and goes to `done` with exit 1; the sweep will create the retry later.
+The parent creates the retry from the job's row (RETRY-3, 4, 7), archives the original, clears the marker, and answers `stored` with `retry_id`, or `rejected` when it could not. If its own connection turns out to be dead it opens a new one and tries once more. After `rejected` the child logs it and goes to `done` with exit 1; the sweep will create the retry later.
 
 `done`: the child is finished with this job. Nothing about the job follows.
 

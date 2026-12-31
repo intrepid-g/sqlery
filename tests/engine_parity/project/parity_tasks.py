@@ -256,6 +256,34 @@ def on_failure_gated(job, connection, exc_type, exc_value, tb):
     gate("callback")
 
 
+def on_failure_cut_others(job, connection, exc_type, exc_value, tb):
+    """The first attempt ends the worker parent's database connections; this process keeps its own."""
+    from django.db import connection as own
+
+    if job.retry_count == 0:
+        with own.cursor() as cur:
+            cur.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+                " AND application_name <> 'parity-harness'"
+            )
+    emit("on_failure", job=str(job.id))
+
+
+def on_failure_cut_all(job, connection, exc_type, exc_value, tb):
+    """Ends the connection of this process too."""
+    from django.db import DatabaseError
+    from django.db import connection as own
+
+    on_failure_cut_others(job, connection, exc_type, exc_value, tb)
+    if job.retry_count == 0:
+        try:
+            with own.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        except DatabaseError:
+            pass
+
+
 def on_success_gated(job, connection, result, *args, **kwargs):
     emit("on_success", job=str(job.id))
     gate("callback")
