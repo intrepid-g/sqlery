@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import zoneinfo
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,19 +21,24 @@ def stored(path, table, columns):
     return rows
 
 
-@pytest.mark.parametrize("mode, engine", [("standalone", "sqlite"), ("django", "sqlite"), ("libsql", "libsql")])
-def test_blood_stores_what_python_stores(probe, tmp_path, mode, engine):
+@pytest.mark.parametrize(
+    "mode, engine, zone",
+    [("standalone", "sqlite", []), ("django", "sqlite", []), ("libsql", "libsql", []), ("django", "sqlite", ["1", "America/New_York"]), ("django", "sqlite", ["0", "Europe/Dublin"]), ("libsql", "libsql", ["0", "America/New_York"])],
+)
+def test_blood_stores_what_python_stores(probe, tmp_path, mode, engine, zone):
     theirs, ours = tmp_path / "python.db", tmp_path / "blood.db"
     seed = random.randrange(2**32)
     print("seed", seed)
-    done = subprocess.run([sys.executable, Path(__file__).parent / "rows_writer.py", mode, theirs, str(seed)], cwd=tmp_path, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, Path(__file__).parent / "rows_writer.py", mode, theirs, str(seed), *zone], cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     tables = json.loads(done.stdout.splitlines()[-1])
     c = sqlite3.connect(theirs)
     c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     c.close()
     shutil.copy(theirs, ours)
-    p = probe(engine, ours, writer="sqlalchemy" if mode == "standalone" else "django")
+    django = {"writer": "django", "use_tz": zone[:1] != ["0"], "zone": zone[1] if zone else "", "paths": list(zoneinfo.TZPATH)}
+    options = {} if mode == "standalone" else django
+    p = probe(engine, ours, **options)
     convert, kinds, cells = probe(), set(), 0
     for table, (columns, rows) in tables.items():
         p.run(f"DELETE FROM {table}")
@@ -50,13 +56,15 @@ def test_blood_stores_what_python_stores(probe, tmp_path, mode, engine):
                 cells += 1
         kinds |= {k for _, k in columns}
         # And back: Blood reads Python's timestamps as Python does.
-        reader = probe(engine, theirs)
+        reader = probe(engine, theirs, **options)
         for name in [n for n, k in columns if k == "time"]:
             i = [n for n, _ in columns].index(name)
-            for [raw], row in zip(reader.rows(f"SELECT {name} FROM {table} ORDER BY id"), rows, strict=True):
-                assert (raw is None) == (row[i] is None)
-                if raw:
-                    us = convert.ask("convert", what="time", text=raw[1])["us"]
-                    assert us == (datetime.fromisoformat(row[i][1]) - datetime(1970, 1, 1, tzinfo=timezone.utc)) // (datetime.resolution)
+            reader.send("times", sql=f"SELECT {name} FROM {table} ORDER BY id")
+            for got, row in zip(json.loads(reader.process.stdout.readline()), rows, strict=True):
+                assert (got is None) == (row[i] is None)
+                if got and row[i][0] == "local":
+                    assert got[1] == int(row[i][1])
+                elif got:
+                    assert got[0] == (datetime.fromisoformat(row[i][1]) - datetime(1970, 1, 1, tzinfo=timezone.utc)) // datetime.resolution
     assert kinds == {"json", "time", "bool", "float", "int", "uuid", "text"}
-    print(f"{mode}: {cells} cells identical")
+    print(f"{mode} {zone}: {cells} cells identical")

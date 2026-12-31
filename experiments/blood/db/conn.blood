@@ -20,6 +20,8 @@ pub struct Options {
     pub prepared: bool = false
     /// How instants are written into a SQLite file.
     pub writer: Writer = .SqlAlchemy
+    /// The zone times are written in; see [[Times]].
+    pub times: Times = Times.utc()
     /// Read a SQLite path that starts with `file:` as a URI. Django does, standalone mode does not.
     pub uri: bool = false
     /// SQLite's busy timeout until `setup` sets another: `sqlite3.connect(timeout=5.0)`.
@@ -85,7 +87,8 @@ priv fn open_ready(engine: Engine, target: Target, options: Options) -> u64 need
         .Libsql(path) => sqlite_open(engine, path, options.uri, options.busy_ms.to_i32())?
     }
     errdefer shut(engine, handle)
-    for sql in options.setup { let _ = run_raw(engine, handle, sql, [], options.writer)? }
+    if engine is .Postgres { postgres_zone(handle, options)? }
+    for sql in options.setup { let _ = run_raw(engine, handle, sql, [], options)? }
     handle
 }
 
@@ -94,8 +97,8 @@ priv fn shut(engine: Engine, handle: u64) needs { Native } {
     if engine is .Postgres { Libpq.finish(handle) } else { let _ = sq_close(engine, handle) }
 }
 
-priv fn run_raw(engine: Engine, handle: u64, sql: str, params: [Value], writer: Writer) -> Rows needs { Native } fails { Error } {
-    if engine is .Postgres { postgres_run(handle, sql, params, .None)? } else { sqlite_run(engine, handle, sql, params, writer)? }
+priv fn run_raw(engine: Engine, handle: u64, sql: str, params: [Value], options: Options) -> Rows needs { Native } fails { Error } {
+    if engine is .Postgres { postgres_run(handle, sql, params, .None, options)? } else { sqlite_run(engine, handle, sql, params, options)? }
 }
 
 /// Frees what the connection holds. The server or SQLite rolls an open transaction back.
@@ -120,7 +123,7 @@ pub fn Conn.engine(c: Conn) -> Engine { c.engine }
 pub fn Conn.reconnect(mut c: Conn) needs { Native } fails { Error } {
     drop_handle(mut c)
     c.handle = open_ready(c.engine, c.target, c.options)?
-    for channel in c.channels { let _ = run_raw(c.engine, c.handle, "LISTEN ${quoted(channel)}", [], c.options.writer)? }
+    for channel in c.channels { let _ = run_raw(c.engine, c.handle, "LISTEN ${quoted(channel)}", [], c.options)? }
 }
 
 priv fn check_open(c: Conn) fails { Error } {
@@ -132,22 +135,22 @@ priv fn check_open(c: Conn) fails { Error } {
 /// hold several statements, and is never prepared.
 pub fn Conn.run(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
     check_open(c)?
-    if !c.options.prepared || params.len() == 0 { return run_raw(c.engine, c.handle, sql, params, c.options.writer)? }
+    if !c.options.prepared || params.len() == 0 { return run_raw(c.engine, c.handle, sql, params, c.options)? }
     if c.engine is .Postgres { run_named(mut c, sql, params)? } else { run_kept(mut c, sql, params)? }
 }
 
 priv fn run_named(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native } fails { Error } {
     // The types belong to the statement: 1 and 2^40 are prepared apart.
     let key = sql.clone()
-    for p in params { key.push(" ${oid_of(p)}") }
+    for p in params { key.push(" ${oid_of(p, c.options)}") }
     let n = c.prepared.get_cloned(key) ?? 0
     if n == 0 {
         c.next_name += 1
         n = c.next_name
-        postgres_prepare(c.handle, sql, params, "_db_$n")?
+        postgres_prepare(c.handle, sql, params, "_db_$n", c.options)?
         c.prepared.insert(key.clone(), n)
     }
-    match move (try postgres_run(c.handle, sql, params, .Some("_db_$n"))) {
+    match move (try postgres_run(c.handle, sql, params, .Some("_db_$n"), c.options)) {
         .Ok(rows) => rows
         .Err(e) => {
             // A migration changed the statement's columns, or someone deallocated it: the next run prepares it again.
@@ -169,7 +172,7 @@ priv fn run_kept(mut c: Conn, sql: str, params: [Value]) -> Rows needs { Native 
         let _ = sq_reset(e, s)
         let _ = sq_clear(e, s)
     }
-    drain(e, c.handle, s, params, c.options.writer)?
+    drain(e, c.handle, s, params, c.options)?
 }
 
 /// Runs `sql` without parameters.
@@ -242,9 +245,7 @@ pub fn Conn.reset(mut c: Conn) needs { Native } fails { Error } {
         c.rollback()?
         return
     }
-    let sql = RESET.clone()
-    for statement in c.options.setup { sql.push("; $statement") }
-    if !c.in_transaction() && clean(mut c, sql) { return }
+    if !c.in_transaction() && clean(mut c, RESET) { return }
     c.reconnect()?
 }
 
@@ -252,6 +253,10 @@ priv fn clean(mut c: Conn, sql: str) -> bool needs { Native } {
     try {
         c.begin(.Default)?
         let _ = c.script(sql)?
+        postgres_zone(c.handle, c.options)?
+        let setup = ""
+        for statement in c.options.setup { setup.push("$statement; ") }
+        if setup.len() > 0 { let _ = c.script(setup)? }
         c.commit()?
         true
     } catch { Error { .. } => false }

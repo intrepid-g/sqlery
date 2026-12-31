@@ -31,6 +31,7 @@ priv fn parameter(x: db.Json) -> db.Value fails { std.Malformed, std.Overflow } 
         "bytes" => .Bytes(unhex(text))
         "bool" => .Bool(text == "true")
         "time" => .Time(db.Timestamp.parse(text)?)
+        "local" => .Local(db.Local { us: std.num.parse_i64(text)? })
         "uuid" => .Uuid(std.Uuid.parse(text)?)
         "json" => .Json(text.clone())
         _ => .Text(text.clone())
@@ -61,6 +62,7 @@ priv fn shown(v: db.Value) -> db.Json {
         .Bytes(b) => pair("bytes", std.enc.hex_str(b))
         .Bool(b) => pair("bool", "$b")
         .Time(t) => pair("time", t.isoformat())
+        .Local(l) => pair("local", "${l.us}")
         .Uuid(u) => pair("uuid", u.text())
         .Json(s) => pair("json", s)
     }
@@ -128,7 +130,59 @@ priv fn target_of(request: db.Json) -> db.Target {
     }
 }
 
-priv fn options_of(request: db.Json) -> db.Options {
+priv fn load_zone(request: db.Json) -> db.Zone needs { std.sys.Fs } fails { db.NoZone } {
+    let paths: Vec<str> = []
+    if request.field("paths") is .Some(.List(items)) { for item in items { if item is .Text(s) { paths.push(s.clone()) } } }
+    db.Zone.load(get(request, "zone"), paths)?
+}
+
+/// `use_tz` as in Django's settings; without it, standalone mode.
+priv fn times_of(request: db.Json) -> db.Times needs { db.Native, std.sys.Fs } fails { db.NoZone } {
+    match request.field("use_tz") {
+        .Some(.Bool(true)) => db.Times.aware(if get(request, "zone") == "" { db.Zone.utc() } else { load_zone(request)? })
+        .Some(.Bool(false)) => db.Times.naive(load_zone(request)?, if get(request, "tz") == "" { .None } else { .Some(get(request, "tz")) })
+        _ => db.Times.utc()
+    }
+}
+
+/// `ZoneInfo` itself: the wall time of each instant in `utc`, the instant of each `[wall, fold]` in `wall`.
+priv fn zone(request: db.Json) -> db.Json needs { std.sys.Fs } {
+    let z = load_zone(request) catch { db.NoZone { reason, .. } => return .Object([entry("error", .Text("no_zone")), entry("message", .Text(reason.clone()))]) }
+    let locals: Vec<db.Json> = []
+    if request.field("utc") is .Some(.List(items)) {
+        for item in items {
+            let .Int(us) = item else { continue }
+            let l = z.local(db.Timestamp { us: std.num.parse_i64(us) ?? 0 }) catch { std.Overflow {} => { locals.push(.Null); continue } }
+            locals.push(.List([db.Json.int(l.us), .Bool(l.fold), .Text(z.isoformat(l))]))
+        }
+    }
+    let instants: Vec<db.Json> = []
+    if request.field("wall") is .Some(.List(items)) {
+        for item in items {
+            let .List(parts) = item else { continue }
+            let .Int(us) = parts[0] else { continue }
+            let t = z.instant(db.Local { us: std.num.parse_i64(us) ?? 0, fold: parts[1] is .Bool(true) }) catch { std.Overflow {} => { instants.push(.Null); continue } }
+            instants.push(db.Json.int(t.us))
+        }
+    }
+    .Object([entry("local", .List(locals)), entry("instant", .List(instants))])
+}
+
+/// Runs `sql` and reads every cell as a time: its instant, wall time, `fold` and wall text.
+priv fn read_times(mut c: db.Conn, sql: str, times: db.Times) -> db.Json needs { db.Native } fails { db.Error } {
+    let rows = c.script(sql)?
+    let out: Vec<db.Json> = []
+    for i in 0..rows.len() {
+        for j in 0..rows.columns.len() {
+            if rows.is_null(i, j) { out.push(.Null); continue }
+            let l = rows.local(i, j, times)?
+            out.push(.List([db.Json.int(rows.time(i, j, times)?.us), db.Json.int(l.us), .Bool(l.fold), .Text(l.isoformat())]))
+        }
+    }
+    .List(out)
+}
+
+priv fn options_of(request: db.Json, move times: db.Times) -> db.Options {
     let setup: Vec<str> = []
     if request.field("setup") is .Some(.List(items)) {
         for item in items { if item is .Text(s) { setup.push(s.clone()) } }
@@ -136,7 +190,7 @@ priv fn options_of(request: db.Json) -> db.Options {
     db.Options {
         setup, prepared: flag(request, "prepared"), uri: flag(request, "uri"),
         writer: if get(request, "writer") == "django" { .Django } else { .SqlAlchemy },
-        busy_ms: number(request, "busy_ms", 5000).to_u32(),
+        busy_ms: number(request, "busy_ms", 5000).to_u32(), times,
     }
 }
 
@@ -252,7 +306,7 @@ priv fn line(mut pending: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio 
 priv fn reply(move value: db.Json) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${value.dumps()}\n")? }
 
 /// Answers requests until stdin ends. The first `open` that works gives the connection.
-priv fn serve() needs { db.Native, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+priv fn serve() needs { db.Native, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let pending = std.bytes.Bytes.new()
     while line(mut pending)? is .Some(text) {
         let request = db.Json.loads(text)?
@@ -260,7 +314,17 @@ priv fn serve() needs { db.Native, std.sys.Stdio, std.sys.Poll, std.sys.Clock } 
             reply(convert(request))?
             continue
         }
-        match move (try db.connect(target_of(request), options_of(request))) {
+        if get(request, "op") == "zone" {
+            reply(zone(request))?
+            continue
+        }
+        let times = times_of(request) catch {
+            db.NoZone { reason, .. } => {
+                reply(.Object([entry("error", .Text("no_zone")), entry("message", .Text(reason.clone()))]))?
+                continue
+            }
+        }
+        match move (try db.connect(target_of(request), options_of(request, times.clone()))) {
             .Err(e) => reply(failed(e))?
             .Ok(c) => {
                 let conn = c
@@ -269,6 +333,12 @@ priv fn serve() needs { db.Native, std.sys.Stdio, std.sys.Poll, std.sys.Clock } 
                 while line(mut pending)? is .Some(next) {
                     let command = db.Json.loads(next)?
                     if get(command, "op") == "close" { break }
+                    if get(command, "op") == "times" {
+                        reply(read_times(mut conn, get(command, "sql"), times) catch {
+                            db.Error { engine, kind, code, message } => failed(db.Error { engine, kind, code: code.clone(), message: message.clone() })
+                        })?
+                        continue
+                    }
                     reply(answer(mut conn, command) catch {
                         db.Error { engine, kind, code, message } => failed(db.Error { engine, kind, code: code.clone(), message: message.clone() })
                         std.Malformed { .. } | std.Overflow | std.sys.IoError => .Object([entry("error", .Text("probe")), entry("message", .Text("a malformed request or a failed poll"))])

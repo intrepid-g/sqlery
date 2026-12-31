@@ -115,9 +115,9 @@ priv fn fraction(text: [u8], mut at: u64) -> i64 fails { std.Malformed } {
     us
 }
 
-/// Microseconds east of UTC; a text without an offset is UTC, as sqlery stores it.
+/// Microseconds east of UTC.
 priv fn offset(text: [u8], mut at: u64) -> i64 fails { std.Malformed } {
-    if at == text.len() || skip(text, mut at, 'Z') { return 0 }
+    if skip(text, mut at, 'Z') { return 0 }
     let west = text[at] == '-'
     if !west && text[at] != '+' { fail std.Malformed { at } }
     at += 1
@@ -135,8 +135,17 @@ priv fn offset(text: [u8], mut at: u64) -> i64 fails { std.Malformed } {
 }
 
 /// Reads what SQLAlchemy, Django and PostgreSQL (`DateStyle` ISO) write, and `isoformat()`.
+/// A text without an offset is UTC; [[Rows.time]] reads it in the zone of a Django project.
 /// Fails on what Python's `datetime` cannot hold: `infinity`, BC and years after 9999.
 pub fn Timestamp.parse(text: str) -> Timestamp fails { std.Malformed } {
+    let (wall, east) = read_time(text)?
+    let t = Timestamp { us: wall - (east ?? 0) }
+    if t.us < FIRST_US || t.us > LAST_US { fail std.Malformed { at: 0 } }
+    t
+}
+
+/// The wall time in `text`, and how far east of UTC it says it is, in microseconds.
+priv fn read_time(text: str) -> (i64, Option<i64>) fails { std.Malformed } {
     let raw = std.bytes.of_str(text)
     let at: u64 = 0
     let year = digits(raw, mut at, 4)?
@@ -149,6 +158,7 @@ pub fn Timestamp.parse(text: str) -> Timestamp fails { std.Malformed } {
     if day > std.time.days_in_month(year.to_i32(), m).to_i64() { fail std.Malformed { at: 8 } }
     let days = std.time.days_from_civil(std.time.date(year.to_i32(), m, std.time.Day(day.to_u8()))?)
     let us: i64 = 0
+    let east: Option<i64> = .None
     if at < raw.len() {
         if !skip(raw, mut at, ' ') { need(raw, mut at, 'T')? }
         let hour = digits(raw, mut at, 2)?
@@ -161,9 +171,8 @@ pub fn Timestamp.parse(text: str) -> Timestamp fails { std.Malformed } {
         }
         if hour > 23 || minute > 59 || second > 59 { fail std.Malformed { at: 11 } }
         us += ((hour * 60 + minute) * 60 + second) * 1_000_000
-        us -= offset(raw, mut at)?
+        if at < raw.len() { east = .Some(offset(raw, mut at)?) }
     }
-    let t = Timestamp { us: days * DAY_US + us }
-    if at != raw.len() || t.us < FIRST_US || t.us > LAST_US { fail std.Malformed { at } }
-    t
+    if at != raw.len() { fail std.Malformed { at } }
+    (days * DAY_US + us, east)
 }

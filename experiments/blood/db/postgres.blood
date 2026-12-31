@@ -79,6 +79,14 @@ priv fn postgres_open(dsn: str) -> u64 needs { Native } fails { Error } {
     }
 }
 
+/// Gives the session Django's zone. As Django does, only when the server has another one.
+priv fn postgres_zone(conn: u64, options: Options) needs { Native } fails { Error } {
+    if options.times.clock is .Utc { return }
+    let name = options.times.zone.name
+    if text_at(Libpq.parameter(conn, c"TimeZone")) == name { return }
+    let _ = postgres_run(conn, "SELECT set_config('TimeZone', '${name.replace("'", "''")}', false)", [], .None, options)?
+}
+
 /// psycopg shows the server's text without the leading "ERROR:  ".
 priv fn without_severity(message: str) -> str {
     let trimmed = message.trim()
@@ -102,20 +110,22 @@ priv fn result_error(conn: u64, result: u64) -> Error needs { Native } {
 }
 
 /// The OID psycopg gives a value of this type, and with it the same casts and plans.
-priv fn oid_of(value: Value) -> u32 {
+priv fn oid_of(value: Value, options: Options) -> u32 {
     match value {
         .Null | .Text(_) => 0
         .Int(n) => if n >= -32768 && n <= 32767 { 21 } else if n >= -2147483648 && n <= 2147483647 { 23 } else { 20 }
         .Float(_) => 701
         .Bytes(_) => 17
         .Bool(_) => 16
-        .Time(_) => 1184
+        .Time(_) => if options.times.clock is .Naive { 1114 } else { 1184 }
+        .Local(_) => if options.times.clock is .Naive { 1114 } else { 1184 }
         .Uuid(_) => 2950
-        .Json(_) => 114
+        // json for SQLAlchemy, jsonb for Django: only jsonb refuses a lone surrogate or \u0000.
+        .Json(_) => if options.writer is .Django { 3802 } else { 114 }
     }
 }
 
-priv fn parameter_text(value: Value) -> Option<str> {
+priv fn parameter_text(value: Value, options: Options) -> Option<str> needs { Native } fails { std.Overflow } {
     match value {
         .Null => .None
         .Int(n) => .Some("$n")
@@ -124,22 +134,25 @@ priv fn parameter_text(value: Value) -> Option<str> {
         .Json(s) => .Some(s.clone())
         .Bytes(b) => .Some("\\x${std.enc.hex_str(b)}")
         .Bool(b) => .Some(if b { "t" } else { "f" })
-        .Time(t) => .Some(t.postgres_text())
+        // Django sends a naive time as `timestamp`; the server applies the session's zone, and takes
+        // the second pass of an hour that happens twice.
+        .Time(t) => .Some(if options.times.clock is .Naive { options.times.local(t)?.text() } else { t.postgres_text() })
+        .Local(l) => .Some(if options.times.clock is .Naive { l.text() } else { options.times.instant(l)?.postgres_text() })
         .Uuid(u) => .Some(u.text())
     }
 }
 
 /// Runs `sql`. Without parameters it goes by the simple protocol and may hold several statements;
 /// the last one's rows come back. With parameters it is one unnamed statement, or the prepared one `name`.
-priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>) -> Rows needs { Native } fails { Error } {
+priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>, options: Options) -> Rows needs { Native } fails { Error } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
         if params.len() == 0 { return finish(conn, Libpq.send(conn, text))? }
         let types: Vec<u32> = []
         let values: Vec<u64> = []
         for p in params {
-            types.push(oid_of(p))
-            match parameter_text(p) {
+            types.push(oid_of(p, options))
+            match parameter_text(p, options) catch { std.Overflow => fail failure(.Postgres, .Value, "the time is outside the years 1 to 9999") } {
                 .None => values.push(0)
                 .Some(t) => {
                     let c = std.ffi.CStr.from_str(t) catch { std.Malformed { .. } => fail failure(.Postgres, .Value, "PostgreSQL text cannot hold a NUL byte") }
@@ -155,12 +168,12 @@ priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>) ->
 }
 
 /// Prepares `sql` as `name`, for parameters of the types in `params`.
-priv fn postgres_prepare(conn: u64, sql: str, params: [Value], name: str) needs { Native } fails { Error } {
+priv fn postgres_prepare(conn: u64, sql: str, params: [Value], name: str, options: Options) needs { Native } fails { Error } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
         let label = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "bad statement name") }
         let types: Vec<u32> = []
-        for p in params { types.push(oid_of(p)) }
+        for p in params { types.push(oid_of(p, options)) }
         let _ = finish(conn, Libpq.send_prepare(conn, label, text, params.len().to_i32(), types))?
     }
 }

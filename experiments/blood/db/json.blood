@@ -8,12 +8,20 @@ pub enum Json {
     Int(str)
     Float(f64)
     Text(str)
+    /// A string with half a surrogate pair, which Python's `str` holds and a Blood `str` cannot:
+    /// the JSON between the quotes, escaped as `json.dumps` does.
+    Escaped(str)
     List(Vec<Json>)
     /// In insertion order, each key once.
     Object(Vec<Entry>)
 }
 
-pub struct Entry { pub key: str, pub value: Json }
+pub struct Entry {
+    pub key: str
+    pub value: Json
+    /// The key is of the [[Json.Escaped]] kind.
+    pub escaped: bool = false
+}
 
 /// Python's nesting is bounded by its recursion limit; so is ours.
 priv const DEPTH: u64 = 900
@@ -53,6 +61,11 @@ priv fn push_unit(mut out: str, unit: u32) {
 
 priv fn push_text(mut out: str, text: str) {
     out.push("\"")
+    push_escaped(mut out, text)
+    out.push("\"")
+}
+
+priv fn push_escaped(mut out: str, text: str) {
     for c in text.chars() {
         let code: u32 = c
         if code == '"' { out.push("\\\"") }
@@ -69,6 +82,11 @@ priv fn push_text(mut out: str, text: str) {
             push_unit(mut out, 0xdc00 + (code - 0x10000 & 1023))
         }
     }
+}
+
+priv fn push_quoted(mut out: str, escaped: str) {
+    out.push("\"")
+    out.push(escaped)
     out.push("\"")
 }
 
@@ -79,6 +97,7 @@ priv fn push_json(mut out: str, value: Json) {
         .Int(n) => out.push(n)
         .Float(x) => out.push(float_text(x))
         .Text(t) => push_text(mut out, t)
+        .Escaped(t) => push_quoted(mut out, t)
         .List(items) => {
             out.push("[")
             for i in 0..items.len() {
@@ -91,7 +110,7 @@ priv fn push_json(mut out: str, value: Json) {
             out.push("{")
             for i in 0..entries.len() {
                 if i > 0 { out.push(", ") }
-                push_text(mut out, entries[i].key)
+                if entries[i].escaped { push_quoted(mut out, entries[i].key) } else { push_text(mut out, entries[i].key) }
                 out.push(": ")
                 push_json(mut out, entries[i].value)
             }
@@ -112,7 +131,7 @@ pub fn Json.field(value: Json, key: str) -> Option<view Json> {
     match value {
         .Object(entries) => {
             for i in 0..entries.len() {
-                if entries[i].key == key { return .Some(entries[i].value) }
+                if !entries[i].escaped && entries[i].key == key { return .Some(entries[i].value) }
             }
             .None
         }
@@ -121,7 +140,7 @@ pub fn Json.field(value: Json, key: str) -> Option<view Json> {
 }
 
 /// `json.loads(text)`. `loads(text).dumps()` is what Python gives for the same two calls. Fails
-/// `at` the byte that is wrong, and on a lone surrogate, which a Blood `str` cannot hold.
+/// `at` the byte that is wrong.
 pub fn Json.loads(text: str) -> Json fails { std.Malformed } {
     let raw = std.bytes.of_str(text)
     let at: u64 = 0
@@ -149,7 +168,10 @@ priv fn read(raw: [u8], mut at: u64, depth: u64) -> Json fails { std.Malformed }
     blanks(raw, mut at)
     if at == raw.len() || depth > DEPTH { fail std.Malformed { at } }
     let c = raw[at]
-    if c == '"' { return .Text(read_text(raw, mut at)?) }
+    if c == '"' { 
+        let (text, escaped) = read_text(raw, mut at)?
+        return if escaped { .Escaped(text) } else { .Text(text) }
+    }
     if c == '[' { return read_list(raw, mut at, depth)? }
     if c == '{' { return read_object(raw, mut at, depth)? }
     if word(raw, mut at, "null") { return .Null }
@@ -192,17 +214,18 @@ priv fn read_object(raw: [u8], mut at: u64, depth: u64) -> Json fails { std.Malf
     while true {
         blanks(raw, mut at)
         if at == raw.len() || raw[at] != '"' { fail std.Malformed { at } }
-        let key = read_text(raw, mut at)?
+        let (key, escaped) = read_text(raw, mut at)?
         blanks(raw, mut at)
         if at == raw.len() || raw[at] != ':' { fail std.Malformed { at } }
         at += 1
         let value = read(raw, mut at, depth + 1)?
         // As in a Python dict: the last value wins, in the place of the first.
-        if places.get_cloned(key) is .Some(i) {
+        let place = if escaped { "e$key" } else { "t$key" }
+        if places.get_cloned(place) is .Some(i) {
             entries[i].value = value
         } else {
-            places.insert(key.clone(), entries.len())
-            entries.push(Entry { key, value })
+            places.insert(place, entries.len())
+            entries.push(Entry { key, value, escaped })
         }
         blanks(raw, mut at)
         if at == raw.len() || (raw[at] != ',' && raw[at] != '}') { fail std.Malformed { at } }
@@ -276,7 +299,8 @@ priv fn push_utf8(mut out: std.bytes.Bytes, code: u32) {
     }
 }
 
-priv fn read_escape(raw: [u8], mut at: u64, mut out: std.bytes.Bytes) fails { std.Malformed } {
+/// One escape. Half a surrogate pair comes back, and nothing is added to `out`.
+priv fn read_escape(raw: [u8], mut at: u64, mut out: std.bytes.Bytes) -> Option<u32> fails { std.Malformed } {
     if at == raw.len() { fail std.Malformed { at } }
     let c = raw[at]
     at += 1
@@ -287,29 +311,46 @@ priv fn read_escape(raw: [u8], mut at: u64, mut out: std.bytes.Bytes) fails { st
     else if c == 'b' { out.push_byte(8) }
     else if c == 'f' { out.push_byte(12) }
     else if c == 'u' {
-        let start = at
         let unit = read_unit(raw, mut at)?
         if unit < 0xd800 || unit > 0xdfff {
             push_utf8(mut out, unit)
-            return
+            return .None
         }
-        if unit > 0xdbff || !word(raw, mut at, "\\u") { fail std.Malformed { at: start } }
-        let low = read_unit(raw, mut at)?
-        if low < 0xdc00 || low > 0xdfff { fail std.Malformed { at: start } }
+        if unit > 0xdbff { return .Some(unit) }
+        let next = at
+        if !word(raw, mut next, "\\u") { return .Some(unit) }
+        let low = read_unit(raw, mut next)?
+        if low < 0xdc00 || low > 0xdfff { return .Some(unit) }
+        at = next
         push_utf8(mut out, 0x10000 + (unit - 0xd800 << 10) + (low - 0xdc00))
     }
     else { fail std.Malformed { at: at - 1 } }
+    .None
 }
 
-priv fn read_text(raw: [u8], mut at: u64) -> str fails { std.Malformed } {
+/// A string, and whether it is of the [[Json.Escaped]] kind.
+priv fn read_text(raw: [u8], mut at: u64) -> (str, bool) fails { std.Malformed } {
     let out = std.bytes.Bytes.new()
+    // The escaped form of everything up to the last lone surrogate.
+    let escaped: Option<str> = .None
     at += 1
     while true {
         if at == raw.len() || raw[at] < 32 { fail std.Malformed { at } }
         let c = raw[at]
         at += 1
         if c == '"' { break }
-        if c == '\\' { read_escape(raw, mut at, mut out)? } else { out.push_byte(c) }
+        if c != '\\' {
+            out.push_byte(c)
+        } else if read_escape(raw, mut at, mut out)? is .Some(unit) {
+            let done = escaped ?? ""
+            push_escaped(mut done, out.to_str()?)
+            push_unit(mut done, unit)
+            escaped = .Some(done)
+            out.clear()
+        }
     }
-    out.to_str()?
+    let rest = out.to_str()?
+    let .Some(text) = escaped else { return (rest, false) }
+    push_escaped(mut text, rest)
+    (text, true)
 }

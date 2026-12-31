@@ -21,14 +21,17 @@ priv fn draw_text(mut t: std.Tape, max: u64) -> str {
     out
 }
 
+priv fn draw_plain(mut t: std.Tape) -> str { ["", "a", "\\n", "\\u00e9"][t.pick(4)].clone() }
+
 priv fn draw_json(mut t: std.Tape, depth: u64) -> Json {
-    match t.pick(if depth < 4 { 7 } else { 5 }) {
+    match t.pick(if depth < 4 { 8 } else { 6 }) {
         0 => .Null
         1 => .Bool(t.pick(2) == 1)
         2 => Json.int(t.draw<i64>())
         3 => .Float(t.draw<i32>().to_f64() / 1024.0)
         4 => .Text(draw_text(mut t, 6))
-        5 => {
+        5 => .Escaped("${draw_plain(mut t)}\\ud83d${draw_plain(mut t)}\\udc00")
+        6 => {
             let items: Vec<Json> = []
             for _i in 0..t.uint_span(0, 3) { items.push(draw_json(mut t, depth + 1)) }
             .List(items)
@@ -69,6 +72,30 @@ test "JSON written reads back and is written the same" {
     }
 }
 
+test "half a surrogate pair keeps its escape, in values and keys" {
+    let j = Json.loads("{\"\\ud800\": \"\\uDFFFé\", \"\\\\ud800\": \"\\ud83d\\ude00\", \"\\uD800\": 2}")?
+    assert j.dumps() == "{\"\\ud800\": 2, \"\\\\ud800\": \"\\ud83d\\ude00\"}"
+    // The key that only looks like the escape is found; the half pair has no `str` to ask for it with.
+    assert j.field("\\ud800") is .Some(.Text(_))
+}
+
+priv fn new_york() -> Zone fails { std.Malformed } {
+    Zone { name: "Test/Zone", before: 0, changes: [], first_pass: [], second_pass: [], offsets: [], after: read_rule(std.bytes.of_str("EST5EDT,M3.2.0,M11.1.0"))? }
+}
+
+test "a wall time and its instant agree, but for the hours a clock skips" {
+    let z = new_york()?
+    verify.property(seed: 4, trials: 3000) { mut t =>
+        let at = Timestamp { us: t.uint_span(0, 4_000_000_000_000_000).to_i64() }
+        let l = z.local(at) catch { std.Overflow {} => return false }
+        let back = z.instant(l) catch { std.Overflow {} => return false }
+        back.us == at.us
+    }
+    // 02:30 on 8 March 2026 does not exist: the offset from before the change, as Python.
+    let gap = Timestamp.parse("2026-03-08 02:30:00")?.us
+    assert z.isoformat(Local { us: gap }) == "2026-03-08T02:30:00-05:00" && z.isoformat(Local { us: gap, fold: true }) == "2026-03-08T02:30:00-04:00"
+}
+
 /// Whatever comes in, the readers answer or refuse: they never trap.
 test "readers survive any text" (seed: u64, mut t: std.Tape) {
     let palette = "0123456789-+:. TZeE{}[],\"\\untrfalsx"
@@ -99,4 +126,27 @@ test "redaction keeps the names and drops the rest" {
 test "a URI torn by a bare @ or / is recognized" {
     for whole in ["postgresql://u:p@h/db", "postgres://u@h:5/db?x=@", "postgresql:///db", "postgresql://h/db", "host=h password=a@b/c", "postgresql://u:p%40@[::1]:5/db"] { assert !torn(whole) }
     for bad in ["postgresql://u:a@b@h/db", "postgresql://u:a/b@h/db", "postgres://u:a/b@c@h"] { assert torn(bad) }
+}
+
+/// Whatever is in a zone file, it is read or refused: never a trap, and what is read can be used.
+test "readers survive any zone file" (seed: u64, mut t: std.Tape) {
+    let raw: Vec<u8> = []
+    for part in 0..2u64 {
+        for c in std.bytes.of_str("TZif2") { raw.push(c) }
+        for _i in 0..15 { raw.push(0) }
+        for n in [0u64, 0, 0, part * 2, 2, 4] {
+            for _i in 0..3 { raw.push(0) }
+            raw.push(n.to_u8())
+        }
+        if part == 1 { for b in [0u64, 0, 0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 1, 0] { raw.push(b.to_u8()) } }
+        for b in [0u64, 0, 14, 16, 0, 0, 255, 255, 185, 176, 1, 0, 65, 65, 65, 0] { raw.push(b.to_u8()) }
+    }
+    for c in std.bytes.of_str("\nEST5EDT,M3.2.0,M11.1.0\n") { raw.push(c) }
+    assert (try read_zone("Whole", raw)) is .Ok
+    for _i in 0..t.uint_span(0, 4) { raw[t.pick(raw.len())] = t.draw<u8>() }
+    raw.truncate(t.uint_span(0, raw.len()))
+    let z = (try read_zone("Broken", raw)).ok() ?? Zone.utc()
+    let at = draw_time(mut t)
+    let _ = try z.local(at)
+    assert z.isoformat(Local { us: at.us, fold: t.pick(2) == 1 }).len() >= 25
 }

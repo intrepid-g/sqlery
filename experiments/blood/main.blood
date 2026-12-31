@@ -43,7 +43,7 @@ priv fn claim(mut c: db.Conn, queue: str) -> Option<Job> needs { db.Native, std.
     }
     let slot = entry.int(0, 0)?
     let id = entry.int(0, 1)?
-    let created = entry.time(0, 4)?
+    let created = entry.time(0, 4, db.Times.utc())?
     let found = c.run(Q_JOB, [.Int(id), .Time(created)])?
     if found.len() == 0 { fail Fault.Lost(id) }
     let version = found.int(0, 24)?

@@ -16,7 +16,7 @@ test "typed getters read what was bound" {
                 .Int(-5), .Float(2.5), .Text("a"), .Bytes([0, 255]), .Bool(true), .Time(at), .Uuid(id), .Json("[1]"), optional<str>(.None, { move s => Value.Text(s) }),
             ])?
             assert r.len() == 1 && r.int(0, 0)? == -5 && r.float(0, 1)? == 2.5 && r.text(0, 2)? == "a"
-            assert r.bytes(0, 3)?.len() == 2 && r.bool(0, 4)? && r.time(0, 5)?.us == at.us && r.uuid(0, 6)? == id
+            assert r.bytes(0, 3)?.len() == 2 && r.bool(0, 4)? && r.time(0, 5, Times.utc())?.us == at.us && r.uuid(0, 6)? == id
             assert r.json(0, 7)?.dumps() == "[1]" && r.is_null(0, 8)
             assert (try r.int(0, 2)) is .Err(e) && e.kind is .Value
             assert r.text(0, 5)? == "2026-01-02 03:04:05.000060" && r.text(0, 6)? == "0123456789abcdef0123456789abcdef"

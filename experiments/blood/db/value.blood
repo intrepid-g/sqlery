@@ -11,6 +11,8 @@ pub enum Value {
     Bytes(Vec<u8>)
     Bool(bool)
     Time(Timestamp)
+    /// A wall time in the zone of [[Options.times]]: what a naive `datetime` is to Django.
+    Local(Local)
     Uuid(std.Uuid)
     /// JSON as text: what [[Json.dumps]] gives. A column declared `json` or `jsonb`.
     Json(str)
@@ -86,11 +88,45 @@ pub fn Rows.bool(r: Rows, row: u64, column: u64) -> bool fails { Error } {
     }
 }
 
-pub fn Rows.time(r: Rows, row: u64, column: u64) -> Timestamp fails { Error } {
-    match r.get(row, column) {
-        .Time(t) => t
-        .Text(s) => Timestamp.parse(s) catch { std.Malformed { .. } => fail mismatch(r, column, "a timestamp") }
-        _ => fail mismatch(r, column, "a timestamp")
+/// The instant Python understands by this value; `times` is what the connection was opened with.
+/// SQLite holds wall times without a zone, so there an hour that happened twice always reads as its
+/// first pass, for Django as for Blood.
+pub fn Rows.time(r: Rows, row: u64, column: u64, times: Times) -> Timestamp fails { Error } {
+    try {
+        match r.get(row, column) {
+            .Time(t) => t
+            .Text(s) => {
+                let (wall, east) = read_time(s)?
+                match east {
+                    .Some(us) => Timestamp { us: in_range(wall - us)? }
+                    .None => times.instant(Local { us: wall })?
+                }
+            }
+            _ => fail mismatch(r, column, "a timestamp")
+        }
+    } catch {
+        std.Malformed { .. } | std.Overflow => fail mismatch(r, column, "a timestamp")
+        _ => ?
+    }
+}
+
+/// The wall time Django gives for this value: naive with `USE_TZ=False`, else in the connection's zone.
+pub fn Rows.local(r: Rows, row: u64, column: u64, times: Times) -> Local fails { Error } {
+    try {
+        match r.get(row, column) {
+            .Time(t) => times.zone.local(t)?
+            .Text(s) => {
+                let (wall, east) = read_time(s)?
+                match east {
+                    .Some(us) => times.zone.local(Timestamp { us: in_range(wall - us)? })?
+                    .None => Local { us: wall }
+                }
+            }
+            _ => fail mismatch(r, column, "a timestamp")
+        }
+    } catch {
+        std.Malformed { .. } | std.Overflow => fail mismatch(r, column, "a timestamp")
+        _ => ?
     }
 }
 

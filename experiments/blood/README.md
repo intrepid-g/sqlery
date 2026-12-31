@@ -1,6 +1,7 @@
 # Blood prototype (not shipped, not wired to sqlery)
 
 - `db/`: the database layer. One interface (`conn.blood`, `value.blood`, `error.blood`) over PostgreSQL (libpq), SQLite and libSQL (their C libraries, built by `db/native/build.sh` from pinned sources and linked statically).
+- `db/zone.blood`: time zones. The program that starts the engine passes the zone, the directories of `zoneinfo.TZPATH`, the `zoneinfo` directory of the `tzdata` package if installed, and with `USE_TZ=False` its own `TZ`. Without data for the zone, `Zone.load` fails.
 - `probe/`, `tests/`: a small program that exposes `db` to Python, and the tests that drive it beside psycopg, `sqlite3`, `libsql`, SQLAlchemy and Django.
 - `main.blood`: the prototype, on top of `db`.
 

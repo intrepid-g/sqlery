@@ -1,4 +1,4 @@
-"""Writes rows through sqlery's own models: rows_writer.py standalone|django|libsql FILE SEED. Prints the values it stored, typed."""
+"""Writes rows through sqlery's own models: rows_writer.py standalone|django|libsql FILE SEED [USE_TZ ZONE]. Prints the values it stored, typed."""
 
 import json
 import random
@@ -8,10 +8,13 @@ from datetime import datetime, timedelta, timezone
 
 mode, path, rng = sys.argv[1], sys.argv[2], random.Random(int(sys.argv[3]))
 ROWS = 200
+use_tz, zone = (sys.argv[4] == "1", sys.argv[5]) if len(sys.argv) > 4 else (True, None)
 
 
 def stamp():
     d = datetime(1990, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=rng.randrange(3 * 10**9), microseconds=rng.randrange(10**6))
+    if not use_tz:
+        return rng.choice([None, d.replace(tzinfo=None), d.replace(tzinfo=None, microsecond=0)])
     return rng.choice([None, d, d.replace(microsecond=0), d.replace(microsecond=rng.randrange(1000) * 1000), d.astimezone(timezone(timedelta(hours=-3)))])
 
 
@@ -25,7 +28,7 @@ def tree(depth=0):
         return [tree(depth + 1) for _ in range(rng.randrange(4))]
     if kind == 6:
         return {text(): tree(depth + 1) for _ in range(rng.randrange(4))}
-    return [None, rng.random() < 0.5, rng.randrange(-(10**20), 10**20), rng.gauss(0, 1) * 10 ** rng.randrange(-9, 20), text()][kind]
+    return [None, rng.random() < 0.5, rng.randrange(-(10**20), 10**20), rng.gauss(0, 1) * 10 ** rng.randrange(-9, 20), text() + rng.choice(["", "", "\ud800", "\udfff"])][kind]
 
 
 def number():
@@ -42,15 +45,17 @@ def job(i):
 
 
 def attempt(i):
-    return dict(job_id=2**61 + i, token=str(uuid.uuid4()), worker_id=rng.choice([None, uuid.uuid4()]), worker_pid=i, claimed_at=stamp() or datetime.now(timezone.utc),
+    return dict(job_id=2**61 + i, token=str(uuid.uuid4()), worker_id=rng.choice([None, uuid.uuid4()]), worker_pid=i, claimed_at=stamp() or datetime.now(timezone.utc if use_tz else None),
                 finished_at=stamp(), outcome=rng.choice([None, "success"]), node_id=rng.choice([None, text()]))  # fmt: skip
 
 
 def typed(kind, v):
     if kind == "json":
-        return [kind, json.dumps(v, ensure_ascii=False, separators=(" , ", ":"))]  # not as it is stored
+        return [kind, json.dumps(v, ensure_ascii=any("\ud800" <= c <= "\udfff" for c in json.dumps(v, ensure_ascii=False)), separators=(" , ", ":"))]  # not as it is stored
     if v is None:
         return None
+    if kind == "time" and v.tzinfo is None:
+        return ["local", str((v - datetime(1970, 1, 1)) // timedelta(microseconds=1))]
     return [kind, {"bool": lambda: str(v).lower(), "time": lambda: v.isoformat(), "float": lambda: repr(float(v))}.get(kind, lambda: str(v))()]
 
 
@@ -80,8 +85,8 @@ else:
 
     engine = "django.db.backends.sqlite3" if mode == "django" else "sqlery.django_sqlery.libsql_backend"
     settings.configure(
-        INSTALLED_APPS=["sqlery.django_sqlery"], USE_TZ=True, DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
-        DATABASES={"default": {"ENGINE": engine, "NAME": path}},
+        INSTALLED_APPS=["sqlery.django_sqlery"], USE_TZ=use_tz, TIME_ZONE="Asia/Tokyo" if use_tz else zone, DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
+        DATABASES={"default": {"ENGINE": engine, "NAME": path, "TIME_ZONE": zone if use_tz else None}},
     )  # fmt: skip
     django.setup()
     from django.core.management import call_command

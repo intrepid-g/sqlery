@@ -2,5 +2,5 @@
 Package {
     name: "probe"
     entry: "probe.main"
-    deps: [Dep { name: "db", caps: [.Clock], allow_ffi: true }]
+    deps: [Dep { name: "db", caps: [.Clock, .Fs], allow_ffi: true }]
 }

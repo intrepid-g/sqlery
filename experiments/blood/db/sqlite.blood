@@ -56,7 +56,7 @@ priv fn sqlite_open(e: Engine, path: str, uri: bool, busy_ms: i32) -> u64 needs 
     }
 }
 
-priv fn bind(e: Engine, s: u64, at: i32, value: Value, writer: Writer) -> i32 needs { Native } {
+priv fn bind(e: Engine, s: u64, at: i32, value: Value, options: Options) -> i32 needs { Native } fails { std.Overflow } {
     match value {
         .Null => if e is .Libsql { Libsql.bind_null(s, at) } else { Sqlite.bind_null(s, at) }
         .Int(n) => if e is .Libsql { Libsql.bind_int(s, at, n) } else { Sqlite.bind_int(s, at, n) }
@@ -73,7 +73,11 @@ priv fn bind(e: Engine, s: u64, at: i32, value: Value, writer: Writer) -> i32 ne
         }
         .Text(t) => bind_text(e, s, at, t)
         .Json(t) => bind_text(e, s, at, t)
-        .Time(t) => bind_text(e, s, at, t.sqlite_text(writer))
+        .Time(t) => {
+            let utc = options.times.clock is .Utc
+            bind_text(e, s, at, if utc { t.sqlite_text(options.writer) } else { options.times.local(t)?.text() })
+        }
+        .Local(l) => bind_text(e, s, at, l.text())
         .Uuid(u) => bind_text(e, s, at, uuid_digits(u))
     }
 }
@@ -98,12 +102,13 @@ priv fn compile(e: Engine, db: u64, mut at: u64, end: u64, flags: u32) -> u64 ne
 }
 
 /// Binds and runs one compiled statement to its end.
-priv fn drain(e: Engine, db: u64, s: u64, params: [Value], writer: Writer) -> Rows needs { Native } fails { Error } {
+priv fn drain(e: Engine, db: u64, s: u64, params: [Value], options: Options) -> Rows needs { Native } fails { Error } {
     if sq_parameters(e, s).to_u64() != params.len() {
         fail failure(e, .Usage, "the statement has ${sq_parameters(e, s)} parameters, ${params.len()} given")
     }
     for i in 0..params.len() {
-        if bind(e, s, i.to_i32() + 1, params[i], writer) != 0 { fail sqlite_error(e, db) }
+        let code = bind(e, s, i.to_i32() + 1, params[i], options) catch { std.Overflow => fail failure(e, .Value, "the time is outside the years 1 to 9999") }
+        if code != 0 { fail sqlite_error(e, db) }
     }
     let before = sq_total(e, db)
     let code = sq_step(e, s)
@@ -137,7 +142,7 @@ priv fn cell(e: Engine, s: u64, i: i32, columns: Vec<str>) -> Value needs { Nati
 }
 
 /// Runs `sql`: one statement with parameters, or any number without; the last one's rows come back.
-priv fn sqlite_run(e: Engine, db: u64, sql: str, params: [Value], writer: Writer) -> Rows needs { Native } fails { Error } {
+priv fn sqlite_run(e: Engine, db: u64, sql: str, params: [Value], options: Options) -> Rows needs { Native } fails { Error } {
     provide { std.mem.Arena } {
         let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(e, .Usage, "the statement holds a NUL byte") }
         let at = text.as_ptr()
@@ -148,7 +153,7 @@ priv fn sqlite_run(e: Engine, db: u64, sql: str, params: [Value], writer: Writer
             if s == 0 { continue }
             defer { let _ = sq_finalize(e, s) }
             if params.len() > 0 { alone(e, db, at, end)? }
-            out = drain(e, db, s, params, writer)?
+            out = drain(e, db, s, params, options)?
         }
         out
     }
