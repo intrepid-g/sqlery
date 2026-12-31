@@ -142,6 +142,26 @@ def test_partition_intervals(cell, text):
                     s.db.execute(f"DROP TABLE {name}")
 
 
+def test_the_maintenance_lock_is_free_after_an_error(cell):
+    """#109: a DROP that fails aborts the transaction of standalone mode, and with it the unlock."""
+    if not cell.pg:
+        pytest.skip("partitions are for PostgreSQL")
+    p = cell.begin()
+    make(p, "job_history", "old", "2020-01-01", "2020-01-02")
+    try:
+        for s in p.sides:
+            s.db.execute("CREATE VIEW kept AS SELECT id FROM sqlery_job_history_old")
+        p.do("partitions", fails=not cell.django)
+        for s in p.sides:  # their processes live on, and with them their connections
+            for key in (b"SQLEPART", b"SQLERCLA"):
+                free = s.db.execute("SELECT pg_try_advisory_lock(%s)", [int.from_bytes(key, "big")]).fetchone()[0]
+                assert free, f"{s.name} keeps {key}"
+    finally:
+        for s in p.sides:
+            s.db.execute("SELECT pg_advisory_unlock_all()")
+            s.db.execute("DROP TABLE IF EXISTS sqlery_job_history_old CASCADE")
+
+
 # ---- a heartbeat by UUID ------------------------------------------------------------------------
 
 

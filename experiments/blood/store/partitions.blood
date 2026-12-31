@@ -51,7 +51,33 @@ priv fn partitioned_tables(mut s: Store) -> Vec<str> needs { db.Native } fails {
 
 /// One maintainer at a time. False: another has it, this turn is skipped.
 priv fn hold(mut s: Store, key: i64) -> bool needs { db.Native } fails { db.Error } { q(mut s, "partition.try_lock", [("lock_key", .Int(key))])?.bool(0, 0)? }
-priv fn let_go(mut s: Store, key: i64) needs { db.Native } { let _ = try q(mut s, "partition.unlock", [("lock_key", .Int(key))]) }
+
+/// Inside a transaction (standalone) a failed statement aborts it, and that refuses the unlock too: a
+/// savepoint lets the unlock run (#109). Gives the depth to return to.
+priv fn guard(mut s: Store) -> u64 needs { db.Native } fails { db.Error } {
+    let depth = s.depth
+    if depth > 0 { begin(mut s)? }
+    depth
+}
+
+/// Unlocks and fails with the error there was. An error that was only logged may have left the
+/// transaction aborted: then the unlock fails, and the caller learns of it.
+priv fn let_go(mut s: Store, key: i64, depth: u64, failed: Option<db.Error>) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let error: Option<db.Error> = match failed { .Some(e) => .Some(e.clone()), .None => .None }
+    if error is .None {
+        match (try q(mut s, "partition.unlock", [("lock_key", .Int(key))])) {
+            .Ok(_) => {
+                while s.depth > depth { commit(mut s)? }
+                return
+            }
+            .Err(e) => { error = .Some(e.clone()) }
+        }
+    }
+    while s.depth > depth { undo(mut s) }
+    // A lost connection has lost its locks as well.
+    let _ = try q(mut s, "partition.unlock", [("lock_key", .Int(key))])
+    if error is .Some(e) { fail e.clone() }
+}
 
 // ---- making them -------------------------------------------------------------------------------
 
@@ -91,11 +117,10 @@ priv fn conflict_note(mut s: Store, name: str, e: db.Error) {
 /// `ensure_future_partitions`, for the history and the attempts.
 priv fn ensure_future(mut s: Store, table: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     if !hold(mut s, ENSURE_KEY)? { return 0 }
-    let got = try future(mut s, table)
-    let_go(mut s, ENSURE_KEY)
-    match move got {
-        .Ok(n) => n
-        .Err(e) => fail e
+    let depth = guard(mut s)?
+    match move (try future(mut s, table)) {
+        .Ok(n) => { let_go(mut s, ENSURE_KEY, depth, .None)?; n }
+        .Err(e) => { let_go(mut s, ENSURE_KEY, depth, .Some(e.clone()))?; fail e }
     }
 }
 
@@ -184,11 +209,10 @@ priv fn ensure_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.s
         width = 60 * MINUTE
     }
     if !hold(mut s, ENSURE_KEY)? { return 0 }
-    let got = try cover(mut s, width)
-    let_go(mut s, ENSURE_KEY)
-    match move got {
-        .Ok(n) => n
-        .Err(e) => fail e
+    let depth = guard(mut s)?
+    match move (try cover(mut s, width)) {
+        .Ok(n) => { let_go(mut s, ENSURE_KEY, depth, .None)?; n }
+        .Err(e) => { let_go(mut s, ENSURE_KEY, depth, .Some(e.clone()))?; fail e }
     }
 }
 
@@ -241,9 +265,11 @@ priv fn parts_of(mut s: Store, table: str) -> Vec<Part> needs { db.Native } fail
 /// `reclaim_drained_partitions`: what lies past retention; attempts only without an open one.
 priv fn reclaim_old(mut s: Store, table: str, archive: bool, mut out: Partitions) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     if !hold(mut s, RECLAIM_KEY)? { return }
-    let got = try old(mut s, table, archive, mut out)
-    let_go(mut s, RECLAIM_KEY)
-    if got is .Err(e) { fail e.clone() }
+    let depth = guard(mut s)?
+    match (try old(mut s, table, archive, mut out)) {
+        .Ok(_) => let_go(mut s, RECLAIM_KEY, depth, .None)?
+        .Err(e) => let_go(mut s, RECLAIM_KEY, depth, .Some(e.clone()))?
+    }
 }
 
 priv fn old(mut s: Store, table: str, archive: bool, mut out: Partitions) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
@@ -274,18 +300,17 @@ priv fn reclaim_live(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.
     let grace = parsed ?? 60 * MINUTE
     if grace < MINUTE { grace = MINUTE }
     if !hold(mut s, RECLAIM_KEY)? { return 0 }
-    let got = try drained(mut s, grace)
-    let_go(mut s, RECLAIM_KEY)
-    match move got {
-        .Ok(n) => n
-        .Err(e) => fail e
+    // The new partitions hold locks until they are committed.
+    commit_alone(mut s)?
+    begin_alone(mut s)?
+    let depth = guard(mut s)?
+    match move (try drained(mut s, grace)) {
+        .Ok(n) => { let_go(mut s, RECLAIM_KEY, depth, .None)?; n }
+        .Err(e) => { let_go(mut s, RECLAIM_KEY, depth, .Some(e.clone()))?; fail e }
     }
 }
 
 priv fn drained(mut s: Store, grace: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    // The new partitions hold locks until they are committed.
-    commit_alone(mut s)?
-    begin_alone(mut s)?
     let now = q(mut s, "partition.now", [])?.time(0, 0, s.times)?
     let parts = parts_of(mut s, LIVE_TABLE)?
     parts.sort_by { a, b => a.high.us.cmp(b.high.us) }

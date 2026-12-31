@@ -149,7 +149,6 @@ Every database operation of the native worker, as functions of namespace `store`
 What a user or another worker can observe:
 
 - **Webhooks of a claim that rolls back.** Django mode posts the webhook of a job that expired, or whose dependency failed, before the claim's transaction commits. If the claim then fails, the job is still queued although its receiver was told that it failed, and the next claim posts again. Blood posts once, after the commit. This is a defect of Python and is not copied. How often: one wrong post for each claim that fails after such a job, so never while claims succeed. It needs an error later in the same claim: a lost connection, a killed worker, a timeout, or a job that cannot be judged (a dependency id that is no number), and with that one at every poll until it is removed. The price of posting after the commit: if the worker dies between the two, the webhook is not sent and stays `pending` for `retry_failed_webhooks`, as with every job that fails while it runs.
-- The advisory lock of partition maintenance is released also after an error. Python keeps it until the connection closes, and no other worker maintains partitions until then.
 - Several *texts* among the missing dependencies of one job are named in an order that is random in Python too: it salts the hash of a string in every process.
 
 What is done differently with the same outcome:
