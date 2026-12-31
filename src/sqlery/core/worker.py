@@ -85,6 +85,7 @@ except ImportError:
 try:
     from sqlery.core.pg_notify import (
         describe_connect_error,
+        django_pg_dsn,
         libpq_url,
         sanitize_queue_name_to_channel,
     )
@@ -1919,7 +1920,7 @@ class WorkerProcess:
                 # Old: dsn = database_url  (libpq rejects SQLAlchemy's +driver suffix, #68)
                 dsn = libpq_url(database_url)
             elif connections is not None:
-                # Django mode: build DSN from connection settings dict.
+                # Django mode: the parameters of the ORM connection, OPTIONS included.
                 try:
                     db_settings = connections['default'].settings_dict
                 except Exception:
@@ -1927,13 +1928,8 @@ class WorkerProcess:
                 if db_settings.get('ENGINE', '').find('postgresql') == -1 and \
                         db_settings.get('ENGINE', '').find('psycopg') == -1:
                     return
-                dsn = _psycopg.conninfo.make_conninfo(
-                    dbname=db_settings.get('NAME', ''),
-                    host=db_settings.get('HOST', '') or None,
-                    port=db_settings.get('PORT', '') or None,
-                    user=db_settings.get('USER', '') or None,
-                    password=db_settings.get('PASSWORD', '') or None,
-                )
+                # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
+                dsn = django_pg_dsn(connections['default'])
             else:
                 return
 
