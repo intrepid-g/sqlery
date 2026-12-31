@@ -748,7 +748,7 @@ def interval_and_once(run: Run):
     run.wait_idle()
 
 
-@scenario("LEASE-1", "LEASE-2", "MAINT-2", multi=True, config={"WORKER_ALIVE_TIMEOUT": 3})
+@scenario("LEASE-1", "LEASE-2", "MAINT-2", multi=True, config={"WORKER_ALIVE_TIMEOUT": 1})
 def lease_takeover(run: Run):
     """The leader dies without releasing its lease; the other worker takes it once it expires."""
     first = run.worker("w1")

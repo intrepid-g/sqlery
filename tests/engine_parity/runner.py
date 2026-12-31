@@ -418,16 +418,13 @@ class Run:
         self._wait_busy_seconds(worker)
 
     def _wait_busy_seconds(self, worker: Worker) -> None:
-        """Django: the child already wrote "idle"; the parent's beat with the busy time follows."""
+        """Django: the child already wrote "idle"; a later beat of the parent adds the busy time."""
         if self.mode != "django":
             return
-        worked = self.db.query(
-            "SELECT sum(duration_seconds) AS s FROM sqlery_job_history WHERE worker_pid = %s",
-            (worker.pid,),
-        )[0]["s"]
-        end = time.monotonic() + 5  # an engine that never writes it fails the comparison
+        first = self.worker_row(worker)["last_heartbeat"]
+        end = time.monotonic() + 2.5  # bounded: some scenarios beat once a minute
         while time.monotonic() < end and worker.alive():
-            if (self.worker_row(worker)["total_busy_seconds"] or 0) >= float(worked or 0) - 0.5:
+            if self.worker_row(worker)["last_heartbeat"] != first:
                 return
             time.sleep(0.05)
 
