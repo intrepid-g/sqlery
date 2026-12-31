@@ -6,7 +6,7 @@
 #   PYTHON=3.14 DJANGO=6.1 POSTGRES=18 tests/docker.sh
 #
 # Parts: unit chaos claiming postgres standalone hidden libsql
-# "hidden": the PostgreSQL cells that CI skips because they lack the postgres marker (#106).
+# "hidden": the PostgreSQL tests that CI skips because they lack the postgres marker (#106).
 # SHARDS=3 splits unit, postgres and hidden into three runs each. No run may take longer than
 # LIMIT seconds (600). Logs: $LOGS, by default a new folder in the temporary directory.
 set -uo pipefail
@@ -18,7 +18,8 @@ LOGS=${LOGS:-$(mktemp -d -t sqlery-tests-XXXXXX)}
 mkdir -p "$LOGS"
 parts=("$@")
 [ ${#parts[@]} -gt 0 ] || parts=(unit chaos claiming postgres standalone hidden libsql)
-SKIPS='^SKIPPED.*(SQLERY_TEST_PG_URL not set|requires SQLERY_TEST_PG_URL|needs PostgreSQL|is not PostgreSQL in this run)'
+NO_URL='^SKIPPED.*SQLERY_TEST_PG_URL not set'
+SKIPS='^SKIPPED.*(SQLERY_TEST_PG_URL not set|requires SQLERY_TEST_PG_URL|PostgreSQL-specific test|[Rr]equires a live PostgreSQL|needs PostgreSQL|is not PostgreSQL in this run)'
 SERVER=postgresql://postgres:postgres@localhost:5432
 failed=0 project=""
 
@@ -32,7 +33,7 @@ shard() {  # the test files of shard $1 of SHARDS (without chaos when $2 is give
         awk -v n="$SHARDS" -v i="$1" 'NR % n == i - 1'
 }
 
-run() {  # run <name> <needs PostgreSQL: pg or -> <docker run options> -- <pytest arguments>
+run() {  # run <name> <PostgreSQL: pg (also Django's), own (the tests' own) or -> <docker run options> -- <pytest arguments>
     local name=$1 pg=$2 log="$LOGS/$1.txt" started=$SECONDS code verdict
     shift 2
     local options=()
@@ -47,6 +48,8 @@ run() {  # run <name> <needs PostgreSQL: pg or -> <docker run options> -- <pytes
     elif [ $code -ne 0 ]; then
         verdict="FAIL ($code)"
     elif [ "$pg" = pg ] && grep -qE "$SKIPS" "$log"; then
+        verdict="FAIL: PostgreSQL tests were skipped"
+    elif [ "$pg" = own ] && grep -qE "$NO_URL" "$log"; then
         verdict="FAIL: PostgreSQL tests were skipped"
     elif ! grep -qE '[0-9]+ passed' "$log"; then
         verdict="FAIL: nothing ran"
@@ -89,9 +92,15 @@ for part in "${parts[@]}"; do
             tests/test_core_standalone.py tests/chaos/test_lease_zombie.py ;;
     hidden)
         for i in $(seq "$SHARDS"); do
-            run "hidden-$i" - "${with_pg[@]}" -- \
-                $(shard "$i" no-chaos) -m "not postgres" -k "pg or postgres" --timeout=180
-        done ;;
+            # Chosen by what the file needs, not by test names: a name need not say "pg".
+            run "hidden-$i" own "${with_pg[@]}" -- \
+                $(grep -lE "SQLERY_TEST_PG_URL|postgres" $(shard "$i" no-chaos)) \
+                -m "not postgres" --timeout=180
+        done
+        # These look at Django's own database, which has to be PostgreSQL for them.
+        run hidden-django pg "${django_pg[@]}" -- tests/test_claim_blocked_scan.py \
+            tests/test_locked_queue_scan_66.py tests/test_version_locking.py \
+            tests/test_worker_conn_reuse_169.py tests/unit/test_django_backend.py --timeout=180 ;;
     libsql) run libsql - -- tests/test_libsql_backend.py --timeout=120 ;;
     *) echo "Unknown part: $part"; failed=1 ;;
     esac
