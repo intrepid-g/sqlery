@@ -123,15 +123,19 @@ def judge_claim(job) -> str:
     """
     from sqlery.core.attempts import claim_verdict
 
+    from . import lean
     from .models import JobAttempt, QueuedJob  # circular: models.py imports db_compat
 
-    base = QueuedJob.objects.filter(id=job.id, created_at=job.created_at)  # partition key
-    rows = base if is_sqlite() else base.select_for_update(skip_locked=True)
-    row = rows.values_list("status", "version").first()
-    if row is None:
+    found = lean.rows(
+        "job.lock_for_claim", QueuedJob, locked=not is_sqlite(), job_id=job.id,
+        created_at=job.created_at,  # partition key
+    )
+    if not found:
         # Gone (deleted, moved to history), or locked by a writer right now.
+        base = QueuedJob.objects.filter(id=job.id, created_at=job.created_at)
         return "restore" if base.exists() else "keep"
-    running = JobAttempt.objects.filter(job_id=job.id, finished_at__isnull=True).exists()
+    row = found[0]
+    running = bool(lean.rows("attempt.is_open", JobAttempt, job_id=job.id))
     verdict = claim_verdict(
         stored_status=row[0],
         version=row[1],
