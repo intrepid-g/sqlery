@@ -36,7 +36,7 @@ from .db_compat import (
     lock_unclaimed,
 )
 # Old: from .models import DaemonLease, QueuedJob, ScheduledTask, JobRegistry, TagLock, Worker
-from . import history, ready
+from . import history, lean, ready
 from .models import (
     ConcurrentModificationError,
     DaemonLease,
@@ -71,6 +71,14 @@ logger = logging.getLogger(__name__)
 CLEANUP_BATCH_SIZE = 500
 FINISHED_STATUSES = ("success", "failed", "archived")
 
+
+_BEAT = ("status", "current_job_id", "last_heartbeat")
+#: Columns a heartbeat writes -> its query in the catalogue.
+_BEATS = {
+    _BEAT: "worker.beat",
+    (*_BEAT, "jobs_processed"): "worker.beat.count",
+    (*_BEAT, "jobs_processed", "total_busy_seconds"): "worker.beat.count.busy",
+}
 
 # Claimer ids minted internally by the Lambda and HTTP-trigger paths (no Worker row).
 _EPHEMERAL_CLAIMER_PREFIXES = ("lambda-", "trigger-")
@@ -336,23 +344,23 @@ class DjangoBackend(DatabaseBackend):
     def next_due_delay(self, queues: list[str]) -> float | None:
         now = timezone.now()
         # The earliest not-yet-due entry of the ready table (no scan of the job table).
-        nxt = JobReady.objects.filter(queue_name__in=queues, scheduled_at__gt=now).aggregate(
-            m=db_models.Min("scheduled_at")
-        )["m"]
+        if not queues:
+            return None
+        nxt = lean.rows("ready.next_due", JobReady, "scheduled_at", queues=queues, now=now)[0][0]
         return None if nxt is None else (nxt - now).total_seconds()
 
     def has_claimable_ready(self, queues: list[str]) -> bool:
-        now = timezone.now()
-        return (
-            JobReady.objects.filter(queue_name__in=queues)
-            .filter(db_models.Q(scheduled_at__isnull=True) | db_models.Q(scheduled_at__lte=now))
-            .exists()
+        return bool(
+            queues
+            and lean.rows("ready.any_claimable", JobReady, queues=queues, now=timezone.now())
         )
 
     def next_scheduled_run_at(self, queue_names: list[str]) -> datetime | None:
-        return self.ScheduledTask.objects.filter(
-            enabled=True, next_run_at__isnull=False, queue_name__in=queue_names
-        ).aggregate(m=db_models.Min("next_run_at"))["m"]
+        if not queue_names:
+            return None
+        return lean.rows(
+            "schedule.next_run", self.ScheduledTask, "next_run_at", queues=queue_names
+        )[0][0]
 
     # The claim itself sets the worker row busy on this job (with a fresh heartbeat), so the
     # worker need not heartbeat "busy" again right after it (#172).
@@ -447,19 +455,10 @@ class DjangoBackend(DatabaseBackend):
     def request_job_revoke(self, job_id: int) -> bool:
         """Flag a running job for termination (see DatabaseBackend.request_job_revoke)."""
         # One of the few writes to a running job's row (otherwise untouched while it runs).
-        return (
-            self.QueuedJob.objects.running()
-            .filter(id=job_id)
-            .update(termination_reason="revoke_requested")
-            > 0
-        )
+        return lean.execute("job.request_revoke", self.QueuedJob, job_id=job_id) > 0
 
     def is_job_revoke_requested(self, job_id: int) -> bool:
-        return (
-            self.QueuedJob.objects.running()
-            .filter(id=job_id, termination_reason="revoke_requested")
-            .exists()
-        )
+        return bool(lean.rows("job.revoke_requested", self.QueuedJob, job_id=job_id))
 
     def get_jobs_pending_retry(self, older_than_seconds: float = 60, limit: int = 100) -> list:
         """Failed jobs whose retry was never created (see DatabaseBackend)."""
@@ -478,11 +477,7 @@ class DjangoBackend(DatabaseBackend):
     def settle_retry_pending(self, job_id: int) -> None:
         """No retry is owed any more: the failed job becomes final (moves to history as
         ``failed`` with the marker cleared). A job already in history is left alone."""
-        row = (
-            self.QueuedJob.objects.filter(id=job_id, status="failed")
-            .values("created_at", "termination_reason")
-            .first()
-        )
+        row = self._failed_job(job_id)
         if row is not None:
             with transaction.atomic():
                 history.move(
@@ -496,6 +491,12 @@ class DjangoBackend(DatabaseBackend):
                     },
                     require_status="failed",
                 )
+
+    def _failed_job(self, job_id: int) -> dict | None:
+        """``created_at`` and ``termination_reason`` of a failed live job, or None."""
+        fields = ("created_at", "termination_reason")
+        found = lean.rows("job.failed_by_id", self.QueuedJob, *fields, job_id=job_id)
+        return dict(zip(fields, found[0], strict=True)) if found else None
 
     def get_latest_retry(self, job_id: int):
         """Newest retry attempt (child via parent_job_id) of ``job_id`` (live or finished),
@@ -511,11 +512,10 @@ class DjangoBackend(DatabaseBackend):
         """
         with transaction.atomic():
             if not is_sqlite():
-                entries = JobReady.objects.filter(slot__in=ready.SLOTS, job_id=job_id)
-                held = list(entries.select_for_update(skip_locked=True))
-                if not held and entries.exists():
+                held = lean.rows("ready.lock_job", JobReady, locked=True, job_id=job_id)
+                if not held and lean.rows("ready.has_job", JobReady, job_id=job_id):
                     return None  # the entry exists but is locked: someone else is claiming it
-            current = self.QueuedJob.objects.waiting().filter(id=job_id).first()
+            current = lean.first("job.waiting_by_id", self.QueuedJob, job_id=job_id)
             if current is None:
                 return None
             ready.remove([job_id])
@@ -595,7 +595,7 @@ class DjangoBackend(DatabaseBackend):
         # Try UUID first
         try:
             worker_uuid = uuid.UUID(worker_id)
-            return self.Worker.objects.filter(id=worker_uuid).first()
+            return lean.first("worker.by_id", self.Worker, worker_id=worker_uuid)
         except ValueError:
             pass
 
@@ -604,7 +604,7 @@ class DjangoBackend(DatabaseBackend):
         if parts[0] == "worker" and len(parts) >= 3:
             pid = int(parts[-1])
             node_id = "_".join(parts[1:-1])
-            return self.Worker.objects.filter(node_id=node_id, pid=pid).first()
+            return lean.first("worker.by_address", self.Worker, node_id=node_id, pid=pid)
 
         return None
 
@@ -889,7 +889,11 @@ class DjangoBackend(DatabaseBackend):
 
         # Try lightweight UPDATE first (no row lock contention).
         # Only fall back to update_or_create for initial registration.
-        rows = self.Worker.objects.filter(node_id=node_id, pid=pid).update(**defaults)
+        name = _BEATS.get(tuple(defaults))
+        if name is not None:
+            rows = lean.execute(name, self.Worker, node_id=node_id, pid=pid, **defaults)
+        else:
+            rows = self.Worker.objects.filter(node_id=node_id, pid=pid).update(**defaults)
         if rows == 0:
             self.Worker.objects.update_or_create(node_id=node_id, pid=pid, defaults=defaults)
 
@@ -1139,11 +1143,11 @@ class DjangoBackend(DatabaseBackend):
         metadata: dict | None = None,
     ):
         """Add job to a registry for lifecycle tracking."""
-        self.JobRegistry.objects.create(
-            job_id=job_id,
-            registry_type=registry_type,
-            metadata=metadata or {},
-        )
+        values = {"job_id": job_id, "registry_type": registry_type, "metadata": metadata or {}}
+        if lean.observed(self.JobRegistry, "pre_init", "post_init", "pre_save", "post_save"):
+            self.JobRegistry.objects.create(**values)
+        else:
+            lean.insert("registry.add", self.JobRegistry, entered_at=timezone.now(), **values)
 
     def remove_job_from_registry(self, job_id: int, registry_type: str):
         """Remove job from a registry."""
@@ -1215,17 +1219,17 @@ class DjangoBackend(DatabaseBackend):
         # PG index scan by id is acceptable; partition pruning on SELECT is less
         # critical than on UPDATE. Full row returned including created_at — no
         # .only() that would drop the field. No change needed; checklist item 10 verified.
-        try:
-            job = self.QueuedJob.objects.get(id=job_id)
-        except self.QueuedJob.DoesNotExist:
-            pass
-        else:
+        found = lean.objects("job.by_id", self.QueuedJob, job_id=job_id)
+        if len(found) > 1:  # the same id under two partition keys: let the ORM say so
+            self.QueuedJob.objects.get(id=job_id)
+        if found:
+            job = found[0]
             if job.status == "queued":
                 # Running is derived from the open attempt (the claim leaves the row alone).
                 job.show_running(job.open_attempt())
             return job
         # A finished job is in history (read-only).
-        finished = JobHistory.objects.filter(id=job_id).first()
+        finished = lean.first("history.by_id", JobHistory, job_id=job_id)
         if finished is not None:
             return finished
         try:
@@ -1322,11 +1326,7 @@ class DjangoBackend(DatabaseBackend):
         history as ``archived`` and its retry marker is cleared. A job that is already in
         history is final and stays as it is."""
         # Item 8: created_at in the filter lets PG prune to one partition (write-path pruning).
-        row = (
-            self.QueuedJob.objects.filter(id=job_id, status="failed")
-            .values("created_at", "termination_reason")
-            .first()
-        )
+        row = self._failed_job(job_id)
         if row:
             with transaction.atomic():
                 history.move(
@@ -1564,19 +1564,28 @@ class DjangoBackend(DatabaseBackend):
         """The running jobs of a queue with their worker's liveness (clause QL-1)."""
         from sqlery.contract.queue_lock import Holder
 
-        jobs = self.QueuedJob.objects.running().filter(queue_name=queue_name)
         if exclude_job_id:
+            jobs = self.QueuedJob.objects.running().filter(queue_name=queue_name)
             jobs = jobs.exclude(id=exclude_job_id)
-        timeouts = dict(jobs.values_list("id", "timeout_seconds"))
+            timeouts = dict(jobs.values_list("id", "timeout_seconds"))
+        else:
+            timeouts = dict(
+                lean.rows("queue.running_timeouts", self.QueuedJob, queue_name=queue_name)
+            )
         if not timeouts:
             return []
-        attempts = list(
-            JobAttempt.objects.filter(job_id__in=list(timeouts), finished_at__isnull=True)
-            .values_list("job_id", "worker_id", "claimed_at")
+        attempts = lean.rows(
+            "attempt.owners", JobAttempt, "job_id", "worker_id", "claimed_at",
+            job_ids=list(timeouts),
         )
+        worker_ids = {a[1] for a in attempts if a[1]}
         workers = {
             w.id: w
-            for w in self.Worker.objects.filter(id__in={a[1] for a in attempts if a[1]})
+            for w in (
+                lean.objects("worker.by_ids", self.Worker, worker_ids=list(worker_ids))
+                if worker_ids
+                else ()
+            )
         }
         default_timeout = get_setting("DEFAULT_TIMEOUT_SECONDS", 600)
         holders = []
@@ -1602,12 +1611,15 @@ class DjangoBackend(DatabaseBackend):
         """
         # Old: wrote QueuedJob.child_pid (a job-row update per job). The PID now lives on the
         # attempt; #CLEANUP: drop QueuedJob.child_pid once no reader falls back to it.
-        query = JobAttempt.objects.filter(finished_at__isnull=True)
         if attempt is not None:
-            query = query.filter(id=attempt.id, token=attempt.token)
+            lean.execute(
+                "attempt.set_child_pid", JobAttempt, child_pid=child_pid,
+                attempt_id=attempt.id, token=attempt.token,
+            )
         else:
-            query = query.filter(job_id=job_id)
-        query.update(child_pid=child_pid)
+            lean.execute(
+                "attempt.set_child_pid.by_job", JobAttempt, child_pid=child_pid, job_id=job_id
+            )
 
     def attempt_table_exists(self) -> bool:
         return JobAttempt._meta.db_table in connection.introspection.table_names()
@@ -1615,42 +1627,34 @@ class DjangoBackend(DatabaseBackend):
     def get_open_attempts(self, job_ids: list) -> dict:
         if not job_ids:
             return {}
-        rows = JobAttempt.objects.filter(job_id__in=list(job_ids), finished_at__isnull=True)
+        rows = lean.objects("attempt.open_of_jobs.ordered", JobAttempt, job_ids=job_ids)
         # Newest wins if several are open (cannot happen through claim; defensive).
         return {
             r.job_id: AttemptInfo(
                 r.id, r.job_id, r.worker_id, r.worker_pid, r.child_pid, r.claimed_at
             )
-            for r in rows.order_by("id")
+            for r in rows
         }
 
     def abandon_attempts(self, job_id: int) -> int:
         return JobAttempt.close_open(job_id, OUTCOME_ABANDONED)
 
-    def _count_with_tag(self, queryset, tag: str) -> int:
-        """Count rows carrying ``tag``; SQL ``contains`` where supported, Python otherwise
-        (SQLite has no JSON ``contains`` lookup)."""
-        from django.db import connection
-
-        if connection.features.supports_json_field_contains:
-            return queryset.filter(tags__contains=[tag]).count()
-        return sum(1 for tags in queryset.values_list("tags", flat=True) if tags and tag in tags)
+    @staticmethod
+    def _count_with_tag(name: str, model, tag: str, **params) -> int:
+        """Run a ``tag.*`` query. PostgreSQL counts the jobs with the tag; SQLite has no JSON
+        ``contains``, so there it returns the tags of every candidate."""
+        if connection.vendor == "postgresql":
+            return lean.rows(name, model, tag_list=[tag], **params)[0][0]
+        return sum(1 for (tags,) in lean.rows(name, model, "tags", **params) if tags and tag in tags)
 
     def count_running_with_tag(self, tag: str) -> int:
         """Count currently running jobs with the given tag."""
-        return self._count_with_tag(self.QueuedJob.objects.running(), tag)
+        return self._count_with_tag("tag.running", self.QueuedJob, tag)
 
     def count_started_with_tag_since(self, tag: str, threshold) -> int:
         """Count jobs with the given tag that started since threshold."""
-        return self._count_with_tag(
-            # finished jobs live in history: read the union view
-            JobAll.objects.filter(
-                status__in=["running", "success", "failed"],
-                started_at__gte=threshold,
-                started_at__isnull=False,
-            ),
-            tag,
-        )
+        # finished jobs live in history: the query reads the union view
+        return self._count_with_tag("tag.started", JobAll, tag, since=threshold)
 
     def get_expired_ttl_jobs(self) -> list:
         """Get queued jobs whose TTL has expired."""
@@ -1659,7 +1663,7 @@ class DjangoBackend(DatabaseBackend):
         now = timezone.now()
         expired = []
         # A running job never expires (it is a queued row with an open attempt).
-        for job in self.QueuedJob.objects.waiting().filter(ttl__isnull=False):
+        for job in lean.objects("job.waiting_with_ttl", self.QueuedJob):
             if job.created_at + timedelta(seconds=job.ttl) < now:
                 expired.append(job)
         return expired
@@ -1680,7 +1684,7 @@ class DjangoBackend(DatabaseBackend):
         # from .db_compat import is_sqlite  # moved to top-level
 
         # Ensure TagLock rows exist
-        existing = set(TagLock.objects.filter(tag__in=tags).values_list("tag", flat=True))
+        existing = {t for (t,) in lean.rows("tag_lock.existing", TagLock, tags=tags)}
         new_tags = [tag for tag in tags if tag not in existing]
         if new_tags:
             TagLock.objects.bulk_create(
@@ -1691,12 +1695,12 @@ class DjangoBackend(DatabaseBackend):
         # Acquire exclusive locks (Postgres: SELECT FOR UPDATE SKIP LOCKED, SQLite: no-op).
         # Never wait on another worker's transaction: a row we cannot lock means the tag
         # is busy, and the caller treats the candidate as tag-limited.
-        tag_queryset = TagLock.objects.filter(tag__in=tags)
         if is_sqlite():
-            list(tag_queryset)
+            lean.rows("tag_lock.lock", TagLock, tags=tags)
             return True
         assert_in_atomic_block("acquire_tag_locks")
-        locked = {row.tag for row in tag_queryset.select_for_update(skip_locked=True)}
+        # The query's first column is the tag.
+        locked = {row[0] for row in lean.rows("tag_lock.lock", TagLock, locked=True, tags=tags)}
         return locked >= set(tags)
 
     def get_claimable_jobs(
@@ -1714,6 +1718,10 @@ class DjangoBackend(DatabaseBackend):
         key. Entries whose job is no longer queued are dropped on the way.
         """
         # from django.db import models as db_models  # moved to top-level
+
+        if not priority_weights and (exclude_ids or not exclude_serial_queues):
+            entries = self._ready_page(queues, limit, exclude_ids, exclude_serial_queues)
+            return self._jobs_of_entries(entries) if entries else []
 
         queryset = JobReady.objects.filter(queue_name__in=queues).filter(
             db_models.Q(scheduled_at__isnull=True) | db_models.Q(scheduled_at__lte=timezone.now())
@@ -1750,22 +1758,43 @@ class DjangoBackend(DatabaseBackend):
                 queryset = queryset.annotate(queue_priority=queue_priority_expr)
                 order = ["-queue_priority", *order]
         entries = list(queryset.order_by(*order)[:limit])
-        if not entries:
-            return []
+        return self._jobs_of_entries(entries) if entries else []
 
-        pairs = db_models.Q()
-        for entry in entries:
-            pairs |= db_models.Q(id=entry.job_id, created_at=entry.created_at)
-        rows = {j.id: j for j in self.QueuedJob.objects.filter(pairs)}
+    @staticmethod
+    def _ready_page(queues, limit, exclude_ids, locked_queues) -> list:
+        """The next page of ready entries in claim order (locked on PostgreSQL)."""
+        if not queues:
+            return []
+        if not is_sqlite():
+            assert_in_atomic_block("atomic_claim_job_queryset")
+        name, params = "ready.page", {"queues": queues, "now": timezone.now(), "limit": limit}
+        if exclude_ids:
+            name += ".after"
+            params["exclude_ids"] = exclude_ids
+            if locked_queues:
+                name += ".serial"
+                params["locked_queues"] = locked_queues
+        return lean.objects(name, JobReady, locked=not is_sqlite(), **params)
+
+    def _jobs_of_entries(self, entries: list) -> list:
+        """The claimable job under each ready entry; stale entries are dropped on the way."""
+        keys = [{"job_id": e.job_id, "created_at": e.created_at} for e in entries]
+        if len(keys) == 1:
+            found = lean.objects("job.by_key", self.QueuedJob, **keys[0])
+        else:
+            found = lean.objects("job.by_keys", self.QueuedJob, rows=keys)
+        rows = {j.id: j for j in found}
         missing = [e.job_id for e in entries if e.job_id not in rows]
         if missing:
             # Not found by (created_at, id): the row's created_at differs from the entry's
             # (edited by hand); fall back to the id alone before calling the entry stale.
-            rows.update({j.id: j for j in self.QueuedJob.objects.filter(id__in=missing)})
+            found = lean.objects("job.by_ids", self.QueuedJob, job_ids=missing)
+            rows.update({j.id: j for j in found})
+        # The query's first two columns are the attempt's id and its job.
         running = {
-            a.job_id
-            for a in JobAttempt.objects.filter(
-                job_id__in=[e.job_id for e in entries], finished_at__isnull=True
+            a[1]
+            for a in lean.rows(
+                "attempt.open_of_jobs", JobAttempt, job_ids=[e.job_id for e in entries]
             )
         }
         jobs, stale = [], []
@@ -1790,12 +1819,7 @@ class DjangoBackend(DatabaseBackend):
         cannot be recorded the claim is rolled back (savepoint) and the job stays ready.
         """
         with transaction.atomic():
-            slot = getattr(job, "_ready_slot", None)
-            entries = JobReady.objects.filter(
-                slot__in=ready.SLOTS if slot is None else [slot], job_id=job.id
-            )
-            deleted, _ = entries.delete()
-            if deleted < 1:
+            if ready.delete_entry(job.id, getattr(job, "_ready_slot", None)) < 1:
                 return False  # claimed by someone else, or no longer ready
             verdict = judge_claim(job)
             if verdict != "ok":
@@ -1858,7 +1882,7 @@ class DjangoBackend(DatabaseBackend):
         queues the job once. Returns True iff an open attempt was released.
         """
         with transaction.atomic():
-            job = self.QueuedJob.objects.filter(id=job_id, status="queued").first()
+            job = lean.first("job.queued_by_id", self.QueuedJob, job_id=job_id)
             if job is None:
                 return False
             # Closing the open attempt is the arbiter between a requeue, a completion and a
@@ -2100,8 +2124,4 @@ class DjangoBackend(DatabaseBackend):
         """Return all dynamic DB-backed tag concurrency limits."""
         from .models import TagLock
 
-        return dict(
-            TagLock.objects.filter(concurrency_limit__isnull=False).values_list(
-                "tag", "concurrency_limit"
-            )
-        )
+        return dict(lean.rows("tag_lock.limits", TagLock))

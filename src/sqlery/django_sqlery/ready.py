@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 
-from django.db import connection, transaction
+from django.db import connection, router, transaction
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
@@ -20,6 +20,8 @@ from sqlery.compat import get_config
 from sqlery.core import ready as ready_core
 from sqlery.core import rotation
 from sqlery.core.ready import SLOT_CURRENT, SLOTS
+
+from . import lean
 
 logger = logging.getLogger(__name__)
 
@@ -80,17 +82,39 @@ def entry_for(job, slot: int = SLOT_CURRENT):
     )
 
 
+def _bulk_write(model):
+    """The transaction ``bulk_create`` opens around its insert (a no-op inside another)."""
+    return transaction.atomic(using=router.db_for_write(model), savepoint=False)
+
+
+def delete_entry(job_id: int, slot: int | None = None) -> int:
+    """Delete the ready entry of one job, from ``slot`` or from every slot. 1: the caller owns
+    the job's claim."""
+    model = _models().JobReady
+    if lean.observed(model, "pre_delete", "post_delete"):
+        slots = SLOTS if slot is None else [slot]
+        return model.objects.filter(slot__in=slots, job_id=job_id).delete()[0]
+    if slot is None:
+        return lean.execute("ready.delete_job", model, job_id=job_id)
+    return lean.execute("ready.delete_entry", model, job_id=job_id, slot=slot)
+
+
+def _unblock(job_id: int) -> None:
+    """Delete the blocked rows of one job."""
+    model = _models().JobBlocked
+    if lean.observed(model, "pre_delete", "post_delete"):
+        model.objects.filter(job_id=job_id).delete()
+    else:
+        lean.execute("blocked.delete_job", model, job_id=job_id)
+
+
 def running_ids(job_ids) -> set:
     """Ids among ``job_ids`` that are running, i.e. have an open attempt (#157)."""
     m = _models()
     ids = [i for i in job_ids if i is not None]
     found: set = set()
     for chunk in _chunks(ids):
-        found.update(
-            m.JobAttempt.objects.filter(job_id__in=chunk, finished_at__isnull=True).values_list(
-                "job_id", flat=True
-            )
-        )
+        found.update(i for (i,) in lean.rows("attempt.running_ids", m.JobAttempt, job_ids=chunk))
     return found
 
 
@@ -112,6 +136,16 @@ def add(jobs, fresh: bool = False) -> None:
         if not jobs:
             return
     with _fenced_write() as slot:
+        if len(jobs) == 1:
+            job = jobs[0]
+            row = {
+                "slot": slot, "job_id": job.id, "queue_name": job.queue_name,
+                "priority": job.priority or 0, "created_at": job.created_at,
+                "scheduled_at": job.scheduled_at,
+            }
+            with _bulk_write(m.JobReady):
+                lean.execute("ready.add", m.JobReady, rows=[row])
+            return
         entries = [entry_for(j, slot) for j in jobs]
         m.JobReady.objects.bulk_create(entries, ignore_conflicts=True)
 
@@ -127,9 +161,16 @@ def remove(job_ids, wait: bool = True) -> None:
     """
     m = _models()
     ids = [i for i in job_ids if i is not None]
+    plain = not lean.observed(m.JobReady, "pre_delete", "post_delete") and not lean.observed(
+        m.JobBlocked, "pre_delete", "post_delete"
+    )
     for chunk in _chunks(ids):
         entries = m.JobReady.objects.filter(slot__in=SLOTS, job_id__in=chunk)
         if wait or connection.vendor == "sqlite":
+            if plain:
+                lean.execute("ready.delete_jobs", m.JobReady, job_ids=chunk)
+                lean.execute("blocked.delete_jobs", m.JobBlocked, job_ids=chunk)
+                continue
             entries.delete()
         else:
             held = list(entries.select_for_update(skip_locked=True).values_list("slot", "job_id"))
@@ -215,16 +256,21 @@ def block(job) -> bool:
     m = _models()
     now = timezone.now()
     rows = [
-        m.JobBlocked(job_id=job.id, dependency_id=dep, created_at=job.created_at, blocked_at=now)
+        {"job_id": job.id, "dependency_id": dep, "created_at": job.created_at, "blocked_at": now}
         for dep in ready_core.dependency_ids(job)
     ]
     if not rows:
         return False  # no usable dependency id to wait on: the job stays ready
     with transaction.atomic():
-        deleted, _ = m.JobReady.objects.filter(slot__in=SLOTS, job_id=job.id).delete()
-        if not deleted:
+        if not delete_entry(job.id):
             return False
-        m.JobBlocked.objects.bulk_create(rows, ignore_conflicts=True)
+        if len(rows) == 1:
+            with _bulk_write(m.JobBlocked):
+                lean.execute("blocked.add", m.JobBlocked, rows=rows)
+        else:
+            m.JobBlocked.objects.bulk_create(
+                [m.JobBlocked(**row) for row in rows], ignore_conflicts=True
+            )
     job_id, created_at = job.id, job.created_at
     transaction.on_commit(lambda: recheck_quietly(job_id, created_at))
     return True
@@ -234,9 +280,9 @@ def recheck_blocked(job_id: int, created_at) -> str:
     """Re-judge one blocked job: ``ready``, ``failed``, ``blocked`` or ``gone``."""
     m = _models()
     with transaction.atomic():
-        job = m.QueuedJob.objects.filter(id=job_id, created_at=created_at).first()
+        job = lean.first("job.by_key.first", m.QueuedJob, job_id=job_id, created_at=created_at)
         if job is None or job.status != "queued" or job.id in running_ids([job.id]):
-            m.JobBlocked.objects.filter(job_id=job_id).delete()
+            _unblock(job_id)
             return "gone"
         all_met, failed = job.check_dependencies_met()
         if failed:
@@ -251,7 +297,7 @@ def recheck_blocked(job_id: int, created_at) -> str:
             return "failed"
         if not all_met:
             return "blocked"
-        m.JobBlocked.objects.filter(job_id=job_id).delete()
+        _unblock(job_id)
         add([job])
         return "ready"
 
@@ -282,17 +328,11 @@ def release_dependents(job_id: int, parent_job_id: int | None = None) -> int:
         hops = 0
         while parent and parent not in ids and hops < ready_core.MAX_CHAIN_HOPS:
             ids.append(parent)
-            parent = (
-                m.JobAll.objects.filter(id=parent)  # live or finished
-                .order_by()
-                .values_list("parent_job_id", flat=True)
-                .first()
-            )
+            row = lean.rows("any_job.parent", m.JobAll, job_id=parent)  # live or finished
+            parent = row[0][0] if row else None
             hops += 1
-        dependents = list(
-            m.JobBlocked.objects.filter(dependency_id__in=ids)
-            .values_list("job_id", "created_at")
-            .distinct()
+        dependents = lean.rows(
+            "blocked.dependents", m.JobBlocked, "job_id", "created_at", dependency_ids=ids
         )
         for blocked_id, created_at in dependents:
             outcome = recheck_blocked(blocked_id, created_at)
