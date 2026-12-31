@@ -1,0 +1,176 @@
+/// Waiting on several descriptors at once, non-blocking pipes and signals as events.
+namespace engine
+
+priv const EINTR: i32 = 4
+priv const EAGAIN: i32 = 11
+priv const F_SETFD: i32 = 2
+priv const F_SETFL: i32 = 4
+priv const F_DUPFD_CLOEXEC: i32 = 1030
+priv const O_NONBLOCK: i32 = 2048
+priv const O_CLOEXEC: i32 = 524288
+
+pub const READABLE: u64 = 1
+pub const WRITABLE: u64 = 4
+/// Error, hang-up, or not a descriptor: poll reports them unasked.
+priv const GONE: u64 = 8 + 16 + 32
+
+/// One descriptor of a wait: what is asked, then what came.
+@derive(Copy)
+pub struct Watch {
+    pub fd: i32
+    pub want: u64
+    pub got: u64 = 0
+}
+
+/// Whether reading would not block: data, end of file or an error.
+pub fn Watch.readable(w: Watch) -> bool { w.got & (READABLE | GONE) != 0 }
+
+pub fn Watch.writable(w: Watch) -> bool { w.got & (WRITABLE | GONE) != 0 }
+
+pub fn now_ns() -> u64 { std.perf.now_ns() }
+
+/// Seconds since an arbitrary start: `time.monotonic()`.
+pub fn monotonic() -> f64 { now_ns().to_f64() / 1000000000.0 }
+
+/// Waits until one of `watches` is ready or `seconds` are over; fills in `got`.
+pub fn wait(mut watches: [Watch], seconds: f64) needs { Sys } {
+    let entries: Vec<u64> = []
+    for w in watches { entries.push(w.fd.to_u32().to_u64() | w.want << 32) }
+    let ms = std.num.clamp((seconds * 1000.0 + 0.999).to_i64(), 0, 3600000).to_i32()
+    let n = Sys.poll(mut entries, ms) catch { std.os.Errno { .. } => 0 }
+    for i in 0..watches.len() { watches[i].got = if n > 0 { entries[i] >> 48 } else { 0 } }
+}
+
+/// A pipe whose ends close on exec.
+pub fn pipe() -> (i32, i32) needs { Sys } fails { std.os.Errno } {
+    let fds: Vec<i32> = Vec.filled(2, -1)
+    let _ = Sys.pipe(mut fds, O_CLOEXEC)?
+    (fds[0], fds[1])
+}
+
+pub fn unblock(fd: i32) needs { Sys } fails { std.os.Errno } { let _ = Sys.fcntl(fd, F_SETFL, O_NONBLOCK)? }
+
+pub fn close(fd: i32) needs { Sys } { if fd >= 0 { let _ = Sys.close(fd) } }
+
+pub enum Got {
+    Bytes(u64)
+    /// Nothing now.
+    Later
+    /// End of file, or the descriptor is broken.
+    End
+}
+
+/// Appends at most 256 KiB that are there to `into`.
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Got needs { Sys } {
+    let room: u64 = 262144
+    let at = into.len()
+    into.resize(at + room, 0)
+    while true {
+        let r = try Sys.read(fd, mut into.slice_mut(at, at + room))
+        match r {
+            .Ok(n) => {
+                into.truncate(at + n.to_u64())
+                return if n == 0 { .End } else { .Bytes(n.to_u64()) }
+            }
+            .Err(e) => {
+                if e.code == EINTR { continue }
+                into.truncate(at)
+                return if e.code == EAGAIN { .Later } else { .End }
+            }
+        }
+    }
+    .End
+}
+
+/// Writes what the pipe takes of `bytes`.
+pub fn write_some(fd: i32, bytes: [u8]) -> Got needs { Sys } {
+    while true {
+        match (try Sys.write(fd, bytes)) {
+            .Ok(n) => return .Bytes(n.to_u64())
+            .Err(e) => {
+                if e.code == EINTR { continue }
+                return if e.code == EAGAIN { .Later } else { .End }
+            }
+        }
+    }
+    .End
+}
+
+pub const SIGINT: i32 = 2
+pub const SIGKILL: i32 = 9
+pub const SIGUSR1: i32 = 10
+pub const SIGPIPE: i32 = 13
+pub const SIGTERM: i32 = 15
+
+priv fn mask_of(signals: [i32]) -> Vec<u64> {
+    let mask: Vec<u64> = Vec.filled(16, 0)
+    for s in signals { mask[0] = mask[0] | 1u64 << (s - 1).to_u64() }
+    mask
+}
+
+/// Turns SIGTERM, SIGINT and SIGUSR1 into events on the descriptor it returns. SIGPIPE stays
+/// blocked: a write into a closed pipe is an error, not the end of the worker.
+pub fn open_signals() -> i32 needs { Sys } fails { std.os.Errno } {
+    let _ = Sys.sigprocmask(0, mask_of([SIGINT, SIGTERM, SIGUSR1, SIGPIPE]), 0)?
+    Sys.signalfd(-1, mask_of([SIGINT, SIGTERM, SIGUSR1]), O_NONBLOCK | O_CLOEXEC)?
+}
+
+/// The signals that came since the last call.
+pub fn take_signals(fd: i32) -> Vec<i32> needs { Sys } {
+    let out: Vec<i32> = []
+    let info: Vec<u8> = Vec.filled(128, 0)
+    while true {
+        let n = Sys.read(fd, mut info) catch { std.os.Errno { code } => if code == EINTR { continue } else { 0 } }
+        if n != 128 { break }
+        out.push(info[0].to_i32())
+    }
+    out
+}
+
+/// Sends `signal`; whether there was something to send it to. A negative `pid` is a process group.
+pub fn send_signal(pid: i32, signal: i32) -> bool needs { Sys } {
+    (try Sys.kill(pid, signal)).is_ok()
+}
+
+/// A descriptor that is readable once process `pid` has ended; -1 where the kernel has none.
+pub fn open_pidfd(pid: i32) -> i32 needs { Sys } {
+    let fd = Sys.syscall(434, pid.to_i64(), 0, 0, 0) catch { std.os.Errno { .. } => -1 }
+    fd.to_i32()
+}
+
+/// A child process with `give` as further descriptors: `(ours, its number)`. Nothing else is
+/// inherited but 0 to 2, and its signal mask is empty.
+pub fn spawn(argv: [str], env: [str], give: [(i32, i32)]) -> i32 needs { Sys } fails { std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let args: Vec<std.ffi.CStr> = []
+        for a in argv { args.push(std.ffi.CStr.from_str(a)?) }
+        let vars: Vec<std.ffi.CStr> = []
+        for v in env { vars.push(std.ffi.CStr.from_str(v)?) }
+        let arg_list: Vec<u64> = []
+        for a in args { arg_list.push(a.as_ptr()) }
+        arg_list.push(0)
+        let env_list: Vec<u64> = []
+        for v in vars { env_list.push(v.as_ptr()) }
+        env_list.push(0)
+        let actions: Vec<u64> = Vec.filled(32, 0)
+        let _ = Sys.actions_init(mut actions)
+        defer { let _ = Sys.actions_destroy(mut actions) }
+        // Moved out of the way first, so that no target number is still a source.
+        let high: Vec<i32> = []
+        defer { for i in 0..high.len() { close(high[i]) } }
+        for g in give {
+            let up = Sys.fcntl(g.0, F_DUPFD_CLOEXEC, 200)?
+            high.push(up)
+            let _ = Sys.actions_dup2(mut actions, up, g.1)
+        }
+        let attr: Vec<u64> = Vec.filled(64, 0)
+        let _ = Sys.attr_init(mut attr)
+        defer { let _ = Sys.attr_destroy(mut attr) }
+        let _ = Sys.attr_mask(mut attr, mask_of([]))
+        let _ = Sys.attr_flags(mut attr, 8)
+        let pid: i32 = 0
+        let code = Sys.spawn(mut pid, args[0], actions, attr, arg_list, env_list)
+        if code != 0 { fail std.os.Errno { code } }
+        pid
+    }
+}

@@ -1,0 +1,60 @@
+namespace engine
+
+test "a child gets its descriptors, a clean signal mask and nothing else" {
+    provide { Sys } {
+        let (r, w) = pipe()?
+        let signals = open_signals()?
+        let pid = spawn(["sh", "-c", "grep SigBlk /proc/self/status >&9; ls /proc/self/fd | tr '\n' ' ' >&9"], ["PATH=/usr/bin:/bin"], [(w, 9)])?
+        close(w)
+        let out = std.bytes.Bytes.new()
+        while true {
+            match read_some(r, mut out) {
+                .End => break
+                _ => ()
+            }
+        }
+        let status: i32 = -1
+        assert Sys.waitpid(pid, mut status, 0)? == pid
+        assert status == 0
+        assert out.to_str()? == "SigBlk:\t0000000000000000\n0 1 2 3 9 "
+        close(r)
+        close(signals)
+    }
+}
+
+test "signals and pidfds end a wait" {
+    provide { Sys } {
+        let signals = open_signals()?
+        let me = Sys.getpid()
+        assert send_signal(me, SIGUSR1)
+        let watches = [Watch { fd: signals, want: READABLE }]
+        wait(mut watches, 5.0)
+        assert watches[0].readable()
+        assert take_signals(signals) == [SIGUSR1]
+        wait(mut watches, 0.0)
+        assert !watches[0].readable()
+        let pid = spawn(["sleep", "0.05"], ["PATH=/usr/bin:/bin"], [])?
+        let fd = open_pidfd(pid)
+        assert fd >= 0
+        let ended = [Watch { fd, want: READABLE }]
+        wait(mut ended, 5.0)
+        assert ended[0].readable()
+        close(fd)
+        close(signals)
+    }
+}
+
+test "a full pipe does not block" {
+    provide { Sys } {
+        let (r, w) = pipe()?
+        unblock(w)?
+        let big: Vec<u8> = Vec.filled(1000000, 'x')
+        let .Bytes(n) = write_some(w, big) else { return }
+        assert n < 1000000
+        assert write_some(w, big) is .Later
+        close(r)
+        let _ = open_signals()?
+        assert write_some(w, big) is .End
+        close(w)
+    }
+}
