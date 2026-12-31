@@ -189,7 +189,7 @@ priv fn replace_named(mut s: Store, name: str) needs { db.Native, std.sys.Clock,
             let job = j
             gone.push((job.id, job.parent_job_id))
             if job.status == "queued" { if open_attempt(mut s, job.id)? is .Some(a) { show_running(mut job, a) } }
-            if job.status == "running" { displace(mut s, move job) }
+            if job.status == "running" { displace(mut s, move job)? }
         }
         begin(mut s)?
         errdefer undo(mut s)
@@ -215,14 +215,22 @@ priv fn replace_named(mut s: Store, name: str) needs { db.Native, std.sys.Clock,
 }
 
 /// `force_stop`: the worker finishes its run and finds the job gone.
-priv fn displace(mut s: Store, move job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } {
+priv fn displace(mut s: Store, move job: Job) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     let id = job.id
+    let depth = s.depth
     let why = match move (try django_failure(mut s, move job, "Displaced by newer job with same name", "", "displaced", .None, Waiting { idle_only: false, deliver: true })) {
         .Ok(.Fenced(text)) => text
         .Err(e) => e.message.clone()
-        .Ok(_) => return
+        .Ok(_) => ""
     }
-    note(mut s, .Error, "sqlery.django_sqlery.models", "force_stop: could not mark job $id failed\n$why")
+    while s.depth > depth { undo(mut s) }
+    if why != "" { note(mut s, .Error, "sqlery.django_sqlery.models", "force_stop: could not mark job $id failed\n$why") }
+    // A worker that still points at the job without owning its attempt.
+    let busy = q(mut s, "worker.busy_with", [("job_id", .Int(id))])?
+    if busy.len() > 0 {
+        let w = worker_of(busy, 0, s.times)?
+        let _ = q(mut s, "worker.claimed", [("status", .Text("idle")), ("current_job_id", .Null), ("last_heartbeat", .Time(db.Timestamp.now())), ("worker_id", .Uuid(w.id))])?
+    }
 }
 
 /// `_partitioned_pg`: asked once per process.

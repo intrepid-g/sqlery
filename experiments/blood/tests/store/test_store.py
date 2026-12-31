@@ -333,13 +333,14 @@ def test_retry_options(cell):
     p.do("retry", job_id=3, countdown=0.25, backoff_max=0.1)
 
 
-@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("running", [False, "owner", "stranger"])
 def test_a_retry_replaces_the_job_of_its_name(cell, running):
     p = cell.begin()
     finished_with_retry(p, 1, job_name="n", retry_count=0)
     p.job(2, job_name="n:retry:1", ready=not running)
     if running:
-        p.attempt(2, worker_id=p.worker(1, status="busy", current_job_id=2))
+        busy = p.worker(1, status="busy", current_job_id=2)
+        p.attempt(2, worker_id=busy if running == "owner" else p.worker(2))
     p.job(4, dependencies=[2], ready=False)
     p.insert("job_blocked", job_id=4, dependency_id=2, created_at=ago(996), blocked_at=ago(50))
     p.do("retry", job_id=1)

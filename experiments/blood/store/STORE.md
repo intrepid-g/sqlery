@@ -146,7 +146,6 @@ Every database operation of the native worker, as functions of namespace `store`
 - Standalone: a ready entry just inserted for a new job is not updated to the same values again.
 - After an INSERT, rows are not read back where nothing uses them.
 - Webhooks: see above.
-- `force_stop` also idles a busy worker that points at the displaced job without owning its attempt; the store idles the owner only.
 - Dependency ids stored as text are not matched in Django mode.
 - libSQL: B16 (a write conflict kills the worker) is not copied.
 - The advisory lock of partition maintenance is released also after an error.
