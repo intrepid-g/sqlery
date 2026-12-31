@@ -60,6 +60,7 @@ Scenarios for what 0.37.0 fixed or what the native engine first had wrong:
 | `naive_times`, `naive_times_sweep` | `USE_TZ=False`: claims, delays, ttl, cron and the sweep for dead workers (#88) |
 | `outcome_refused_by_server` | the server refuses an outcome: the error has the driver's whole text, with SQLAlchemy's statement and values. Only times, ids, PIDs and durations in those values are blanked |
 | `expired_webhook_of_failed_claim` | a job expires in a claim that then fails: every webhook post, and what the failed claim left behind |
+| `sweep_after_claim` | a job just claimed, whose worker's row still names the job before, survives the worker's sweep and the daemon's (#102). The mutant `fails_jobs_just_claimed` has the old rule |
 
 ## What it deliberately does not compare
 

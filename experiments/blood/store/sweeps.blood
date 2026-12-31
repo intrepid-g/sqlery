@@ -153,6 +153,8 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
 }
 
 /// Clauses ZS-1, 2, 3 and 5; ZS-4 does not apply to workers with several jobs. The first that holds wins.
+/// So a row that still names the job before a claim (#102, ZS-4a) cannot mislead this sweep: it never
+/// looks at `current_job_id`. Only the daemon does, which is Python.
 priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } {
     let .Some(w) = owner else {
         if a.claimed_at.us >= later(now, -s.config.alive_timeout).us { return .None }
