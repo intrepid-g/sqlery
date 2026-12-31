@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Workers spend less CPU per job (#77).** The queries a worker runs for every job and while idle no longer go through the ORM; their SQL lives in one file, `sqlery/sql/catalogue.json`. Claiming a no-op job takes about 2 to 4 times less client CPU, depending on the mode and database. The statements, the stored rows, the settings and the public API are unchanged. **Check this if you hook into sqlery's own queries:** SQLAlchemy `do_orm_execute` and `before_execute` listeners no longer see these statements (cursor events still do), and custom managers patched onto sqlery's Django models no longer affect them. Django signals still fire.
 
+### Fixed
+
+- **A task process that exits with status 0 before it reports its result is a crash (#78).** The job stayed `running` before. *Check tasks and libraries that call `os._exit(0)`: such a job now fails, or runs again under `acks_late` with `reject_on_worker_lost`.*
+- **Django: jobs that depend on a failing job wait until its retries are used up (#79).** They failed at the first failed attempt before. If one dependency has failed for good while another is pending, the dependent now fails at once, as in standalone mode. *Look for jobs that failed with `dependency_failed` although the retry succeeded, and enqueue them again.*
+- **Signals and the result cache of async tasks see the real result (#80).** They ran before the body of the task did. *Delete rows of `sqlery_result_cache` whose output contains `<coroutine object`, and review `task_success` receivers.*
+- **Standalone on PostgreSQL creates its daily partitions again (#81).** Their rows went to the default partitions. *Rows already there stay: move or delete old ones in `sqlery_job_history_default` and the default partition of the attempt table by hand.*
+- **A database error inside an open transaction is no longer retried on a new connection (#82).** On libSQL a write conflict could end the worker. *Code that calls the backend inside `atomic()` should retry the whole transaction.*
+- **A failure whose message holds a NUL or invalid Unicode is recorded and retried (#83).** Those characters become U+FFFD or `?`. *Look for jobs stuck in `running`.*
+- **Django: LISTEN connects with the database `OPTIONS` (#84),** such as `sslmode`, `sslrootcert` and `service`. *With `sslmode=verify-full`, the worker must be able to read the CA file; otherwise it logs a warning and polls.*
+- **A process that runs the standalone `AsyncWorker` on SQLite exits when the worker is done (#92).** The standalone extra now needs SQLAlchemy 2.0.46 or later.
+
 ## [0.36.0] - 2026-12-31
 
 ### Added
