@@ -99,13 +99,18 @@ class Host:
     def configure(self, queues: list[str]) -> None:
         """Send ``config`` for the project that is set up, and get ready to fork."""
         from ..core.db_resilience import discard_connections
+        from ..core.fork_safety import ForkSafeExecutor
         from ..core.pool import load_pool_settings
         from . import child  # noqa: F401  (imported once, before the forks)
         from .config import build
 
         self._pool_settings = load_pool_settings()
-        self._channel.send(wire.CONFIG, build(queues))
+        config = build(queues)
+        # Both import the standalone mode, also in a Django project, as the Python worker does at
+        # its start. Before ``config``: after it the parent claims, and the first job would wait.
         discard_connections()  # a module may have queried at import: share no connection
+        ForkSafeExecutor.auto_configure()
+        self._channel.send(wire.CONFIG, config)
         gc.freeze()  # keep the collector from writing to (and unsharing) preloaded objects
 
     # --- loop ---

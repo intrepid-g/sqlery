@@ -604,6 +604,15 @@ priv fn tag_limited(mut s: Store, job: Job, now: db.Timestamp) -> bool needs { d
 // ---- around the claim --------------------------------------------------------------------------
 
 pub fn update_job_child_pid(mut s: Store, job: Job, child_pid: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    // Python's child sets it on the job it was handed, whether or not the attempt could be written.
+    if s.claimed is .Some(held) {
+        if held.id == job.id {
+            let mine = held.clone()
+            mine.child_pid = .Some(child_pid)
+            if mine.attempt is .Some(a) { mine.attempt = .Some(Attempt { child_pid: .Some(child_pid), ..a.clone() }) }
+            s.claimed = .Some(mine)
+        }
+    }
     begin_alone(mut s)?
     errdefer undo_alone(mut s)
     if job.attempt is .Some(a) {
