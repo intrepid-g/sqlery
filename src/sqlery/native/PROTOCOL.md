@@ -230,7 +230,7 @@ The five webhook columns exist in Django mode only. In `job`, `row` shows the jo
 | `will_retry` | bool | when not `ok`: budget and exception policy allow a retry. Store the failure with reason `retry_pending` (RETRY-2) |
 | `delay` | number or null | with `will_retry`: seconds until the retry, backoff, caps, jitter and `Retry(countdown=)` applied. Used only when the parent creates the retry itself (`callbacks: false`) |
 | `seconds` | number | time the body took; informative |
-| `connection_lost` | bool, default false | the child's own database connection is gone, so today's child could not have stored this. The parent stores it and answers `callbacks: false` |
+| `connection_lost` | bool, default false | the child's own database connection is gone, for a success a new one too (it is tried once, #107), so today's child could not have stored this. The parent stores it and answers `callbacks: false` |
 
 `stored`: the answer to `outcome`, and to `retry`.
 

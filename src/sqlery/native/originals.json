@@ -1,7 +1,7 @@
 {
  "sqlery.compat": {
   "=analysis": {
-   "source": "c80024e6df5be143a4e229fe905c2d09ef41ff49169c228f96f50ad12119ab0b",
+   "source": "c166c3a48aa08047caa3d45f471656a8b9ebbd86482a4039723e3a999d817a27",
    "stores": {
     "": [
      "AsyncDatabaseBackend",
@@ -88,6 +88,7 @@
      "release_dependents",
      "release_job",
      "release_queue_leases",
+     "release_unstarted_claims",
      "remove_job_from_registry",
      "renew_queue_leases",
      "request_job_revoke",
@@ -2694,7 +2695,7 @@
  },
  "sqlery.core.partitioning": {
   "=analysis": {
-   "source": "3c7bdab82ea1beaf311ac4cea9961cd2b601a44b0289e88eff816a1af85553ef",
+   "source": "db5b7d389c6070c25ed59b624e1a425ac11b006247085d13602a1bd6bf627c72",
    "stores": {
     "": [
      "ADVISORY_LOCK_ENSURE",
@@ -2727,6 +2728,7 @@
      "_parse_ts",
      "_parse_upper_bound",
      "_partition_has_rows",
+     "_releasing_lock",
      "_try_reclaim_one",
      "check_default_partition",
      "decide_partition_reclaim",
@@ -2743,6 +2745,10 @@
     "annotations": [
      "__future__",
      "annotations"
+    ],
+    "contextmanager": [
+     "contextlib",
+     "contextmanager"
     ],
     "datetime": [
      "datetime",
@@ -2795,6 +2801,24 @@
   "_INTERVAL_RE": "re('^\\\\s*(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(second|sec|minute|min|hour|day|week)s?\\\\s*$', 34)",
   "_INTERVAL_UNIT_SECONDS": "dict('second': 1, 'sec': 1, 'minute': 60, 'min': 60, 'hour': 3600, 'day': 86400, 'week': 604800)",
   "_SUB_DAILY_RE": "re('\\\\b(hour|minute)s?\\\\b', 34)",
+  "_releasing_lock": [
+   [
+    [
+     "contextlib.py:contextmanager.<locals>.helper",
+     [],
+     {},
+     {}
+    ],
+    [
+     "",
+     [
+      "False"
+     ],
+     {},
+     {}
+    ]
+   ]
+  ],
   "ensure_live_partitions": [
    [
     [
@@ -2883,7 +2907,7 @@
  },
  "sqlery.core.pool": {
   "=analysis": {
-   "source": "40d8149d69e7dc15558bb4c7b36b720cbec52218f80aa0ecb1b3fdf23aa1169f",
+   "source": "4168773891fe618d347fffbaf9f44a3c43b0112fe6fcb69ef6c4713de214d0b2",
    "stores": {
     "": [
      "CONCURRENCY_ENV",
@@ -2897,6 +2921,7 @@
      "_close_unusable_django_connections",
      "_positive_int",
      "_read_exact",
+     "_server_has_spoken",
      "_setting",
      "add_pool_arguments",
      "available_cpus",
@@ -2945,6 +2970,10 @@
      "pickle",
      null
     ],
+    "select": [
+     "select",
+     null
+    ],
     "struct": [
      "struct",
      null
@@ -2971,6 +3000,7 @@
     [
      "",
      [
+      "False",
       "False"
      ],
      {},
@@ -3036,6 +3066,18 @@
    ]
   ],
   "logger": "<logging.Logger>",
+  "ping_db_connections": [
+   [
+    [
+     "",
+     [
+      "False"
+     ],
+     {},
+     {}
+    ]
+   ]
+  ],
   "resolve_pool_settings": [
    [
     [
@@ -4505,7 +4547,7 @@
  },
  "sqlery.core.worker": {
   "=analysis": {
-   "source": "4f5e5291cf6df722f7de63dafcc8c323cd75051379de3e41df8c7ad53d9fa484",
+   "source": "3791539de42aa2b0f6ae162988350ab3e5f713eb138c7655571a81cff13f04b4",
    "stores": {
     "": [
      "JobExecutor",
@@ -4538,6 +4580,7 @@
      "_import_task",
      "_kill_worker_process",
      "_mark_failed",
+     "_mark_success",
      "_reaped",
      "_reset_db_connections",
      "_retry_delay",
@@ -4592,6 +4635,7 @@
      "_receive_handed_over",
      "_record_child_pid",
      "_refresh_idle_delay",
+     "_release_lost_claim",
      "_scheduler_election_step",
      "_scheduler_recheck_interval",
      "_sleep_unless_shutdown",
@@ -5347,7 +5391,7 @@
  },
  "sqlery.django_sqlery.backend": {
   "=analysis": {
-   "source": "420b24e2fb54a805618942caa93aa1b761a1b4cee2669aa8eaa438af2f3a280e",
+   "source": "efe30fde83d8e0630afc0d3abb996247151918ffdacdb4d8f59b7f7b82f3a1ff",
    "stores": {
     "": [
      "CLEANUP_BATCH_SIZE",
@@ -5443,6 +5487,7 @@
      "release_dependents",
      "release_job",
      "release_queue_leases",
+     "release_unstarted_claims",
      "remove_job_from_registry",
      "renew_queue_leases",
      "request_job_revoke",
@@ -8181,7 +8226,7 @@
  },
  "sqlery.fastapi_sqlery.backend": {
   "=analysis": {
-   "source": "c27774fa92d9c232c5946b20284aa1ace9937129b484daa00493815deabf4aa1",
+   "source": "017a8368d3ab20768c470d0dab0a88e46f7746041ea7a72c8f09cb9f6f20347f",
    "stores": {
     "": [
      "CLEANUP_BATCH_SIZE",
@@ -8302,6 +8347,7 @@
      "release_dependents",
      "release_job",
      "release_queue_leases",
+     "release_unstarted_claims",
      "remove_job_from_registry",
      "renew_queue_leases",
      "request_job_revoke",

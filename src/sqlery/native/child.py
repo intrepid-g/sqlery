@@ -208,7 +208,7 @@ class ParentBackend:
         ok = body["ok"]
         if not self.alone:
             body["seconds"] = time.monotonic() - self.started
-            body["connection_lost"] = own_connection_loss() is not None
+            body["connection_lost"] = self._connection_lost(job_id, ok)
             unsendable = None
             try:
                 reply = self._ask(wire.OUTCOME, body)
@@ -236,6 +236,23 @@ class ParentBackend:
                 raise
             self._send_webhook(job, "success" if ok else "failure")
             return job
+
+    @staticmethod
+    def _connection_lost(job_id, ok: bool) -> bool:
+        """Whether today's child could not have stored this outcome itself (DONE-8).
+
+        It tries a success once more on a new connection (``JobExecutor._mark_success``, #107);
+        before a failure the executor has opened a new one already.
+        """
+        lost = own_connection_loss()
+        if lost is None or not ok:
+            return lost is not None
+        logger.warning(
+            f"Job {job_id}: DB connection lost while recording its success ({lost}); "
+            f"trying once more on a new connection"
+        )
+        discard_connections()
+        return own_connection_loss() is not None
 
     @staticmethod
     def _stored_by_parent(job_id, attempt: AttemptHandle | None, error: str | None):
