@@ -34,6 +34,17 @@ def reject_unawaited_coroutine(output) -> None:
         )
 
 
+def storable_text(text):
+    """``text`` as every database can store it, for an error or traceback (#83).
+
+    PostgreSQL refuses NUL characters and no database takes lone surrogates. The failure of a
+    job must be recorded whatever its message holds, so those characters are replaced.
+    """
+    if not text:
+        return text
+    return text.replace("\x00", "\ufffd").encode("utf-8", "replace").decode("utf-8")
+
+
 # ===== Cron utilities =====
 
 def calculate_next_run(cron_expression, base_time=None):
