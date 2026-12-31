@@ -18,7 +18,8 @@ LIBSQL = "sqlery.django_sqlery.libsql_backend"
 
 
 def raise_as_today(reply: dict) -> None:
-    """Raise the exception for a ``rejected`` answer; return if this driver has no such class."""
+    """Raise the exception for a ``rejected`` answer; return if it is not one of the driver that
+    this project's database uses: Django and SQLAlchemy wrap only that driver's as today."""
     cause = reply.get("cause") or {}
     if is_django_mode():
         from django.db import connection
@@ -32,23 +33,27 @@ def raise_as_today(reply: dict) -> None:
                     raise ValueError(cause.get("text") or "")
                 except ValueError as error:
                     raise translate(error) from error
+        driver = connection.Database
+    else:
+        from ..fastapi_sqlery.database import get_engine
+
+        engine = get_engine()
+        driver = engine.dialect.loaded_dbapi
     original = _driver_error(cause.get("type") or "", cause.get("text") or "", reply.get("code"))
-    if original is None:
+    # sqlery imports psycopg wherever it is installed, so its classes exist for SQLite too
+    if not isinstance(original, driver.Error):
         return
     if is_django_mode():
         with connection.wrap_database_errors:
             raise original
     from sqlalchemy.exc import DBAPIError
 
-    from ..fastapi_sqlery.database import get_engine
-
-    engine = get_engine()
     sql, args = _statement(engine.dialect, reply.get("statement"))
     try:
         raise original
     except Exception:
         raise DBAPIError.instance(
-            sql, args, original, engine.dialect.loaded_dbapi.Error,
+            sql, args, original, driver.Error,
             hide_parameters=engine.hide_parameters, dialect=engine.dialect, ismulti=False,
         ) from original  # fmt: skip
 

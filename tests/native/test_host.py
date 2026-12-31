@@ -228,6 +228,23 @@ def test_rejected_output_becomes_a_failure(rig):
     assert child.receive() == (wire.DONE, {**DONE, "exit": 1})
 
 
+def test_a_refusal_by_the_projects_own_driver_reads_as_the_orms(rig):
+    """The class is this driver's (SQLite), so Django or SQLAlchemy wraps it as in Python."""
+    child = rig.spawn()
+    run(rig, child, rig.claim("add", {"a": 1, "b": 1}))
+    cause = {"type": "sqlite3.DataError", "text": "string or blob too big"}
+    child.send(wire.STORED, {"result": "rejected", "error": "the parent's", "cause": cause})
+    kind, body = child.receive()
+    assert kind == wire.OUTCOME and not body["ok"]
+    if rig.mode == "django":
+        assert body["error"] == "string or blob too big"
+        assert "django.db.utils.DataError: string or blob too big" in body["traceback"]
+    else:
+        assert body["error"].startswith("(sqlite3.DataError) string or blob too big")
+        assert "sqlalchemy.exc.DataError: (sqlite3.DataError)" in body["traceback"]
+    assert "\nsqlite3.DataError: string or blob too big" in body["traceback"]
+
+
 def test_lone_surrogate_is_a_failure_before_it_is_sent(rig):
     child = rig.spawn()
     outcome = run(rig, child, rig.claim("surrogate"))
