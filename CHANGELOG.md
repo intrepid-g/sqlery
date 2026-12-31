@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Worker: a lost database connection does less harm.** The next job no longer fails on the dead connection (#104). A job whose claim lost its confirmation goes back to the queue instead of staying `running` (#105); the async worker does not do this yet. In Django mode `on_success` also runs when the connection was lost during the job (#107), unless the second attempt to save the result fails too.
+- **Partition maintenance on PostgreSQL releases its advisory lock after an error inside a transaction (#109).** The caller now gets the original error.
+
 ## [0.37.1-python] - 2026-12-31
 
 ### Fixed
