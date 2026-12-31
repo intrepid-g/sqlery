@@ -1798,6 +1798,78 @@ class ResultCache(models.Model):
         return f"ResultCache: {self.cache_key}"
 
 
+class EngineRun(models.Model):
+    """One start of a worker that was asked to run on the native engine (#97).
+
+    Written by the launcher, before the engine runs, and closed by whoever sees the end: the
+    engine's Python host, the daemon's pool, or a later look (``sqlery.core.engine_watch``).
+    Nothing is written for projects that do not ask for the native engine.
+    Schema synchronized with core.models.EngineRun (SQLModel).
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    node_id = models.CharField(max_length=255)
+    pid = models.IntegerField()
+    process_start = models.BigIntegerField(
+        null=True, blank=True, help_text="Kernel start time of the process: tells a reused PID"
+    )
+    pid_space = models.CharField(
+        max_length=40, blank=True, default="", help_text="PID namespace, where the PID means something"
+    )
+    queues = models.JSONField(default=list, blank=True)
+    engine = models.CharField(max_length=10, help_text="native, or python after a fallback")
+    version = models.CharField(max_length=100, blank=True, default="")
+    reason = models.TextField(blank=True, default="", help_text="Why the engine is not used")
+    started_at = AwareDateTimeField()
+    told_at = AwareDateTimeField(null=True, blank=True, help_text="When sqlery told it to stop")
+    ended_at = AwareDateTimeField(null=True, blank=True)
+    ended = models.CharField(
+        max_length=10, blank=True, default="", help_text="stopped / crashed / hung / unknown"
+    )
+    exit_code = models.IntegerField(
+        null=True, blank=True, help_text="Exit status, or minus the signal; null: not seen"
+    )
+
+    class Meta:
+        db_table = "sqlery_engine_run"
+        indexes = [
+            models.Index(fields=["node_id", "pid"], name="sqlery_engine_run_addr_idx"),
+            models.Index(fields=["ended_at"], name="sqlery_engine_run_ended_idx"),
+        ]
+
+    def __str__(self):
+        return f"EngineRun {self.engine} {self.node_id}:{self.pid} ({self.ended or 'running'})"
+
+
+class EngineAlarm(models.Model):
+    """An alarm about the native engine; open while ``ended_at`` is null (#97).
+
+    The open ``engine_switched_off`` alarm of a node *is* the switch back to Python: the
+    launcher reads it before each start.
+    Schema synchronized with core.models.EngineAlarm (SQLModel).
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    kind = models.CharField(max_length=30)
+    key = models.CharField(max_length=255, help_text="What it is about; one open alarm per key")
+    node_id = models.CharField(max_length=255, blank=True, default="")
+    details = models.JSONField(default=dict, blank=True)
+    started_at = AwareDateTimeField()
+    ended_at = AwareDateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "sqlery_engine_alarm"
+        indexes = [models.Index(fields=["ended_at"], name="sqlery_engine_alarm_ended_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["key"], condition=Q(ended_at__isnull=True), name="sqlery_engine_alarm_open"
+            )
+        ]
+
+    def __str__(self):
+        return f"EngineAlarm {self.key} ({'open' if self.ended_at is None else 'ended'})"
+
+
 class DaemonLease(models.Model):
     """DB-backed lease for queue-scoped daemon coordinator ownership.
 
