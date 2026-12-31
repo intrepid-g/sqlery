@@ -56,7 +56,7 @@ from sqlery.core.models import (
     Worker,
 )
 from sqlery.core.sqltypes import UTCDateTime
-from sqlery.core.utils import reject_unawaited_coroutine, storable_text
+from sqlery.core.utils import reject_unawaited_coroutine, storable_result, storable_text
 
 from . import attempt_sql, history_sql
 from .backend import SQLAlchemyBackend
@@ -462,7 +462,7 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
         # (raw statements), so it needs its own guard against unawaited coroutines.
         reject_unawaited_coroutine(result)
         now = _utcnow()
-        output = "" if result is None else str(result)
+        output = "" if result is None else storable_result(str(result))
         factory = get_async_session_factory()
         async with factory() as session:
             await self._afinish(

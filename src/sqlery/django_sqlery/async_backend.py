@@ -23,7 +23,7 @@ from sqlery.django_sqlery import timezone
 from sqlery.compat import AsyncDatabaseBackend
 from sqlery.contract import worker as worker_contract
 from sqlery.core.attempts import OUTCOME_ABANDONED, OUTCOME_FAILED, OUTCOME_SUCCESS
-from sqlery.core.utils import reject_unawaited_coroutine, storable_text
+from sqlery.core.utils import reject_unawaited_coroutine, storable_result, storable_text
 
 from .backend import aware_or_none
 
@@ -282,7 +282,7 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
             {
                 "status": "success",
                 "finished_at": timezone.now(),
-                "output": "" if result is None else str(result),
+                "output": "" if result is None else storable_result(str(result)),
             },
         )
         # Jobs waiting on this one are re-checked. (A failure is released by the worker once
