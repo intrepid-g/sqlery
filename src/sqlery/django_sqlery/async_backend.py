@@ -23,6 +23,7 @@ from sqlery.django_sqlery import timezone
 from sqlery.compat import AsyncDatabaseBackend
 from sqlery.contract import worker as worker_contract
 from sqlery.core.attempts import OUTCOME_ABANDONED, OUTCOME_FAILED, OUTCOME_SUCCESS
+from sqlery.core.retry import pending_reason
 from sqlery.core.utils import reject_unawaited_coroutine, storable_result, storable_text
 
 from .backend import aware_or_none
@@ -316,6 +317,8 @@ class DjangoAsyncBackend(AsyncDatabaseBackend):
                 "finished_at": timezone.now(),
                 "error": storable_text(error) or "",
                 "traceback": storable_text(traceback) or "",
+                # Until the retry exists: else a sweep takes the failure for final (#85)
+                **({"termination_reason": pending_reason()} if will_retry else {}),
             },
             will_retry,
         )

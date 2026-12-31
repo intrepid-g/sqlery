@@ -442,18 +442,9 @@ class AsyncWorker:
             func = import_task(job.task_path)
             args, kwargs = _deserialize_kwargs(getattr(job, "kwargs", {}))
         except Exception as e:
-            tb = tb_module.format_exc()
-            try:
-                await self.backend.amark_failed(
-                    job_id,
-                    error=str(e),
-                    traceback=tb,
-                    **self._attempt_kwargs(job_id, "amark_failed"),
-                )
-            except JobFencingError as fence_err:
-                logger.warning(f"Job {job_id} failed to load but was superseded: {fence_err}")
-            finally:
-                self._attempts.pop(job_id, None)
+            # Old: amark_failed alone, which left a job with retries unfinished: its retry was
+            # never created and its dependents were not re-checked (#85)
+            await self._on_job_failed(job, error=str(e), traceback=tb_module.format_exc())
             return
 
         from .execution import ainvoke_task

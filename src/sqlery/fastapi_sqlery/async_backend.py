@@ -55,6 +55,7 @@ from sqlery.core.models import (
     ScheduledTask,
     Worker,
 )
+from sqlery.core.retry import pending_reason
 from sqlery.core.sqltypes import UTCDateTime
 from sqlery.core.utils import reject_unawaited_coroutine, storable_result, storable_text
 
@@ -493,6 +494,8 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     "finished_at": now,
                     "error": storable_text(error) or "",
                     "traceback": storable_text(traceback) or "",
+                    # Until the retry exists: else a sweep takes the failure for final (#85)
+                    **({"termination_reason": pending_reason()} if will_retry else {}),
                 },
                 in_place=will_retry,
             )
