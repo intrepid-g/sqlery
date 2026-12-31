@@ -470,16 +470,18 @@ def pause(run: Run):
     worker = run.worker()
     run.wait_idle()
     time.sleep(0.5)  # between two ticks: a libSQL worker dies of a write conflict (bug B16)
-    until = "now() + interval '8 seconds'" if run.kind == "pg" else "datetime('now', '+8 seconds')"
+    until = (
+        "now() + interval '12 seconds'" if run.kind == "pg" else "datetime('now', '+12 seconds')"
+    )
     run.db.query(f"UPDATE sqlery_worker SET paused_until = {until} WHERE pid = %s", (worker.pid,))
     time.sleep(1.6)  # re-read once per heartbeat interval
     run.job("held", "ok")
-    time.sleep(0.8)
+    time.sleep(3)  # three polls: a worker that ignores the pause has started the job by now
     run.note("while paused", len(run.events("start")))
-    run.wait_done(timeout=15)
+    run.wait_done(timeout=25)
     row = run.row("held")
     waited = run.seconds_between(row["created_at"], row["started_at"])
-    run.check("the pause was not honoured to its end", waited > 0.5, waited)
+    run.check("the pause was not honoured to its end", waited > 3, waited)
 
 
 # --- stopping -----------------------------------------------------------------------------------
