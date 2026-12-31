@@ -7,7 +7,7 @@ def go(n):
     while k<n:
         j=b.claim_job(["default"],"trigger-b")
         if j is None: break
-        if mode=="both": b.mark_job_success(j.id,output="",attempt=attempt_of(j))
+        if mode=="both": b.mark_job_success(j.id,output="",expected_version=j.version,attempt=attempt_of(j))
         k+=1
     return k
 go(20)   # warm up: imports, pool, prepared statements

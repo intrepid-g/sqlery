@@ -1,22 +1,23 @@
 # Blood prototype (not shipped, not wired to sqlery)
 
-Blood 0.0.28 claims and completes standalone PostgreSQL jobs with the SQL the Python worker sends, and pipes each job to a warm Python worker.
+Claims and completes one kind of job (parallel, no tags, dependencies or ttl; successful) on standalone PostgreSQL. It refuses every other kind. Nothing here may ship before it has 100% parity with the Python worker.
 
-No-op parallel jobs, PostgreSQL 16 in local Docker, 8 cores, 3 rounds, medians.
+## Like for like
 
-| Per job (claim + complete, 300 jobs) | Wall | Client CPU |
+`bench/seq.py` reads the server log and checks that every version sends the same 34 statements per job, in the same order. `bench/fair.py` times them and checks that the stored history row matches.
+
+Claim + complete, 300 no-op jobs x 3 rounds, PostgreSQL 16 in local Docker, median per job:
+
+| Version | Wall | Client CPU |
 |---|---|---|
-| Today's Python (SQLAlchemy) | 49.6 ms | 25.1 ms |
-| Bare psycopg, same SQL, prepared | 10.7 ms | 3.0 ms |
-| Blood | 7.7 ms | 0.5 ms |
+| Today's Python (SQLAlchemy, not prepared) | 51.9 ms | 26.2 ms |
+| Bare psycopg, not prepared | 19.8 ms | 4.9 ms |
+| Bare psycopg, prepared* | 12.6 ms | 4.7 ms |
+| Blood, not prepared | 15.2 ms | 0.9 ms |
+| Blood, prepared | 8.2 ms | 0.8 ms |
 
-| Jobs per second, end to end | 1 worker | 4 workers |
-|---|---|---|
-| Today's worker | 16.3 | 65.6 |
-| Blood + warm Python worker | 130.4 | 439.9 |
+\* Read-only transactions end with COMMIT here: psycopg drops its prepared statements on every ROLLBACK, which is also why sqlery's are never reused today.
 
-The end-to-end comparison flatters Blood: it does not do heartbeats, worker rows, timeouts, retries, callbacks, session resets or signals. It refuses jobs with `allow_parallel=False` (the `enqueue()` default), tags, dependencies or a ttl, and has no TLS.
+An earlier version of this file claimed 10.7 ms and 7.7 ms, and 130 jobs/s end to end. Those runs sent fewer statements than the real worker and are withdrawn. No end-to-end figure is claimed: the prototype has no heartbeats, timeouts, retries, callbacks, session resets or signals.
 
-Checked: 400 jobs shared by three Blood workers and one Python worker each ran once.
-
-The bench scripts carry paths from the machine they ran on (`drive.py`, `cmp.py`, `e2e.py`); adjust them before a rerun.
+The bench scripts carry paths from the machine they ran on; adjust them before a rerun.
