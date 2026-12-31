@@ -1038,6 +1038,24 @@ def database_outage(run: Run):
     run.note("executions", len(run.events("start")))
 
 
+@scenario("DONE-8", "LEASE-3", kinds=PG)
+def callback_does_not_wait_for_the_parent(run: Run):
+    """Storing takes a while, and then the lease cannot be renewed: the callback runs all the same."""
+    run.job("hit", "gated", on_success_path="parity_tasks.on_success")
+    run.worker()
+    run.wait_event("start", "hit")
+    run.child_of("hit")
+    row = f"SELECT 1 FROM sqlery_job_attempt WHERE job_id = {run.jobs['hit']} FOR UPDATE"
+    with run.locked(row) as storing:
+        run.open_gate("body")
+        run.wait("the outcome to wait for the lock", run.blocked_backends, 10)
+        with run.locked("SELECT 1 FROM sqlery_daemon_lease FOR UPDATE"):
+            time.sleep(1.5)  # longer than the parent waits between two looks at the database
+            storing.rollback()
+            run.wait_event("on_success", timeout=5)  # the parent gives the lease up after 10 s
+    run.wait_done()
+
+
 @scenario("DBCON-3", "DBCON-4", "DONE-8", kinds=PG, exclusive=True, time_tol=6)
 def database_restart(run: Run):
     """The server restarts while a job runs and again while the worker is idle."""

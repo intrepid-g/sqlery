@@ -257,10 +257,13 @@ priv fn Worker.on_frame(mut w: Worker, mut r: Running, f: Frame) needs { World }
         OUTCOME => {
             let answer = w.store_outcome(mut r, f.body)?
             w.child.channel.send(STORED, answer)
+            // Now: a beat or a lease renewal may come before the next turn, and wait for the database.
+            w.child.channel.flush()
         }
         RETRY => {
             let answer = w.make_retry(r, number_of(f.body, "delay")?.value)
             w.child.channel.send(STORED, answer)
+            w.child.channel.flush()
         }
         DONE => {
             w.child.recycling = flag_of(f.body, "recycle")?
