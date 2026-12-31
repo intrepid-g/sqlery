@@ -53,16 +53,29 @@ def worker_marked_dead(rec: RunningJobLiveness) -> str | None:
     return None
 
 
+def beat_after_claim(rec: RunningJobLiveness) -> bool:
+    """Clause ZS-4a: the worker row was not written before this job was claimed.
+
+    True also when one of the times is missing, as nobody can tell then.
+    """
+    if rec.started_at is None or rec.worker_last_heartbeat is None:
+        return True
+    return rec.worker_last_heartbeat >= rec.started_at
+
+
 def worker_abandoned_job(
     rec: RunningJobLiveness, now: datetime, alive_timeout: float, concurrent_workers: bool
 ) -> str | None:
     """Clause ZS-4: the worker works on another job, or sits idle, past the claim grace period.
 
     Skipped for concurrent workers: their single ``current_job`` says nothing about the others.
+    A claim does not write the worker row, so until the worker's next beat it still names the
+    job before this one: only a beat since the claim shows that the worker moved on (#102).
     """
     if not rec.has_worker or concurrent_workers or rec.worker_current_job_id == rec.job_id:
         return None
-    if rec.worker_current_job_id:
+    # Old: if rec.worker_current_job_id:
+    if rec.worker_current_job_id and beat_after_claim(rec):
         return (
             f"Worker {rec.worker_friendly_name} moved on to job "
             f"#{rec.worker_current_job_id} — this job was abandoned"

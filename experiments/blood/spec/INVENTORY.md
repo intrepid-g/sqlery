@@ -129,8 +129,8 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | Id | Behavior | Where |
 |---|---|---|
 | CRASH-1 | The child ends without a report: the parent fails the job, `Child process exited with status <n>` (a signal counts as 1). Not retried, whatever `max_retries` says **(B5)**. | `core/worker.py:1350-1617` |
-| CRASH-2 | With `acks_late` and `reject_on_worker_lost` it is released instead and runs again. Policy: decorator > `SQLERY_*` environment > settings. The **parent imports the task module** to read it. | `core/liveness.py:71-119`, `contract/zombie_sweep.py:117-138` |
-| CRASH-3 | At most `max_crash_requeues` (3) abandoned attempts, then it fails. | `contract/zombie_sweep.py:117-138` |
+| CRASH-2 | With `acks_late` and `reject_on_worker_lost` it is released instead and runs again. Policy: decorator > `SQLERY_*` environment > settings. The **parent imports the task module** to read it. | `core/liveness.py:71-119`, `contract/zombie_sweep.py:130-151` |
+| CRASH-3 | At most `max_crash_requeues` (3) abandoned attempts, then it fails. | `contract/zombie_sweep.py:130-151` |
 | CRASH-4 | `sys.exit()` in a task is a crash, even with status 0. | `core/worker.py:1741-1767` |
 | CRASH-5 | Parent killed: the child finishes its job, stores the result, then sees the closed pipe and exits. | `core/worker.py:1769-1831` |
 | CRASH-6 | Both killed: the attempt stays open until MAINT-1. | `core/daemon.py:883-964` |
@@ -168,7 +168,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | SCHED-5 | `interval` and `once`: skipped while an earlier job of the task is unfinished (check, then act: not atomic). | `django_sqlery/backend.py:1378-1383` |
 | SCHED-6 | Missed runs are not replayed; the next one is in the future. Tasks changed by others are noticed within `SCHEDULER_RECHECK_INTERVAL` (10 s). | `core/scheduler.py:257-304`, `core/worker.py:2154-2199` |
 | SCHED-7 | Jitter: `SCHEDULER_JITTER_SECONDS` (D), `scheduler_jitter_seconds` (S). | `core/scheduler.py:243-255` |
-| MAINT-1 | The leader, right after winning and then every `PARTITION_MAINTENANCE_INTERVAL_MINUTES` (5): fails or requeues jobs whose worker is gone (PID, row, status, beat older than 3 x the alive timeout). | `core/maintenance.py:54-73`, `core/daemon.py:883-964`, `contract/zombie_sweep.py` |
+| MAINT-1 | The leader, right after winning and then every `PARTITION_MAINTENANCE_INTERVAL_MINUTES` (5): fails or requeues jobs whose worker is gone (PID, row, status, beat older than 3 x the alive timeout). It never goes by the job that the worker row names (ZS-4 is left out, as a worker may run several jobs). Only the daemon does, and only if the row was written at or after the claim (ZS-4a, #102, **B18**). | `core/maintenance.py:54-73`, `core/daemon.py:883-964`, `contract/zombie_sweep.py` |
 | MAINT-2 | Marks worker rows `dead` when they were silent for `WORKER_ALIVE_TIMEOUT` or their local process is gone (blind in D with `NODE_ID`, **B7**). | `core/worker_pool.py:219-290` |
 | MAINT-3 | PostgreSQL: creates partitions ahead, drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
 | READY-1 | One entry per claimable queued job; every enqueue, requeue, cancel and finish keeps it so. | `core/ready_sql.py:75-98`, `django_sqlery/ready.py:97-116` |

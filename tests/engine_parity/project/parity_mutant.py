@@ -280,6 +280,19 @@ def no_zombie_sweep():
 
 
 @mutant
+def fails_jobs_just_claimed():
+    """Its sweep goes by the job the worker's row names, however old the row is (before #102)."""
+    from sqlery.contract import zombie_sweep
+    from sqlery.core.daemon import DaemonManager
+
+    zombie_sweep.beat_after_claim = lambda rec: True
+    real = DaemonManager._fail_zombie_running_jobs
+    DaemonManager._fail_zombie_running_jobs = staticmethod(
+        lambda backend, queue_names=None, **k: real(backend, queue_names=queue_names)
+    )
+
+
+@mutant
 def fails_zombies_always():
     """Fails the job of a dead worker although it is acks_late."""
     from sqlery.contract import zombie_sweep

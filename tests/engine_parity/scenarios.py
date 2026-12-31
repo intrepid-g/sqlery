@@ -1449,3 +1449,63 @@ def naive_times_sweep(run: Run):
     run.open_gate("body")
     run.worker("w2")
     run.wait_done(timeout=40)
+
+
+def _held(run: Run, label: str, number: int, beat: int | None = None, status: str = "busy"):
+    """Job ``label`` is claimed by a worker of another node whose row names the job "other".
+
+    The row's last beat is put ``beat`` seconds after the claim, so no clock decides anything.
+    """
+    run.job(label, "ok")
+    other = run.jobs["other"]
+    claimed = run.ctl(
+        "claim_as", worker=f"worker_elsewhere_{number}", queue="default", current_job_id=other
+    )
+    assert claimed == run.jobs[label]
+    run.db.query(
+        "UPDATE sqlery_worker SET node_id = 'elsewhere', pid = %s, status = %s, current_job_id = %s"
+        " WHERE id = (SELECT worker_id FROM sqlery_job_attempt WHERE job_id = %s)",
+        (number, status, other, claimed),
+    )
+    _beat_at_claim(run, label, beat or 0)
+
+
+def _beat_at_claim(run: Run, label: str, seconds: int) -> None:
+    value = "claimed_at"
+    if seconds and run.kind == "pg":
+        value = f"claimed_at + interval '{seconds} seconds'"
+    elif seconds:
+        value = f"strftime('%Y-%m-%d %H:%M:%f', claimed_at, '{seconds} seconds')"
+    run.db.query(
+        f"UPDATE sqlery_worker SET last_heartbeat = (SELECT {value} FROM sqlery_job_attempt"
+        " WHERE job_id = %s) WHERE id = (SELECT worker_id FROM sqlery_job_attempt WHERE job_id = %s)",
+        (run.jobs[label], run.jobs[label]),
+    )
+
+
+@scenario("MAINT-1", config={"WORKER_ALIVE_TIMEOUT": 3600}, time_tol=60)
+def sweep_after_claim(run: Run):
+    """A sweep meets a job just claimed, whose worker's row still names the job before (#102).
+
+    A worker's own sweep does not go by the job that a row names at all; the daemon's does, once
+    the row was written at or after the claim. The jobs of dead workers on both sides show that
+    the sweep has been there. No body runs: a duration is only how long this test took to start a
+    worker process, hence the tolerance.
+    """
+    run.job("other", "ok", queue_name="unserved")
+    _held(run, "dead1", 1, status="dead")
+    _held(run, "claimed", 2, beat=-1)
+    _held(run, "moved", 3, beat=1)
+    _held(run, "dead2", 4, status="dead")
+    worker = run.worker()
+    run.wait_done("dead1", "dead2")
+    worker.stop()  # it ends its sweep first
+    held = ("claimed", "moved")
+    run.note("after the worker's sweep", {k: run.row(k)["status"] for k in held})
+    run.note("open attempts", {k: run.attempts(k)[-1]["finished_at"] is None for k in held})
+    run.note("daemon's sweep", run.ctl("daemon_sweep", queue="default"))
+    run.note("after it", {k: run.row(k)["status"] for k in held})
+    _beat_at_claim(run, "claimed", 0)
+    run.note("daemon's sweep, beat at the claim", run.ctl("daemon_sweep", queue="default"))
+    run.check("the daemon's sweeps", [run.outcome.notes[k] for k in (
+        "daemon's sweep", "daemon's sweep, beat at the claim")] == [1, 1])  # fmt: skip

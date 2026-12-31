@@ -74,6 +74,22 @@ def release_job(job_id):
     return get_backend().release_job(job_id)
 
 
+def claim_as(worker, queue, current_job_id):
+    """A worker that names ``current_job_id`` in its row claims the next job of ``queue``."""
+    from sqlery.compat import get_backend
+
+    get_backend().update_worker_heartbeat(worker, "busy", current_job_id=current_job_id)
+    return get_backend().claim_job([queue], worker).id
+
+
+def daemon_sweep(queue):
+    """The daemon's look for abandoned jobs, once; how many it failed."""
+    from sqlery.compat import get_backend
+    from sqlery.core.daemon import DaemonManager
+
+    return DaemonManager._fail_zombie_running_jobs(get_backend(), queue_names=[queue])
+
+
 def set_tag_limit(tag, limit):
     from sqlery.core.tag_limits import set_tag_concurrency_limit
 
@@ -101,7 +117,8 @@ def chain(paths):
 
 COMMANDS = {
     f.__name__: f
-    for f in (create_job, create_scheduled_task, revoke, release_job, set_tag_limit, chain)
+    for f in (create_job, create_scheduled_task, revoke, release_job, claim_as, daemon_sweep,
+              set_tag_limit, chain)  # fmt: skip
 }
 
 

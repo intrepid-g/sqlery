@@ -35,6 +35,7 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "keeps_lease": ("stop_idle",),
     "never_takes_over_lease": ("lease_takeover",),
     "no_zombie_sweep": ("crash_body_both",),
+    "fails_jobs_just_claimed": ("sweep_after_claim",),
     "fails_zombies_always": ("acks_late_worker_loss",),
     "retries_crashes_forever": ("child_crashes",),
     "accepts_stale_result": ("stale_completion_is_rejected",),

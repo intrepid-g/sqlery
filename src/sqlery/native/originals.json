@@ -845,11 +845,12 @@
  },
  "sqlery.contract.zombie_sweep": {
   "=analysis": {
-   "source": "cf7bbf5879f804b676c2429bddcb356ccb0997e9e3c337ba119fd710ff53301f",
+   "source": "d9fa39ba08375045b9d4aab3943fcbf356e7e76efc55fa4df35c90a8e685d488",
    "stores": {
     "": [
      "DEFAULT_MAX_CRASH_REQUEUES",
      "STALE_FACTOR",
+     "beat_after_claim",
      "crash_recovery_action",
      "heartbeat_is_stale",
      "pid_is_gone",
