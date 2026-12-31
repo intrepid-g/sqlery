@@ -326,3 +326,34 @@ def test_rotation_waits_for_others(cell, held):
     wrong = p.compare(*answers)
     assert not wrong, (wrong, answers)
     p.do("rotate")
+
+
+@pytest.mark.parametrize(
+    "table, event, change",
+    [
+        ("job_ready", "DELETE", "UPDATE sqlery_queued_job SET version = version + 1 WHERE id = 2"),
+        ("job_ready", "DELETE", "UPDATE sqlery_queued_job SET status = 'cancelled' WHERE id = 2"),
+        ("job_blocked", "INSERT", "UPDATE sqlery_queued_job SET status = 'success', version = version + 1 WHERE id = 1"),
+    ],
+    ids=["version", "status", "dependency"],
+)
+def test_a_change_in_the_middle_of_a_claim(cell, table, event, change):
+    """The job changes after it was looked at and before its row is locked; the dependency ends after
+    the job was judged and before its blocked row is committed."""
+    p = cell.begin()
+    if not p.pg:
+        pytest.skip("nobody else can write to a SQLite file in the middle of a claim")
+    p.job(1, ready=False)
+    p.job(2, dependencies=[1] if table == "job_blocked" else [])
+    answers = []
+    for s in p.sides:
+        s.db.execute("CREATE OR REPLACE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.8); RETURN NULL; END $$")
+        s.db.execute(f"CREATE TRIGGER boom AFTER {event} ON sqlery_{table} FOR EACH ROW EXECUTE FUNCTION boom()")
+        s.post({"op": "claim", "queues": ["q"], "worker_id": ME})
+        time.sleep(0.4)
+        s.db.execute(change)
+        answers.append(s.answer())
+    heal(p, table)
+    wrong = p.compare(*answers)
+    assert not wrong, (wrong, answers)
+    p.do("claim", queues=["q"], worker_id=ME)

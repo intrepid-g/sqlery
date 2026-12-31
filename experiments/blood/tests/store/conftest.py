@@ -26,6 +26,7 @@ CELLS = ["django-sqlite", "django-libsql", "django-pg15", "django-pg18", "standa
 SQLITE_SETUP = ["PRAGMA foreign_keys = ON", "PRAGMA legacy_alter_table = ON", "PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"]
 WHO = {"pid": 4242, "hostname": "host-a", "node_id": "node-a"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+AGE = re.compile(r"(?<=\()\d+(?=s (?:old|>))")  # how long a worker was silent, in the reason it is dead
 SLACK = 5.0  # seconds between the same step on the two sides
 MEASURED = ("duration_seconds", "/duration", "/ok")  # numbers that depend on when a step ran
 JSON_COLUMNS = {"kwargs", "tags", "retry_intervals", "meta", "dependencies", "runs", "webhook_events", "queues", "metadata", "task_kwargs", "payload"}
@@ -175,6 +176,9 @@ def same(a, b, path=""):
     if isinstance(a, str) and isinstance(b, str) and a != b:
         if re.match(r"\d{4}-\d\d-\d\dT", a) and re.match(r"\d{4}-\d\d-\d\dT", b) and shape(a) == shape(b):
             return same(datetime.fromisoformat(a), datetime.fromisoformat(b), path)
+        ages = [[int(n) for n in AGE.findall(x)] for x in (a, b)]
+        if ages[0] and AGE.sub("n", a) == AGE.sub("n", b) and all(abs(x - y) <= SLACK for x, y in zip(*ages)):
+            return []
         if UUID.sub("uuid", a) == UUID.sub("uuid", b):
             return []
     return [] if type(a) is type(b) and a == b else [f"{path}: {a!r} != {b!r}"]
