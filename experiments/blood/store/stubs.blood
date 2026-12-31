@@ -3,15 +3,7 @@ namespace store
 
 priv fn todo() -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: "", message: "not written yet" } }
 
-pub fn Store.reconnect(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn Store.probe(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn Store.enter(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn Store.leave(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn Store.abort(mut s: Store) needs { db.Native } { let _ = s.depth }
-pub fn Store.take_log(mut s: Store) -> Vec<Record> { std.mem.take(mut s.log) }
 pub fn require_schema(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn Store.take_webhooks(mut s: Store) -> Vec<Webhook> { std.mem.take(mut s.webhooks) }
-pub fn reconnect_delay(attempt: i64, base: f64, cap: f64) -> f64 needs { std.sys.Random } { 0.0 }
 pub fn listen_channel(queue: str) -> str { queue.clone() }
 pub fn delete_worker_registration(mut s: Store, worker_id: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn update_worker_heartbeat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
@@ -20,26 +12,14 @@ pub fn get_worker_heartbeats(mut s: Store, active_only: bool) -> Vec<WorkerRow> 
 pub fn cleanup_dead_workers(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn claim_job(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn can_execute_job(mut s: Store, job: Job) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn release_claimed_job(mut s: Store, job: Job, worker_id: str) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn update_job_child_pid(mut s: Store, job: Job, child_pid: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn has_claimable_ready(mut s: Store, queues: [str]) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn next_due_delay(mut s: Store, queues: [str]) -> Option<f64> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn mark_job_success(mut s: Store, job_id: i64, output: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn mark_job_failed(mut s: Store, job_id: i64, error: str, traceback: str, reason: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn cascade_ancestor_status(mut s: Store, job_id: i64, status: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn settle_webhook(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn get_job_by_id(mut s: Store, job_id: i64) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn is_job_revoke_requested(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn count_abandoned_attempts(mut s: Store, job_id: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool { false }
 pub fn retry_budget_left(job: Job) -> bool { false }
 pub fn pending_reason(reason: str) -> str { reason.clone() }
 pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { std.sys.Random } { 0.0 }
 pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn get_jobs_pending_retry(mut s: Store, older_than: f64, limit: i64) -> Vec<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn mark_job_archived(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn settle_retry_pending(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn claim_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) -> Vec<str> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn renew_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn release_queue_leases(mut s: Store, queues: [str], holder: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }

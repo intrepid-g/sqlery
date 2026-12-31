@@ -1,0 +1,241 @@
+/// The ready queue and the blocked set: which waiting jobs a claim can see.
+namespace store
+
+priv const READY: str = "sqlery.django_sqlery.ready"
+priv const STANDALONE: str = "sqlery.fastapi_sqlery.backend"
+priv const MAX_CHAIN_HOPS: i64 = 1000
+
+priv fn ready_logger(s: Store) -> str { if django(s) { READY.clone() } else { STANDALONE.clone() } }
+
+/// `ready.remove`: the entries of jobs that are not claimable now.
+priv fn remove_entries(mut s: Store, ids: [i64]) needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut params)
+    let _ = q(mut s, "ready.delete_jobs", params)?
+    let _ = q(mut s, "blocked.delete_jobs", params)?
+}
+
+/// `ready.delete_entry`. 1: the caller owns the job's claim.
+priv fn delete_entry(mut s: Store, slot: i64, job_id: i64) -> u64 needs { db.Native } fails { db.Error } {
+    q(mut s, "ready.delete_entry", [("slot", .Int(slot)), ("job_id", .Int(job_id))])?.affected
+}
+
+priv fn unblock(mut s: Store, job_id: i64) needs { db.Native } fails { db.Error } {
+    let _ = if django(s) { q(mut s, "blocked.delete_job", [("job_id", .Int(job_id))])? } else { q(mut s, "blocked.delete_jobs", [("job_ids", .Int(job_id))])? }
+}
+
+/// Is the job running, that is, does it have an open attempt?
+priv fn is_running(mut s: Store, job_id: i64) -> bool needs { db.Native } fails { db.Error } { q(mut s, "attempt.is_open", [("job_id", .Int(job_id))])?.len() > 0 }
+
+/// `running_ids`: which of these jobs have an open attempt.
+priv fn running_ids(mut s: Store, ids: [i64]) -> Vec<i64> needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut params)
+    let rows = q(mut s, "attempt.running_ids", params)?
+    let out: Vec<i64> = []
+    for i in 0..rows.len() { out.push(rows.int(i, 0)?) }
+    out
+}
+
+/// `ready.add`, `write_ready`: a ready entry for each job that has none and is not running. Jobs just
+/// inserted are `fresh`: they cannot run yet.
+priv fn add_ready(mut s: Store, jobs: [Job], fresh: bool) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let running: Vec<i64> = []
+    if !fresh {
+        let ids: Vec<i64> = []
+        for j in jobs { ids.push(j.id) }
+        running = running_ids(mut s, ids)?
+    }
+    let waiting: Vec<u64> = []
+    for i in 0..jobs.len() { if !running.contains(jobs[i].id) { waiting.push(i) } }
+    if waiting.len() == 0 { return }
+    // Django opens a transaction for the insert unless one is open: with rotation on, the shared
+    // lock must last until the entry is visible.
+    let own = django(s) && s.depth == 0
+    if own { begin(mut s)? }
+    errdefer { if own { undo(mut s) } }
+    let slot = writer_slot(mut s)?
+    let rows: Vec<Vec<(str, db.Value)>> = []
+    for i in waiting {
+        let j = jobs[i]
+        rows.push([
+            ("slot", .Int(slot)), ("job_id", .Int(j.id)), ("queue_name", .Text(j.queue_name.clone())), ("priority", .Int(j.priority)),
+            ("created_at", .Time(j.created_at)), ("scheduled_at", or_null_time(j.scheduled_at)),
+        ])
+    }
+    let _ = many(mut s, "ready.add", [], rows)?
+    if own { commit(mut s)? }
+}
+
+/// `rotation.writer_slot`: 0, or with rotation on the slot of the current generation, which the shared
+/// lock keeps from being emptied until this transaction ends.
+priv fn writer_slot(mut s: Store) -> i64 needs { db.Native, std.sys.Clock } fails { db.Error } {
+    if !s.config.rotation || !postgres(s) { return 0 }
+    if !s.has_sequence {
+        if s.sequence_retry is .Some(t) { if t.elapsed_ms() < 30000 { return 0 } }
+        if !q(mut s, "rotation.has_sequence", [])?.bool(0, 0)? {
+            s.sequence_retry = .Some(std.time.Timer.start())
+            note(mut s, .Warning, "sqlery.core.rotation", "READY_ROTATION_ENABLED is on but sqlery_ready_gen_seq does not exist: run the migrations; writers use slot 0 until then")
+            return 0
+        }
+        s.has_sequence = true
+    }
+    let _ = q(mut s, "rotation.lock_shared", [])?
+    q(mut s, "rotation.generation", [])?.int(0, 0)? % 3
+}
+
+// ---- dependencies ------------------------------------------------------------------------------
+
+priv enum Verdict { Met, Pending, Failed(Vec<i64>) }
+
+/// What a job's dependencies decide.
+priv fn judge(mut s: Store, job: Job) -> Verdict needs { db.Native } fails { db.Error } {
+    let ids = dependency_ids(job)
+    if ids.len() == 0 { return .Met }
+    if django(s) { judge_django(mut s, job.id, ids)? } else { judge_standalone(mut s, ids)? }
+}
+
+/// `check_dependencies_met`: the first dependency that is not complete ends it; a missing one fails the job.
+priv fn judge_django(mut s: Store, job_id: i64, ids: [i64]) -> Verdict needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut params)
+    let rows = q(mut s, "any_job.ids", params)?
+    let found: Vec<i64> = []
+    for i in 0..rows.len() { found.push(rows.int(i, 0)?) }
+    let missing = set_minus(ids, found)
+    if missing.len() > 0 {
+        let shown = list_text(missing)
+        note(mut s, .Warning, JOBS, "Job $job_id has missing dependencies: {${shown[1..shown.len() - 1]}}")
+        return .Failed(missing)
+    }
+    let deps = q(mut s, "any_job.by_ids", params)?
+    let failed: Vec<i64> = []
+    for i in 0..deps.len() {
+        let (id, status, _) = newest(mut s, int_of(deps, i, "id")?, text_of(deps, i, "status")?, "")?
+        if status == "failed" { failed.push(id) } else if status != "success" { return .Pending }
+    }
+    if failed.len() > 0 { .Failed(failed) } else { .Met }
+}
+
+/// Follows a failed or archived job to its newest retry: `(id, status, termination_reason)`.
+priv fn newest(mut s: Store, id: i64, move status: str, move reason: str) -> (i64, str, str) needs { db.Native } fails { db.Error } {
+    let now = id
+    let hops: i64 = 0
+    while (status == "failed" || status == "archived") && hops < MAX_CHAIN_HOPS {
+        let child = q(mut s, "any_job.latest_retry", [("job_id", .Int(now))])?
+        if child.len() == 0 { break }
+        now = int_of(child, 0, "id")?
+        status = text_of(child, 0, "status")?
+        reason = text_or_empty(child, 0, "termination_reason")?
+        hops += 1
+    }
+    (now, status, reason)
+}
+
+/// `judge_dependencies`: looks at every one, and a failure outweighs one still pending.
+priv fn judge_standalone(mut s: Store, ids: [i64]) -> Verdict needs { db.Native } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut params)
+    let rows = q(mut s, "any_job.by_ids", params)?
+    let failed: Vec<i64> = []
+    let pending = false
+    for dep in ids {
+        let row: Option<u64> = .None
+        for i in 0..rows.len() { if int_of(rows, i, "id")? == dep { row = .Some(i) } }
+        let .Some(i) = row else { failed.push(dep); continue }
+        let (id, status, reason) = newest(mut s, dep, text_of(rows, i, "status")?, text_or_empty(rows, i, "termination_reason")?)?
+        if status == "success" { continue }
+        if status == "failed" && !retry_pending(reason) { failed.push(id) } else { pending = true }
+    }
+    if failed.len() > 0 { .Failed(failed) } else if pending { .Pending } else { .Met }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Recheck { Ready, Failed, Blocked, Gone }
+
+/// `recheck_blocked`, `_recheck_blocked`.
+priv fn recheck(mut s: Store, job_id: i64, created_at: db.Timestamp) -> Recheck needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let key: Vec<(str, db.Value)> = [("job_id", .Int(job_id)), ("created_at", .Time(created_at))]
+    let found = one_job(mut s, if django(s) { "job.by_key.first" } else { "job.by_key" }, key)?
+    let waiting = false
+    if found is .Some(j) {
+        if j.status == "queued" { waiting = if django(s) { running_ids(mut s, [job_id])?.len() == 0 } else { !is_running(mut s, job_id)? } }
+    }
+    let .Some(job) = move found else { unblock(mut s, job_id)?; commit(mut s)?; return .Gone }
+    if !waiting { unblock(mut s, job_id)?; commit(mut s)?; return .Gone }
+    let out: Recheck = match judge(mut s, job)? {
+        .Pending => .Blocked
+        .Failed(ids) => {
+            let error = "Dependencies failed: ${list_text(ids)}"
+            if django(s) {
+                if django_failure(mut s, job.clone(), error, "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? is .Done(_) { .Failed } else { .Gone }
+            } else {
+                fail_queued(mut s, job, error, "dependency_failed", db.Timestamp.now())?
+                .Failed
+            }
+        }
+        .Met => {
+            unblock(mut s, job_id)?
+            add_ready(mut s, [job.clone()], false)?
+            .Ready
+        }
+    }
+    commit(mut s)?
+    out
+}
+
+priv fn recheck_quietly(mut s: Store, job_id: i64, created_at: db.Timestamp) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    if (try recheck(mut s, job_id, created_at)) is .Err(e) { note(mut s, .Warning, ready_logger(s), "recheck of blocked job $job_id failed\n${e.message}") }
+}
+
+/// `_fail_queued`: fails a waiting job, inside the caller's transaction.
+priv fn fail_queued(mut s: Store, job: Job, error: str, reason: str, now: db.Timestamp) needs { db.Native, std.sys.Clock } fails { db.Error } {
+    remove_entries(mut s, [job.id])?
+    let _ = finish_in(mut s, job.id, moving(".waiting", "waiting"), [
+        ("job_id", .Int(job.id)), ("created_at", .Time(job.created_at)), ("status", .Text("failed")), ("finished_at", .Time(now)),
+        ("error", .Text(error.clone())), ("termination_reason", .Text(reason.clone())),
+    ], "failed")?
+}
+
+/// `release_dependents`: judges again who waits for a finished job, or for one it is a retry of.
+priv fn release_dependents(mut s: Store, job_id: i64, parent: Option<i64>) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let work: Vec<(i64, Option<i64>)> = [(job_id, parent)]
+    let seen: Vec<i64> = []
+    while work.len() > 0 {
+        let last = work.len() - 1
+        let current = work[last].0
+        let above = work[last].1
+        work.truncate(last)
+        if seen.contains(current) { continue }
+        seen.push(current)
+        for pair in dependents_of(mut s, current, above)? {
+            if recheck(mut s, pair.0, pair.1)? is .Failed { work.push((pair.0, .None)) }
+        }
+    }
+}
+
+priv fn dependents_of(mut s: Store, job_id: i64, parent: Option<i64>) -> Vec<(i64, db.Timestamp)> needs { db.Native } fails { db.Error } {
+    let ids: Vec<i64> = [job_id]
+    let above = parent
+    let hops: i64 = 0
+    while above is .Some(p) {
+        if p == 0 || ids.contains(p) || hops >= MAX_CHAIN_HOPS { break }
+        let up = p
+        ids.push(up)
+        above = parent_of(mut s, up)?
+        hops += 1
+    }
+    let params: Vec<(str, db.Value)> = []
+    each("dependency_ids", ids, mut params)
+    let rows = q(mut s, "blocked.dependents", params)?
+    let out: Vec<(i64, db.Timestamp)> = []
+    for i in 0..rows.len() { out.push((rows.int(i, 0)?, rows.time(i, 1, s.times)?)) }
+    out
+}
+
+/// Never fails: the periodic repair finds what this misses.
+priv fn release_dependents_quietly(mut s: Store, job_id: i64, parent: Option<i64>) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    if (try release_dependents(mut s, job_id, parent)) is .Err(e) { note(mut s, .Warning, ready_logger(s), "release_dependents($job_id) failed\n${e.message}") }
+}

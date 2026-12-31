@@ -50,8 +50,7 @@ Every database operation of the native worker, as functions of namespace `store`
 | Function | Notes |
 |---|---|
 | `claim_job(mut s, queues: [str], worker_id: str) -> Option<Job>` | All rules. The job comes back as running, with `attempt`. In standalone mode send a `busy` beat next |
-| `can_execute_job(mut s, job: Job) -> bool` | QLOCK-4: ask after the claim; if false call `release_claimed_job` and wait |
-| `release_claimed_job(mut s, job: Job, worker_id: str) -> bool` | Ready entry back, attempt `abandoned` |
+| `can_execute_job(mut s, job: Job) -> bool` | QLOCK-4: ask after the claim; if false call `release_job(job.id)`, beat `idle` and wait, as the worker loop does |
 | `update_job_child_pid(mut s, job: Job, child_pid: i64)` | before the `job` frame (POOL-5) |
 | `has_claimable_ready(mut s, queues: [str]) -> bool` | LOOP-4 |
 | `next_due_delay(mut s, queues: [str]) -> Option<f64>` | WAKE-2, seconds |
@@ -61,8 +60,8 @@ Every database operation of the native worker, as functions of namespace `store`
 | Function | Notes |
 |---|---|
 | `mark_job_success(mut s, job_id: i64, output: str, fence: Fence) -> Stored` | Also releases dependents. With `parent_job_id`, call `cascade_ancestor_status(.., "success")` next |
-| `mark_job_failed(mut s, job_id: i64, error: str, traceback: str, reason: str, fence: Fence) -> Stored` | `reason` = `pending_reason(..)` when a retry is owed. Otherwise call `cascade_ancestor_status(.., "failed")` next |
-| `cascade_ancestor_status(mut s, job_id: i64, status: str)` | DONE-5 |
+| `mark_job_failed(mut s, job_id: i64, error: str, traceback: str, reason: str, fence: Fence) -> Stored` | `reason` = `pending_reason(..)` when a retry is owed. Never followed by a cascade: Python cascades only `"success"` |
+| `cascade_ancestor_status(mut s, job_id: i64, status: str)` | DONE-5. Called with `"success"` only (core/worker.py 276, 428, 532) |
 | `settle_webhook(mut s, job_id: i64) -> bool` | Django: once the delivery of a job with `webhook_url` is resolved |
 | `get_job_by_id(mut s, job_id: i64) -> Option<Job>` | live, then history |
 | `is_job_revoke_requested(mut s, job_id: i64) -> bool` | REVOKE-2 |

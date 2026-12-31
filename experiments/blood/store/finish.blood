@@ -1,0 +1,444 @@
+/// Storing outcomes: a job leaves the live table for history in the transaction that ends its attempt.
+namespace store
+
+priv const JOBS: str = "sqlery.django_sqlery.models"
+
+/// The three statements that move a job: lock the row, copy it, delete it.
+priv struct Move { priv lock: str, priv insert: str, priv delete: str }
+
+priv fn moving(fence: str, outcome: str) -> Move { Move { lock: "finish.lock$fence", insert: "finish.insert.$outcome", delete: "finish.delete$fence" } }
+
+/// `history.move`, `SQLAlchemyBackend._finish_in` without closing attempts. False: the job is not in
+/// the state the fences demand, and nothing was written.
+priv fn move_job(mut s: Store, job_id: i64, how: Move, params: [(str, db.Value)]) -> bool needs { db.Native } fails { db.Error } {
+    // Django has no use for the lock on SQLite's single writer; standalone reads there too.
+    if !(s.target is .DjangoSqlite) {
+        if q(mut s, how.lock, params)?.len() == 0 { return false }
+    }
+    let inserted = q(mut s, how.insert, params)?.affected
+    if django(s) && inserted != 1 { return false }
+    let deleted = q(mut s, how.delete, params)?.affected
+    if inserted != 1 || deleted != 1 { fail wrong("moving job $job_id to history touched an unexpected row count") }
+    true
+}
+
+/// What Python raises as a `RuntimeError`.
+priv fn wrong(move message: str) -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: "", message } }
+
+/// `close_open`: ends every open attempt of a job; how many there were.
+priv fn close_open(mut s: Store, job_id: i64, outcome: str) -> u64 needs { db.Native, std.sys.Clock } fails { db.Error } {
+    q(mut s, "attempt.close_open", [("job_id", .Int(job_id)), ("now", .Time(db.Timestamp.now())), ("outcome", .Text(outcome.clone()))])?.affected
+}
+
+/// `_close_attempt`: `.Some` is the text of the `JobFencingError`.
+priv fn close_attempt(mut s: Store, job_id: i64, attempt: Option<Attempt>, outcome: str) -> Option<str> needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let .Some(a) = attempt else {
+        let _ = close_open(mut s, job_id, if outcome == "success" { "success" } else { "abandoned" })?
+        return .None
+    }
+    let closed = q(mut s, "attempt.close", [("attempt_id", .Int(a.id)), ("token", .Text(a.token.clone())), ("now", .Time(db.Timestamp.now())), ("outcome", .Text(outcome.clone()))])?.affected
+    if closed == 1 { return .None }
+    .Some("Attempt ${a.id} of job ${a.job_id} is no longer open (already finished or abandoned by recovery); completion rejected")
+}
+
+/// `_record_run`: the job's `runs` with this one added.
+priv fn record_run(s: Store, job: Job, started: Option<db.Timestamp>, started_now: bool, finished: db.Timestamp, status: str, duration: Option<f64>, output: str, error: str) -> str needs { db.Native } {
+    let most: u64 = if django(s) { 2000 } else { 1000 }
+    let runs = items_of(job.runs)
+    let began: db.Json = if started is .Some(t) { .Text(iso(s, t, started_now)) } else { .Null }
+    runs.push(.Object([
+        entry("attempt_number", db.Json.int(job.retry_count)),
+        entry("started_at", began),
+        entry("finished_at", .Text(iso(s, finished, true))),
+        entry("status", .Text(status.clone())),
+        entry("duration", if duration is .Some(d) { .Float(d) } else { .Null }),
+        entry("output", .Text(first_chars(output, most))),
+        entry("error", .Text(first_chars(error, most))),
+    ]))
+    db.Json.List(runs).dumps()
+}
+
+/// `is_retry_pending`.
+priv fn retry_pending(reason: str) -> bool { reason == "retry_pending" || reason.starts_with("retry_pending:") }
+
+/// `settled_reason`: the original reason once the retry exists.
+priv fn settled_reason(reason: str) -> str {
+    if reason == "retry_pending" { return "" }
+    if reason.starts_with("retry_pending:") { return reason[14..reason.len()].clone() }
+    reason.clone()
+}
+
+priv fn already_finished(job: Job) -> str { "Job ${job.id} already finished (${job.status}); completion rejected" }
+
+/// The values of an attempt a finished job records.
+priv fn attempt_values(a: Attempt, mut params: Vec<(str, db.Value)>) {
+    params.push(("started_at", .Time(a.claimed_at)))
+    params.push(("worker_id", or_null_uuid(a.worker_id)))
+    params.push(("worker_pid", or_null_int(a.worker_pid)))
+    params.push(("child_pid", or_null_int(a.child_pid)))
+}
+
+// ---- reading a job -----------------------------------------------------------------------------
+
+/// `JobAttempt.open_for`, `_open_attempts_in(..).get(job_id)`: the newest open attempt.
+priv fn open_attempt(mut s: Store, job_id: i64) -> Option<Attempt> needs { db.Native } fails { db.Error } {
+    if django(s) {
+        let rows = q(mut s, "attempt.open_of_job", [("job_id", .Int(job_id))])?
+        return if rows.len() == 0 { .None } else { .Some(attempt_of(rows, 0, s.times)?) }
+    }
+    let rows = q(mut s, "attempt.open_of_jobs", [("job_ids", .Int(job_id))])?
+    if rows.len() == 0 { .None } else { .Some(attempt_of(rows, rows.len() - 1, s.times)?) }
+}
+
+/// The first live job of a query.
+priv fn one_job(mut s: Store, name: str, params: [(str, db.Value)]) -> Option<Job> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, name, params)?
+    if rows.len() == 0 { .None } else { .Some(job_of(rows, 0, s.times, .Live)?) }
+}
+
+priv fn finished_job(mut s: Store, job_id: i64) -> Option<Job> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "history.by_id", [("job_id", .Int(job_id))])?
+    if rows.len() == 0 { .None } else { .Some(job_of(rows, 0, s.times, .History)?) }
+}
+
+/// A job in `sqlery_scheduled_job` is `.None`: nothing the worker does applies to one.
+pub fn get_job_by_id(mut s: Store, job_id: i64) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? is .Some(found) {
+        let job = found.clone()
+        if job.status == "queued" {
+            if open_attempt(mut s, job_id)? is .Some(a) { show_running(mut job, a) }
+        }
+        return .Some(job)
+    }
+    finished_job(mut s, job_id)?
+}
+
+pub fn is_job_revoke_requested(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    q(mut s, "job.revoke_requested", [("job_id", .Int(job_id))])?.len() > 0
+}
+
+pub fn count_abandoned_attempts(mut s: Store, job_id: i64) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if django(s) { return q(mut s, "attempt.abandoned_count", [("job_id", .Int(job_id))])?.int(0, 0)? }
+    let rows = q(mut s, "attempt.abandoned_counts", [("job_ids", .Int(job_id))])?
+    if rows.len() == 0 { 0 } else { rows.int(0, 1)? }
+}
+
+// ---- outcomes ----------------------------------------------------------------------------------
+
+pub fn mark_job_success(mut s: Store, job_id: i64, output: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if django(s) { django_success(mut s, job_id, output, fence)? } else { standalone_finish(mut s, job_id, .Success(output.clone()), fence)? }
+}
+
+pub fn mark_job_failed(mut s: Store, job_id: i64, error: str, traceback: str, reason: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !django(s) { return standalone_finish(mut s, job_id, .Failure { error: error.clone(), traceback: traceback.clone(), reason: reason.clone() }, fence)? }
+    let .Some(job) = get_job_by_id(mut s, job_id)? else { return .Missing }
+    if job.place is .History {
+        if fence.version.is_some() || fence.attempt.is_some() { return .Fenced(already_finished(job)) }
+        return .Done(job.clone())
+    }
+    let mine = job.clone()
+    if fence.version is .Some(v) { mine.version = v }
+    django_failure(mut s, mine, error, traceback, reason, fence.attempt, Waiting { idle_only: false, deliver: false })?
+}
+
+/// `QueuedJob.mark_success`. The worker hands over the job it claimed, so it is not read back.
+priv fn django_success(mut s: Store, job_id: i64, output: str, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let held: Option<Job> = .None
+    if s.claimed is .Some(j) { if j.id == job_id { held = .Some(j.clone()) } }
+    let own = held.is_some()
+    if !own { held = get_job_by_id(mut s, job_id)? }
+    let .Some(found) = held else { return .Missing }
+    let job = found.clone()
+    if job.place is .History {
+        if fence.version.is_some() || fence.attempt.is_some() { return .Fenced(already_finished(job)) }
+        return .Done(job)
+    }
+    if fence.version is .Some(v) { job.version = v }
+    let expected = job.version
+    let finished = db.Timestamp.now()
+    let ran = attempt_columns(mut s, job)?
+    let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
+    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { .None }
+    let runs = record_run(s, job, started, own, finished, "success", duration, output, "")
+    let params: Vec<(str, db.Value)> = [
+        ("job_id", .Int(job_id)), ("created_at", .Time(job.created_at)), ("expected_version", .Int(expected)), ("status", .Text("success")),
+        ("finished_at", .Time(finished)), ("duration_seconds", or_null_float(duration)), ("output", .Text(output.clone())), ("runs", .Json(runs.clone())),
+    ]
+    if ran is .Some(a) { attempt_values(a, mut params) }
+    let handle: Option<Attempt> = if fence.attempt.is_some() { fence.attempt.clone() } else { job.attempt.clone() }
+    let webhook = wants_webhook(job)
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        if close_attempt(mut s, job_id, handle, "success")? is .Some(why) { undo(mut s); return .Fenced(why.clone()) }
+        let moved = if webhook {
+            q(mut s, if ran.is_some() { "job.succeed_in_place.versioned" } else { "job.succeed_in_place.no_attempt.versioned" }, params)?.affected == 1
+        } else {
+            let done = move_job(mut s, job_id, moving(".versioned", if ran.is_some() { "success.versioned" } else { "success.no_attempt.versioned" }), params)?
+            if done && handle.is_none() { let _ = close_open(mut s, job_id, "success")? }
+            done
+        }
+        if !moved { undo(mut s); return .Fenced(conflict(job_id)) }
+        commit(mut s)?
+    }
+    job.status = "success"
+    job.version = expected + 1
+    job.place = if webhook { .Live } else { .History }
+    job.finished_at = .Some(finished)
+    job.duration_seconds = duration
+    job.output = output.clone()
+    job.runs = .Some(runs)
+    if ran is .Some(a) { job.started_at = .Some(a.claimed_at); job.worker_id = a.worker_id; job.worker_pid = a.worker_pid; job.child_pid = a.child_pid }
+    release_worker(mut s, job.worker_id, job_id)
+    release_dependents_quietly(mut s, job_id, job.parent_job_id)
+    .Done(job)
+}
+
+priv fn conflict(job_id: i64) -> str { "Job $job_id was modified by another process (version conflict)" }
+priv fn wants_webhook(job: Job) -> bool { if job.webhook_url is .Some(u) { u != "" } else { false } }
+
+/// `_attempt_columns`: the attempt whose values the row will record.
+priv fn attempt_columns(mut s: Store, job: Job) -> Option<Attempt> needs { db.Native } fails { db.Error } {
+    if job.status != "running" { return open_attempt(mut s, job.id)? }
+    let at = job.started_at ?? job.created_at
+    .Some(Attempt { id: 0, token: "", job_id: job.id, claimed_at: at, worker_id: job.worker_id, worker_pid: job.worker_pid, child_pid: job.child_pid })
+}
+
+/// How [[django_failure]] treats a job: `idle_only` fails only one that is still waiting;
+/// `deliver` leaves its webhook for [[Store.take_webhooks]].
+@derive(Copy)
+priv struct Waiting { priv idle_only: bool, priv deliver: bool }
+
+/// `QueuedJob.mark_failed`. `.Fenced` is a `ConcurrentModificationError` or `JobFencingError`.
+priv fn django_failure(mut s: Store, move job: Job, error: str, traceback: str, reason: str, attempt: Option<Attempt>, how: Waiting) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let expected = job.version
+    let finished = db.Timestamp.now()
+    let ran: Option<Attempt> = if how.idle_only { .None } else { attempt_columns(mut s, job)? }
+    let was_queued = how.idle_only || (job.status == "queued" && ran.is_none())
+    let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
+    let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { .None }
+    let runs = record_run(s, job, started, false, finished, "failed", duration, "", error)
+    let params: Vec<(str, db.Value)> = [
+        ("job_id", .Int(job.id)), ("created_at", .Time(job.created_at)), ("expected_version", .Int(expected)), ("status", .Text("failed")),
+        ("finished_at", .Time(finished)), ("duration_seconds", or_null_float(duration)), ("runs", .Json(runs.clone())),
+        ("error", .Text(error.clone())), ("traceback", .Text(traceback.clone())), ("termination_reason", .Text(reason.clone())),
+    ]
+    if ran is .Some(a) { attempt_values(a, mut params) }
+    let webhook = wants_webhook(job)
+    let in_place = retry_pending(reason) || webhook
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        // Entries first, then the job row: the lock order of a claim.
+        if was_queued { remove_entries(mut s, [job.id])? }
+        if !how.idle_only {
+            let handle: Option<Attempt> = if attempt.is_some() { attempt.clone() } else { job.attempt.clone() }
+            if close_attempt(mut s, job.id, handle, "failed")? is .Some(why) { undo(mut s); return .Fenced(why.clone()) }
+        }
+        let moved = if in_place {
+            q(mut s, if ran.is_some() { "job.fail_in_place.versioned" } else if how.idle_only { "job.fail_in_place.waiting" } else { "job.fail_in_place.no_attempt.versioned" }, params)?.affected == 1
+        } else {
+            let done = move_job(mut s, job.id, if how.idle_only { moving(".waiting", "waiting") } else { moving(".versioned", if ran.is_some() { "failed.versioned" } else { "failed.no_attempt.versioned" }) }, params)?
+            if done { let _ = close_open(mut s, job.id, "abandoned")? }
+            done
+        }
+        if !moved { undo(mut s); return .Fenced(conflict(job.id)) }
+        commit(mut s)?
+    }
+    job.status = "failed"
+    job.version = expected + 1
+    job.place = if in_place { .Live } else { .History }
+    job.finished_at = .Some(finished)
+    job.duration_seconds = duration
+    job.runs = .Some(runs)
+    job.error = error.clone()
+    job.traceback = traceback.clone()
+    job.termination_reason = reason.clone()
+    if ran is .Some(a) { job.started_at = .Some(a.claimed_at); job.worker_id = a.worker_id; job.worker_pid = a.worker_pid; job.child_pid = a.child_pid }
+    release_worker(mut s, job.worker_id, job.id)
+    fail_dependents(mut s, job.id)?
+    if webhook && how.deliver { after(mut s, .Deliver(job.id)) }
+    .Done(job)
+}
+
+/// `_release_worker`: idle, unless it is on another job by now. Leaves the heartbeat alone (#35, #37).
+priv fn release_worker(mut s: Store, worker: Option<std.Uuid>, job_id: i64) needs { db.Native } {
+    let .Some(id) = worker else { return }
+    if (try q(mut s, "worker.release", [("worker_id", .Uuid(id)), ("job_id", .Int(job_id))])) is .Err(e) {
+        note(mut s, .Error, JOBS, "Could not release worker ${id.text()} from job $job_id\n${e.message}")
+    }
+}
+
+/// `fail_dependent_jobs`: every waiting job that names this one fails too, and theirs in turn.
+priv fn fail_dependents(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = if postgres(s) { [("dependency_list", .Json("[$job_id]"))] } else { [] }
+    let rows = q(mut s, "job.waiting_dependents", params)?
+    for job in move jobs_of(rows, s.times, .Live)? {
+        if !postgres(s) && !names_dependency(job, job_id) { continue }
+        let id = job.id
+        if django_failure(mut s, move job, "Dependency failed: job $job_id", "", "dependency_failed", .None, Waiting { idle_only: true, deliver: true })? is .Done(_) {
+            note(mut s, .Info, JOBS, "Failed dependent job $id because dependency $job_id failed")
+        }
+    }
+}
+
+priv fn names_dependency(job: Job, id: i64) -> bool {
+    for x in items_of(job.dependencies) { if x is .Int(n) { if n == "$id" { return true } } }
+    false
+}
+
+priv enum Outcome { Success(str), Failure { error: str, traceback: str, reason: str } }
+
+/// `SQLAlchemyBackend.mark_job_success`, `mark_job_failed` and `_fenced_update`.
+priv fn standalone_finish(mut s: Store, job_id: i64, outcome: Outcome, fence: Fence) -> Stored needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let .Some(seen) = get_job_by_id(mut s, job_id)? else { return .Missing }
+    if seen.place is .History {
+        if fence.version.is_some() || fence.attempt.is_some() { return .Fenced(already_finished(seen)) }
+        return .Done(seen.clone())
+    }
+    let parent: Option<i64> = .None
+    let pending = false
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        let .Some(job) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { undo(mut s); return .Done(seen.clone()) }
+        let ran = open_attempt(mut s, job_id)?
+        parent = job.parent_job_id
+        let started = if ran is .Some(a) { Option.Some(a.claimed_at) } else { job.started_at }
+        let finished = db.Timestamp.now()
+        let duration: Option<f64> = if started is .Some(t) { .Some(seconds(s, t, finished)) } else { job.duration_seconds }
+        let status = if outcome is .Success(_) { "success" } else { "failed" }
+        let params: Vec<(str, db.Value)> = [("job_id", .Int(job_id)), ("status", .Text(status.clone())), ("finished_at", .Time(finished)), ("duration_seconds", or_null_float(duration))]
+        match outcome {
+            .Success(output) => {
+                params.push(("output", .Text(output.clone())))
+                params.push(("runs", .Json(record_run(s, job, started, false, finished, status, duration, output, ""))))
+            }
+            .Failure { error, traceback, reason } => {
+                params.push(("error", .Text(error.clone())))
+                params.push(("traceback", .Text(traceback.clone())))
+                params.push(("termination_reason", .Text(reason.clone())))
+                params.push(("runs", .Json(record_run(s, job, started, false, finished, status, duration, "", error))))
+                pending = retry_pending(reason)
+            }
+        }
+        if ran is .Some(a) { attempt_values(a, mut params) }
+        let versioned = if fence.version is .Some(v) { params.push(("expected_version", .Int(v))); ".versioned" } else { "" }
+        let columns = if ran.is_some() { "" } else { ".no_attempt" }
+        if close_attempt(mut s, job_id, fence.attempt, status)? is .Some(why) { undo(mut s); return .Fenced(why.clone()) }
+        let applied = if pending {
+            q(mut s, "job.fail_in_place$columns$versioned", params)?.affected > 0
+        } else {
+            finish_in(mut s, job_id, moving(versioned, "$status$columns$versioned"), params, status)?
+        }
+        if !applied {
+            undo(mut s)
+            let .Some(v) = fence.version else { return .Missing }
+            return .Fenced("Job $job_id was reclaimed by another worker (expected version $v)")
+        }
+        commit(mut s)?
+    }
+    if !pending { release_dependents_quietly(mut s, job_id, parent) }
+    if one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? is .Some(live) { return .Done(live.clone()) }
+    if finished_job(mut s, job_id)? is .Some(done) { .Done(done.clone()) } else { .Missing }
+}
+
+/// `_finish_in`: the move, then whatever attempt is still open ends with it.
+priv fn finish_in(mut s: Store, job_id: i64, how: Move, params: [(str, db.Value)], status: str) -> bool needs { db.Native, std.sys.Clock } fails { db.Error } {
+    if !move_job(mut s, job_id, how, params)? { return false }
+    let _ = close_open(mut s, job_id, if status == "success" { "success" } else { "abandoned" })?
+    true
+}
+
+// ---- after the outcome -------------------------------------------------------------------------
+
+/// Never fails because an ancestor is final already: history does not change.
+pub fn cascade_ancestor_status(mut s: Store, job_id: i64, status: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    // Standalone walks the whole chain in one transaction, Django gives each ancestor its own.
+    let whole = !django(s)
+    if whole { begin(mut s)? }
+    errdefer { if whole { undo(mut s) } }
+    let current = parent_of(mut s, job_id)?
+    let seen: Vec<i64> = []
+    while current is .Some(id) {
+        if id == 0 || seen.contains(id) { break }
+        let ancestor = id
+        seen.push(ancestor)
+        let rows = q(mut s, "any_job.link", [("job_id", .Int(ancestor))])?
+        if rows.len() == 0 { break }
+        let params: Vec<(str, db.Value)> = [("job_id", .Int(ancestor)), ("created_at", .Time(time_of(rows, 0, "created_at", s.times)?)), ("status", .Text(status.clone())), ("now", .Time(db.Timestamp.now()))]
+        if whole {
+            let _ = finish_in(mut s, ancestor, moving(".cascade", "cascade"), params, status)?
+        } else {
+            begin(mut s)?
+            errdefer undo(mut s)
+            let _ = finish_in(mut s, ancestor, moving(".cascade", "cascade"), params, status)?
+            commit(mut s)?
+        }
+        current = maybe_int(rows, 0, "parent_job_id")?
+    }
+    if whole { commit(mut s)? }
+}
+
+priv fn parent_of(mut s: Store, job_id: i64) -> Option<i64> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "any_job.parent", [("job_id", .Int(job_id))])?
+    if rows.len() == 0 { .None } else { maybe_int(rows, 0, "parent_job_id")? }
+}
+
+/// `_failed_job`: when a failed live job was created and why it failed.
+priv fn failed_job(mut s: Store, job_id: i64) -> Option<(db.Timestamp, str)> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "job.failed_by_id", [("job_id", .Int(job_id))])?
+    if rows.len() == 0 { return .None }
+    .Some((rows.time(0, 0, s.times)?, if rows.is_null(0, 1) { "" } else { rows.text(0, 1)? }))
+}
+
+/// Moves a failed live job to history as `status`, its retry marker cleared.
+priv fn settle_failed(mut s: Store, job_id: i64, status: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !django(s) { begin(mut s)? }
+    errdefer { if !django(s) { undo(mut s) } }
+    let found = failed_job(mut s, job_id)?
+    if found is .Some(pair) {
+        if django(s) { begin(mut s)? }
+        errdefer { if django(s) { undo(mut s) } }
+        let _ = settle_as(mut s, job_id, pair.0, "failed", status, settled_reason(pair.1))?
+        if django(s) { commit(mut s)? }
+    }
+    if !django(s) { commit(mut s)? }
+}
+
+priv fn settle_as(mut s: Store, job_id: i64, created_at: db.Timestamp, from: str, to: str, reason: str) -> bool needs { db.Native, std.sys.Clock } fails { db.Error } {
+    finish_in(mut s, job_id, moving(".settle", "settle"), [
+        ("job_id", .Int(job_id)), ("created_at", .Time(created_at)), ("status", .Text(to.clone())), ("expected_status", .Text(from.clone())),
+        ("termination_reason", .Text(reason.clone())), ("now", .Time(db.Timestamp.now())),
+    ], to)?
+}
+
+pub fn mark_job_archived(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { settle_failed(mut s, job_id, "archived")? }
+pub fn settle_retry_pending(mut s: Store, job_id: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { settle_failed(mut s, job_id, "failed")? }
+
+/// `QueuedJob.settle_finished`: the delivery of its webhook is resolved, so the job leaves the live table.
+pub fn settle_webhook(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let .Some(job) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { return false }
+    if !terminal(job.status) { return false }
+    let moved = settle_unchanged(mut s, job, job.status)?
+    if moved { release_dependents_quietly(mut s, job.id, job.parent_job_id) }
+    moved
+}
+
+priv fn terminal(status: str) -> bool { status == "success" || status == "failed" || status == "archived" }
+
+/// `history.settle` in Django mode: the row as it is, perhaps under another final status.
+priv fn settle_unchanged(mut s: Store, job: Job, status: str) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let moved = finish_in(mut s, job.id, moving(".settle", "unchanged"), [
+        ("job_id", .Int(job.id)), ("created_at", .Time(job.created_at)), ("status", .Text(status.clone())), ("expected_status", .Text(job.status.clone())),
+        ("now", .Time(db.Timestamp.now())), ("finished_at", .Time(db.Timestamp.now())),
+    ], status)?
+    commit(mut s)?
+    moved
+}
+
+/// Puts a running job back in the queue; the row never changed. False: it was not running.
+pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
+pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool { false }

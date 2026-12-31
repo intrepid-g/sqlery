@@ -4,10 +4,13 @@ IMAGE  ?= sqlery-blood-db
 PYTHON ?= python3
 BLOOD   = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -v $(CURDIR):/w -v sqlery-blood-cache:/home/ubuntu/.cache $(IMAGE) blood
 
-.PHONY: image check probe claimer test
+.PHONY: image check probe claimer test queries
 image:
 	docker build -t $(IMAGE) db
+queries:
+	python3 store/generate.py
 check:
+	python3 store/generate.py --check
 	$(BLOOD) pkg fetch
 	$(BLOOD) check
 	$(BLOOD) lint
