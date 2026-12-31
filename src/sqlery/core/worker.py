@@ -1927,12 +1927,12 @@ class WorkerProcess:
                 dsn = libpq_url(database_url)
             elif connections is not None:
                 # Django mode: the parameters of the ORM connection, OPTIONS included.
+                # Old: a search for 'postgresql' or 'psycopg' in ENGINE, which misses
+                # PostGIS and custom engines (#85)
                 try:
-                    db_settings = connections['default'].settings_dict
+                    if connections['default'].vendor != 'postgresql':
+                        return
                 except Exception:
-                    return
-                if db_settings.get('ENGINE', '').find('postgresql') == -1 and \
-                        db_settings.get('ENGINE', '').find('psycopg') == -1:
                     return
                 # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
                 dsn = django_pg_dsn(connections['default'])
