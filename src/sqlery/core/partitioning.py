@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import psycopg
@@ -193,6 +194,54 @@ def _is_attach_conflict(exc: BaseException) -> bool:
     )
 
 
+@contextmanager
+def _releasing_lock(cur, key: int, end_implicit: bool = False):
+    """Release the session advisory lock ``key``, which the caller has just taken, on exit.
+
+    In a transaction (standalone; Django inside ``atomic``) a failed statement aborts it, and an
+    aborted transaction refuses the unlock too: the connection would keep the lock. A savepoint
+    lets the unlock run after an error, and the work of the caller before it stays intact,
+    uncommitted. Outside a transaction (Django in autocommit) none is needed or opened.
+
+    A plain SAVEPOINT, not ``conn.transaction()``: that forbids an archive hook to commit.
+
+    Args:
+        cur: psycopg cursor that took the lock.
+        key: Advisory lock key.
+        end_implicit: First commit the implicit transaction (see ``_end_implicit_transaction``).
+
+    Yields:
+        False when ``end_implicit`` was asked for and the transaction belongs to someone else.
+    """
+    from psycopg.pq import TransactionStatus
+
+    conn = cur.connection
+    try:
+        usable = _end_implicit_transaction(conn) if end_implicit else True
+        if not conn.autocommit or conn.info.transaction_status == TransactionStatus.INTRANS:
+            cur.execute("SAVEPOINT sqlery_maintenance")
+        yield usable
+        # Fails when a handled error left the transaction aborted: the caller must learn of it.
+        cur.execute("SELECT pg_advisory_unlock(%s)", [key])
+    except BaseException:
+        try:
+            if conn.info.transaction_status == TransactionStatus.INERROR:
+                try:
+                    conn.execute("ROLLBACK TO SAVEPOINT sqlery_maintenance")
+                except Exception:
+                    # An archive hook ended the transaction that held the savepoint: the aborted
+                    # one began after it and holds nothing of the caller.
+                    conn.rollback()
+            try:
+                cur.execute("SELECT pg_advisory_unlock(%s)", [key])
+            except Exception:
+                # Django's cursor refuses all statements in a block marked for rollback.
+                conn.execute("SELECT pg_advisory_unlock(%s)", [key])
+        except Exception as exc:  # a lost connection has lost its locks as well
+            logger.warning("could not release the maintenance lock: %s", exc)
+        raise
+
+
 # ---------------------------------------------------------------------------
 # Public callables
 # ---------------------------------------------------------------------------
@@ -223,7 +272,8 @@ def ensure_future_partitions(cur, table: str, interval_str: str, premake: int) -
         return 0
 
     created = 0
-    try:
+    # Old: try: ... finally: pg_advisory_unlock  (refused in an aborted transaction, #109)
+    with _releasing_lock(cur, ADVISORY_LOCK_ENSURE):
         if _is_sub_daily_interval(interval_str):
             # Anchor at the current interval bucket (epoch-aligned), not at midnight, so the
             # first partition contains now().
@@ -288,8 +338,6 @@ def ensure_future_partitions(cur, table: str, interval_str: str, premake: int) -
                 )
                 # Continue to the next iteration — do NOT re-raise.
                 continue
-    finally:
-        cur.execute("SELECT pg_advisory_unlock(%s)", [ADVISORY_LOCK_ENSURE])
 
     return created
 
@@ -338,7 +386,8 @@ def reclaim_drained_partitions(
         return 0
 
     dropped = 0
-    try:
+    # Old: try: ... finally: pg_advisory_unlock  (refused in an aborted transaction, #109)
+    with _releasing_lock(cur, ADVISORY_LOCK_RECLAIM):
         # Compute retention cutoff in Python — avoids extra DB round-trip.
         cur.execute("SELECT now() - %s::interval", [retention_str])
         (cutoff,) = cur.fetchone()
@@ -402,9 +451,6 @@ def reclaim_drained_partitions(
                     name,
                     drop_exc,
                 )
-
-    finally:
-        cur.execute("SELECT pg_advisory_unlock(%s)", [ADVISORY_LOCK_RECLAIM])
 
     return dropped
 
@@ -622,9 +668,11 @@ def reclaim_drained_live_partitions(cur, table: str, grace_str: str | None = Non
         return 0
 
     dropped = 0
-    try:
+    # Old: try: ... finally: pg_advisory_unlock  (refused in an aborted transaction, #109)
+    with _releasing_lock(cur, ADVISORY_LOCK_RECLAIM, end_implicit=True) as usable:
         conn = cur.connection
-        if not _end_implicit_transaction(conn):
+        # Old: if not _end_implicit_transaction(conn):
+        if not usable:
             logger.debug("live partition reclaim skipped: caller owns an open transaction")
             return 0
         cur.execute("SELECT now()")
@@ -651,8 +699,6 @@ def reclaim_drained_live_partitions(cur, table: str, grace_str: str | None = Non
                 logger.info("dropped drained live partition %s", name)
             elif outcome == SKIP_LOCKED:
                 logger.info("live partition %s is drained but locked; retrying next tick", name)
-    finally:
-        cur.execute("SELECT pg_advisory_unlock(%s)", [ADVISORY_LOCK_RECLAIM])
     return dropped
 
 
@@ -687,7 +733,8 @@ def ensure_live_partitions(
         return 0
 
     created = 0
-    try:
+    # Old: try: ... finally: pg_advisory_unlock  (refused in an aborted transaction, #109)
+    with _releasing_lock(cur, ADVISORY_LOCK_ENSURE):
         conn = cur.connection
         cur.execute("SELECT now()")
         (now,) = cur.fetchone()
@@ -739,8 +786,6 @@ def ensure_live_partitions(
             existing.append((cursor_ts, hi))
             existing.sort()
             cursor_ts = hi
-    finally:
-        cur.execute("SELECT pg_advisory_unlock(%s)", [ADVISORY_LOCK_ENSURE])
     return created
 
 
