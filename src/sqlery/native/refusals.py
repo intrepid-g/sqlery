@@ -117,6 +117,7 @@ def _standalone() -> Iterator[str]:
     if sorted(columns) != sorted(catalogue()["columns"]["standalone"]["queued_job"]):
         yield "columns added to QueuedJob"
     engine = get_engine()
+    # SQLAlchemy wraps listeners of queries in functions of its own; on the pool it has real ones.
     for target, events in (
         (engine.dispatch, ("before_cursor_execute", "after_cursor_execute", "before_execute")),
         (engine.pool.dispatch, ("connect", "checkout")),
@@ -124,7 +125,8 @@ def _standalone() -> Iterator[str]:
     ):
         for event in events:
             for listener in list(getattr(target, event, ())):
-                if not _module(listener).startswith(("sqlery.", "sqlalchemy.")):
+                own = ("sqlery.", "sqlalchemy.") if target is engine.pool.dispatch else "sqlery."
+                if not _module(listener).startswith(own):
                     yield f"a {event} listener of the engine, {_module(listener)}{_name(listener)}"
 
 

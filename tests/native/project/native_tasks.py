@@ -81,9 +81,17 @@ def descriptors():
     return {"own": ours, "program": {int(fd): what for fd, what in theirs}}
 
 
-def close_everything(path):
-    """Close every descriptor above 2 and open ``path``, which takes one of the numbers."""
-    os.closerange(3, 256)
+def close_pipes(path):
+    """Close every pipe above 2 and open ``path``, which takes their numbers.
+
+    Not the database's descriptors: closing those breaks a job on any engine.
+    """
+    for fd in map(int, os.listdir("/proc/self/fd")):
+        try:
+            if fd > 2 and os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:"):
+                os.close(fd)
+        except OSError:  # the listing's own descriptor
+            pass
     for _ in range(20):
         os.open(path, os.O_RDWR | os.O_CREAT)
     return "closed"

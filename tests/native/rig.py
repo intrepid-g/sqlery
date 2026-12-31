@@ -183,18 +183,7 @@ class Rig:
 
     def claim(self, task: str, kwargs: dict | None = None, **fields) -> dict:
         """Create a job, claim it, and return the body of its ``job`` frame."""
-        job = {
-            "task_path": f"native_tasks.{task}",
-            "kwargs": kwargs or {},
-            "queue_name": "default",
-            "priority": 0,
-            "scheduled_at": None,
-            "max_retries": 0,
-            "retry_backoff": 1.0,
-            "allow_parallel": True,
-            "timeout_seconds": None,
-            **fields,
-        }
+        job = {"task_path": f"native_tasks.{task}", "kwargs": kwargs or {}, **fields}
         return ctl(self.env, "claim", worker_id=WORKER, job=job)
 
     def store(self, job: dict, outcome: dict, retry: bool = False) -> dict:

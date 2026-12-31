@@ -5,6 +5,18 @@ import json
 import sys
 
 
+JOB = {
+    "kwargs": {},
+    "queue_name": "default",
+    "priority": 0,
+    "scheduled_at": None,
+    "max_retries": 0,
+    "retry_backoff": 1.0,
+    "allow_parallel": True,
+    "timeout_seconds": None,
+}
+
+
 def main(command: str, options: dict):
     from sqlery.core import worker_runner
 
@@ -27,9 +39,11 @@ def main(command: str, options: dict):
         "times": {"kind": "aware", "zone": "UTC"},
     }
     backend = get_backend()
+    if command == "enqueue":
+        return backend.create_job(**{**JOB, **options["job"]}).id
     if command == "claim":
         backend.update_worker_heartbeat(worker_id=options["worker_id"], status="idle")
-        backend.create_job(**options["job"])
+        backend.create_job(**{**JOB, **options["job"]})
         job = backend.claim_job(["default"], options["worker_id"])
         attempt = attempt_of(job)
         claimed_at = stand_in._time(attempt.claimed_at, config["times"])

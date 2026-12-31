@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import signal
+import time
+from pathlib import Path
 
 import pytest
 
@@ -207,8 +209,6 @@ def test_system_exit_ends_the_child_without_an_outcome(rig):
 def test_large_output_waits_for_a_slow_parent(rig):
     child = rig.spawn()
     child.send(wire.JOB, rig.claim("big", {"size": 3_000_000}))
-    import time
-
     time.sleep(1)  # the pipe is full by now
     kind, body = child.receive()
     assert kind == wire.OUTCOME and body["output"] == "é" * 3_000_000
@@ -260,11 +260,7 @@ def test_log_records_keep_logger_level_and_process(start):
     record = {"logger": "sqlery.core.worker", "time": 1772357400.125}
     rig.send(wire.LOG, {**record, "level": 10, "message": "too low"})
     rig.send(wire.LOG, {**record, "level": 30, "message": "100% {seen}", "exc": "Trace\nback"})
-    folder = rig.folder / "tmp" if rig.mode == "django" else None
-    if folder is None:
-        from pathlib import Path
-
-        folder = Path("/tmp/sqlery")
+    folder = rig.folder / "tmp" if rig.mode == "django" else Path("/tmp/sqlery")
     path = folder / f"sqlery_worker_{os.getpid()}.log"
     try:
         text = eventually(lambda: path.exists() and "seen" in path.read_text() and path.read_text())
@@ -283,11 +279,7 @@ def test_user_code_sees_no_descriptor_of_the_engine(rig, kind):
     child = rig.spawn(kind)
     outcome = run(rig, child, rig.claim("descriptors"))
     assert outcome["ok"], outcome
-    seen = (
-        json.loads(outcome["output"].replace("'", '"'))
-        if outcome["output"][:2] == "{'"
-        else (json.loads(outcome["output"]))
-    )
+    seen = json.loads(outcome["output"])
     own = [what for fd, what in seen["own"].items() if int(fd) > 2]
     assert sum(what.startswith("pipe:") for what in own) == 2, own  # its own two
     assert not [what for what in own if what.startswith("socket:")]
@@ -315,7 +307,7 @@ def test_descriptors_closed_by_the_job(rig):
     """The child then works alone, and never writes into the job's own files."""
     child = rig.spawn()
     path = rig.folder / "mine"
-    child.send(wire.JOB, rig.claim("close_everything", {"path": str(path)}))
+    child.send(wire.JOB, rig.claim("close_pipes", {"path": str(path)}))
     assert child.receive() is None
     assert rig.expect(wire.EXITED)["code"] == 0
     assert rig.jobs() == [("success", 0, "closed", "")]

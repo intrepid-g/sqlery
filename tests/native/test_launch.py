@@ -270,7 +270,7 @@ def test_worker_started_in_code_says_so(tmp_path):
     ctl(environment("standalone", tmp_path), "create")
     code = (
         "import logging, os, signal; logging.basicConfig(level='INFO')\n"
-        "from sqlery import initialize, Worker\n"
+        "from sqlery import Worker; from sqlery.compat import initialize\n"
         "initialize(os.environ['SQLERY_DATABASE_URL'])\n"
         "signal.alarm(20)\nworker = Worker(queues=['default'])\n"
         "worker.shutdown_requested = True\nworker.run()"
