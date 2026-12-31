@@ -57,6 +57,10 @@ priv fn query_text(name: str, target: Target) -> str {
             .StandalonePostgres => r#"SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = `job_id`::BIGINT AND sqlery_job_attempt.finished_at IS NULL LIMIT `#1`::INTEGER"#
             .StandaloneSqlite => r#"SELECT sqlery_job_attempt.id FROM sqlery_job_attempt WHERE sqlery_job_attempt.job_id = `job_id` AND sqlery_job_attempt.finished_at IS NULL LIMIT `#1` OFFSET `#0`"#
         }
+        "attempt.last_id" => match target {
+            .StandaloneSqlite => r#"SELECT last_insert_rowid()"#
+            _ => ""
+        }
         "attempt.open" => match target {
             .DjangoPostgres | .DjangoSqlite => r#"INSERT INTO "sqlery_job_attempt" ("job_id", "token", "worker_id", "worker_pid", "child_pid", "claimed_at", "finished_at", "outcome", "node_id") VALUES (`job_id`, `token`, `worker_id`, `worker_pid`, NULL, `claimed_at`, NULL, NULL, `node_id`) RETURNING "sqlery_job_attempt"."id""#
             .StandalonePostgres => r#"INSERT INTO sqlery_job_attempt (job_id, token, worker_id, worker_pid, child_pid, claimed_at, finished_at, outcome, node_id) VALUES (`job_id`::BIGINT, `token`::VARCHAR, `worker_id`::UUID, `worker_pid`::INTEGER, `child_pid`::INTEGER, `claimed_at`::TIMESTAMP WITH TIME ZONE, `finished_at`::TIMESTAMP WITH TIME ZONE, `outcome`::VARCHAR, `node_id`::VARCHAR) RETURNING sqlery_job_attempt.id"#
@@ -557,8 +561,17 @@ priv fn query_text(name: str, target: Target) -> str {
             .StandaloneSqlite => r#"SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = `queue_name` AND sqlery_queued_job.status = `=queued`"#
             _ => ""
         }
+        "queue.lock_holders.except" => match target {
+            .StandalonePostgres => r#"SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = `queue_name`::VARCHAR AND sqlery_queued_job.status = `=queued`::VARCHAR AND sqlery_queued_job.id != `job_id`::BIGINT"#
+            .StandaloneSqlite => r#"SELECT sqlery_queued_job.timeout_seconds, sqlery_job_attempt.claimed_at, sqlery_worker.status, sqlery_worker.last_heartbeat FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id AND sqlery_job_attempt.finished_at IS NULL LEFT OUTER JOIN sqlery_worker ON sqlery_worker.id = sqlery_job_attempt.worker_id WHERE sqlery_queued_job.queue_name = `queue_name` AND sqlery_queued_job.status = `=queued` AND sqlery_queued_job.id != `job_id`"#
+            _ => ""
+        }
         "queue.running_timeouts" => match target {
             .DjangoPostgres | .DjangoSqlite => r#"SELECT "sqlery_queued_job"."id" AS "id", "sqlery_queued_job"."timeout_seconds" AS "timeout_seconds" FROM "sqlery_queued_job" WHERE ("sqlery_queued_job"."status" = 'queued' AND EXISTS(SELECT 1 AS "a" FROM "sqlery_job_attempt" "U0" WHERE ("U0"."finished_at" IS NULL AND "U0"."job_id" = ("sqlery_queued_job"."id")) LIMIT 1) AND "sqlery_queued_job"."queue_name" = `queue_name`) ORDER BY "sqlery_queued_job"."priority" DESC, "sqlery_queued_job"."created_at" ASC"#
+            _ => ""
+        }
+        "queue.running_timeouts.except" => match target {
+            .DjangoPostgres | .DjangoSqlite => r#"SELECT "sqlery_queued_job"."id" AS "id", "sqlery_queued_job"."timeout_seconds" AS "timeout_seconds" FROM "sqlery_queued_job" WHERE ("sqlery_queued_job"."status" = 'queued' AND EXISTS(SELECT 1 AS "a" FROM "sqlery_job_attempt" "U0" WHERE ("U0"."finished_at" IS NULL AND "U0"."job_id" = ("sqlery_queued_job"."id")) LIMIT 1) AND "sqlery_queued_job"."queue_name" = `queue_name` AND NOT ("sqlery_queued_job"."id" = `job_id`)) ORDER BY "sqlery_queued_job"."priority" DESC, "sqlery_queued_job"."created_at" ASC"#
             _ => ""
         }
         "ready.add" => match target {
@@ -884,7 +897,8 @@ priv fn query_text(name: str, target: Target) -> str {
         }
         "worker.forget" => match target {
             .DjangoPostgres | .DjangoSqlite => r#"UPDATE "sqlery_queued_job" SET "worker_id" = NULL WHERE "sqlery_queued_job"."worker_id" IN (`worker_ids[]`)"#
-            _ => ""
+            .StandalonePostgres => r#"UPDATE sqlery_queued_job SET worker_id=`-`::UUID WHERE sqlery_queued_job.worker_id IN (`worker_ids[]::UUID`)"#
+            .StandaloneSqlite => r#"UPDATE sqlery_queued_job SET worker_id=`-` WHERE sqlery_queued_job.worker_id IN (`worker_ids[]`)"#
         }
         "worker.insert" => match target {
             .DjangoPostgres | .DjangoSqlite => r#"INSERT INTO "sqlery_worker" ("id", "node_id", "pid", "status", "current_job_id", "queues", "last_heartbeat", "started_at", "paused_until", "jobs_processed", "total_busy_seconds") VALUES (`worker_id`, `node_id`, `pid`, `status`, `current_job_id`, '[]', `last_heartbeat`, `last_heartbeat`, NULL, `jobs_processed`, `total_busy_seconds`)"#

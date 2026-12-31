@@ -157,6 +157,11 @@ priv fn undo(mut s: Store) needs { db.Native } {
     s.hooks.retain { h => h.depth < level }
 }
 
+/// The session around one write in standalone mode; in Django mode a single statement needs none.
+priv fn begin_alone(mut s: Store) needs { db.Native } fails { db.Error } { if !django(s) { begin(mut s)? } }
+priv fn commit_alone(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { if !django(s) { commit(mut s)? } }
+priv fn undo_alone(mut s: Store) needs { db.Native } { if !django(s) { undo(mut s) } }
+
 /// `transaction.on_commit`: at once when no transaction is open.
 priv fn after(mut s: Store, move action: Action) needs { db.Native, std.sys.Clock, std.sys.Random } {
     if s.depth == 0 { act(mut s, action) } else { s.hooks.push(Hook { depth: s.depth, action }) }
@@ -208,7 +213,30 @@ priv fn many(mut s: Store, name: str, params: [(str, db.Value)], rows: [Vec<(str
         s.conn.begin(.Default)?
         s.lazy = false
     }
-    s.conn.run(sql, values)?
+    if s.depth > 0 || django(s) { return s.conn.run(sql, values)? }
+    // A standalone read outside a transaction: a dead pooled connection is replaced, as in [[begin]].
+    match (try s.conn.run(sql, values)) {
+        .Ok(rows) => rows
+        .Err(e) => {
+            if !e.is_connection_lost() { fail e }
+            s.conn.reconnect()?
+            s.conn.run(sql, values)?
+        }
+    }
+}
+
+// ---- retrying ----------------------------------------------------------------------------------
+
+/// `retry_on_db_error`: whether to run `what` again after its attempt number `attempt`, from 0. Waits
+/// and reconnects. Inside a transaction it never does: B16, where Python runs it again on the
+/// connection it has just closed, which fails too (and on libSQL ends the worker).
+priv fn again(mut s: Store, e: db.Error, attempt: i64, what: str) -> bool needs { db.Native, std.sys.Clock } {
+    if s.depth > 0 || attempt >= 3 || !e.is_transient() { return false }
+    let delay = 0.1 * std.f64.exp2(attempt.to_f64())
+    note(mut s, .Warning, "sqlery.core.db_resilience", "Transient DB error in $what (attempt ${attempt + 1}/4), retrying in ${std.text.fmt_f64_fixed_ties_even(delay, 2)}s: ${e.message}")
+    let _ = try s.conn.reconnect()
+    std.time.sleep(std.time.millis((delay * 1000.0).to_i64()))
+    true
 }
 
 /// Whether pysqlite would begin a transaction before this statement.
@@ -237,6 +265,7 @@ priv fn fill(query: str, marked: str, params: [(str, db.Value)], postgres: bool,
 /// Writes what one mark stands for.
 priv fn put(query: str, mark: str, params: [(str, db.Value)], postgres: bool, mut sql: str, mut values: Vec<db.Value>) fails { db.Error } {
     let rest = mark[1..mark.len()]
+    if mark == "-" { bind(.Null, postgres, mut sql, mut values); return }
     if mark.starts_with("=") { bind(.Text(rest.clone()), postgres, mut sql, mut values); return }
     if mark.starts_with("#") { bind(.Int(std.num.parse_i64(rest) ?? 0), postgres, mut sql, mut values); return }
     if mark.starts_with("\"") || mark.starts_with("'") {

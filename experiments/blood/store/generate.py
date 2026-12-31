@@ -5,7 +5,7 @@
 
 A parameter becomes a mark between backticks, which SQL text never holds:
 `name`, `name[]::CAST` (a list), `"name` and `'name` (written into the text as a name or a string),
-`=text` and `#1` (constants of the query), `{rows}` (the repeated group).
+`=text`, `#1` and `-` (constants of the query; the last is NULL), `{rows}` (the repeated group).
 """
 
 import json
@@ -45,6 +45,8 @@ def marked(text: str, query: dict, mode: str, columns: dict) -> str:
         spec, cast = query["params"][match["name"]], match["cast"] or ""
         if "value" in spec:
             value = spec["value"]
+            if value is None:
+                return f"`-`{cast}"
             assert type(value) in (int, str), value
             return ("`#" if type(value) is int else "`=") + f"{value}`{cast}"
         if spec["type"] in ("identifier", "literal"):

@@ -43,7 +43,7 @@ Every database operation of the native worker, as functions of namespace `store`
 | `update_worker_heartbeat(mut s, worker_id: str, beat: Beat)` | Registers an unknown worker. `worker_id` is `worker_<node>_<pid>` or a UUID. Retries transient errors as `retry_on_db_error` |
 | `get_worker_paused_until(mut s, worker_id: str) -> Option<db.Timestamp>` | always `.None` in standalone mode |
 | `get_worker_heartbeats(mut s, active_only: bool) -> Vec<WorkerRow>` | |
-| `cleanup_dead_workers(mut s) -> i64` | MAINT-2; probes PIDs of this host with `kill(pid, 0)` through `/proc` |
+| `cleanup_dead_workers(mut s, started: [i64], watched_since: Option<db.Timestamp>) -> i64` | MAINT-2. `started`: PIDs of running workers this supervisor started, which are never reaped while they exist (DWR-1c). `watched_since`: when it last regained the database, `.None` before any outage (DWR-4). Probes the PIDs of this host itself |
 
 ## Claiming: claim.blood
 

@@ -5,11 +5,6 @@ priv fn todo() -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: "
 
 pub fn require_schema(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn listen_channel(queue: str) -> str { queue.clone() }
-pub fn delete_worker_registration(mut s: Store, worker_id: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn update_worker_heartbeat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn get_worker_paused_until(mut s: Store, worker_id: str) -> Option<db.Timestamp> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn get_worker_heartbeats(mut s: Store, active_only: bool) -> Vec<WorkerRow> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn cleanup_dead_workers(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn claim_job(mut s: Store, queues: [str], worker_id: str) -> Option<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn can_execute_job(mut s: Store, job: Job) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn update_job_child_pid(mut s: Store, job: Job, child_pid: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
@@ -20,9 +15,6 @@ pub fn pending_reason(reason: str) -> str { reason.clone() }
 pub fn retry_delay(config: Config, job: Job, shape: RetryShape) -> f64 needs { std.sys.Random } { 0.0 }
 pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn get_jobs_pending_retry(mut s: Store, older_than: f64, limit: i64) -> Vec<Job> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn claim_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) -> Vec<str> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn renew_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
-pub fn release_queue_leases(mut s: Store, queues: [str], holder: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn run_due_tasks(mut s: Store, queues: [str]) -> Vec<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn next_scheduled_run_at(mut s: Store, queues: [str]) -> Option<db.Timestamp> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { fail todo() }
 pub fn calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp) -> db.Timestamp fails { BadCron } { if base > now || cron == "" { fail BadCron { reason: "" } }; base }
