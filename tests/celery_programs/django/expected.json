@@ -1,0 +1,29 @@
+{
+ "celery": "5.5.3",
+ "out": {
+  "chain": "mailed bea",
+  "group": [
+   "0 fig",
+   "1 fig",
+   "2 fig"
+  ],
+  "chord": "1 fig, 1 kiwi",
+  "by_name": "report",
+  "retried": 2,
+  "time_limit": 50,
+  "failure": [
+   "User matching query does not exist.",
+   "FAILURE"
+  ],
+  "users": [
+   [
+    "bea",
+    "mailed"
+   ],
+   [
+    "cat",
+    "mailed"
+   ]
+  ]
+ }
+}

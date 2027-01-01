@@ -3,6 +3,7 @@
 import json
 import logging
 import random
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -99,6 +100,7 @@ class Scheduler:
         Returns:
             list: Job instances created
         """
+        self._check_celery_beat()
         jobs = []
         now = datetime.now(timezone.utc)
 
@@ -129,6 +131,21 @@ class Scheduler:
         self._rotator.tick()
 
         return jobs
+
+    def _check_celery_beat(self) -> None:
+        """Log an error if a ``sqlery.compat.celery`` app loaded in this process has a beat
+        schedule that is not in the database (#99). Never raises; costs a dictionary lookup
+        when no such app is loaded, and one query per process when it has a schedule."""
+        compat = sys.modules.get("sqlery.compat.celery._app")
+        if compat is None:
+            return
+        try:
+            with self.backend.idle_transaction():
+                problem = compat.scheduler_problem()
+        except Exception as e:
+            problem = str(e)
+        if problem:
+            logger.error(f"Celery beat_schedule is not what will run. {problem}")
 
     def _enqueue_for_scheduled_task(self, task):
         """Enqueue a job for a scheduled task.

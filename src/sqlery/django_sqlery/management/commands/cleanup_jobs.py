@@ -1,7 +1,14 @@
 """Management command for database cleanup."""
 
-from django.core.management.base import BaseCommand
-from .cleanup import CleanupManager
+from django.core.management.base import BaseCommand, CommandError
+
+# Old: from .cleanup import CleanupManager  (there is no such module here, #100)
+from sqlery.django_sqlery.cleanup import CleanupManager
+from sqlery.django_sqlery.models import JobRegistry
+
+
+def _count(result):
+    return result.get('deleted', result.get('would_delete', 0))
 
 
 class Command(BaseCommand):
@@ -32,6 +39,7 @@ class Command(BaseCommand):
         parser.add_argument(
             '--registry-type',
             type=str,
+            choices=[name for name, _label in JobRegistry.REGISTRY_TYPES],
             help='Registry type to clean up',
         )
         parser.add_argument(
@@ -42,6 +50,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         action = options['action']
+        for name in ('days', 'count'):
+            if (options.get(name) or 0) < 0:
+                raise CommandError(f"--{name} cannot be negative")
         manager = CleanupManager()
 
         if action == 'auto':
@@ -64,49 +75,28 @@ class Command(BaseCommand):
 
         results = manager.auto_cleanup(dry_run=dry_run)
 
-        if not results['actions']:
-            self.stdout.write(self.style.SUCCESS("✓ No cleanup needed"))
-            return
-
+        lines = {
+            'cleanup_per_job_ttl': "jobs past their own result_ttl or failure_ttl",
+            'cleanup_daemon_commands': "processed daemon commands",
+            'cleanup_by_age': "{status} jobs older than {days} days",
+            'cleanup_by_count': "{status} jobs (kept {kept:,} most recent)",
+            'cleanup_registries': "{registry_type} registry entries",
+        }
+        cleaned = False
         for action in results['actions']:
-            action_type = action['action']
             result = action['result']
-
-            if action_type == 'cleanup_by_age':
-                status = action['status']
-                deleted = result.get('deleted', result.get('would_delete', 0))
-                if deleted > 0:
-                    verb = "Would delete" if dry_run else "Deleted"
-                    self.stdout.write(
-                        self.style.SUCCESS(
-                            f"✓ {verb} {deleted} {status} jobs older than cutoff"
-                        )
-                    )
-
-            elif action_type == 'cleanup_by_count':
-                status = action['status']
-                deleted = result.get('deleted', result.get('would_delete', 0))
-                if deleted > 0:
-                    kept = result.get('kept', result.get('would_keep', 0))
-                    verb = "Would delete" if dry_run else "Deleted"
-                    self.stdout.write(
-                        self.style.SUCCESS(
-                            f"✓ {verb} {deleted} {status} jobs (kept {kept} most recent)"
-                        )
-                    )
-
-            elif action_type == 'cleanup_registries':
-                registry_type = action['registry_type']
-                deleted = result.get('deleted', result.get('would_delete', 0))
-                if deleted > 0:
-                    verb = "Would delete" if dry_run else "Deleted"
-                    self.stdout.write(
-                        self.style.SUCCESS(
-                            f"✓ {verb} {deleted} {registry_type} registry entries"
-                        )
-                    )
+            if _count(result):
+                cleaned = True
+                kept = result.get('kept', result.get('would_keep', 0))
+                self._report(result, lines[action['action']].format(kept=kept, **action), dry_run)
+        if not cleaned:
+            self.stdout.write(self.style.SUCCESS("✓ No cleanup needed"))
 
         self.stdout.write("")
+
+    def _report(self, result, what, dry_run):
+        verb = "Would delete" if dry_run else "Deleted"
+        self.stdout.write(self.style.SUCCESS(f"✓ {verb} {_count(result):,} {what}"))
 
     def cleanup_jobs(self, manager, options):
         """Clean up jobs by age or count."""
@@ -115,57 +105,25 @@ class Command(BaseCommand):
         count = options.get('count')
         dry_run = options.get('dry_run', False)
 
+        if (days is None) == (count is None):
+            raise CommandError("Specify either --days or --count")
+
         self.stdout.write("\n=== Job Cleanup ===\n")
 
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY RUN MODE - No data will be deleted\n"))
 
         if days is not None:
-            # Age-based cleanup
-            result = manager.cleanup_old_jobs(
-                status=status,
-                max_age_days=days,
-                dry_run=dry_run
-            )
-
-            deleted = result.get('deleted', result.get('would_delete', 0))
-            if deleted > 0:
-                verb = "Would delete" if dry_run else "Deleted"
-                status_str = f"{status} " if status else ""
-                self.stdout.write(
-                    self.style.SUCCESS(
-                        f"✓ {verb} {deleted} {status_str}jobs older than {days} days"
-                    )
-                )
-                self.stdout.write(f"  Cutoff date: {result['cutoff_date']}")
-            else:
-                self.stdout.write(self.style.SUCCESS("✓ No jobs to clean up"))
-
-        elif count is not None:
-            # Count-based cleanup
-            result = manager.cleanup_by_count(
-                status=status,
-                keep_count=count,
-                dry_run=dry_run
-            )
-
-            deleted = result.get('deleted', result.get('would_delete', 0))
-            if deleted > 0:
-                verb = "Would delete" if dry_run else "Deleted"
-                status_str = f"{status} " if status else ""
-                self.stdout.write(
-                    self.style.SUCCESS(
-                        f"✓ {verb} {deleted} {status_str}jobs (kept {count} most recent)"
-                    )
-                )
-            else:
-                message = result.get('message', 'No jobs to clean up')
-                self.stdout.write(self.style.SUCCESS(f"✓ {message}"))
-
+            result = manager.cleanup_old_jobs(status=status, max_age_days=days, dry_run=dry_run)
+            limit = f"older than {days} days"
         else:
-            self.stderr.write(
-                self.style.ERROR("Error: Must specify --days or --count")
-            )
+            result = manager.cleanup_by_count(status=status, keep_count=count, dry_run=dry_run)
+            limit = f"(kept {count:,} most recent)"
+
+        if _count(result):
+            self._report(result, f"{status} jobs {limit}" if status else f"jobs {limit}", dry_run)
+        else:
+            self.stdout.write(self.style.SUCCESS("✓ No jobs to clean up"))
 
         self.stdout.write("")
 
@@ -180,23 +138,19 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY RUN MODE - No data will be deleted\n"))
 
-        result = manager.cleanup_old_registries(
-            registry_type=registry_type,
-            max_age_days=days,
-            dry_run=dry_run
-        )
-
-        deleted = result.get('deleted', result.get('would_delete', 0))
-        if deleted > 0:
-            verb = "Would delete" if dry_run else "Deleted"
-            type_str = f"{registry_type} " if registry_type else ""
-            self.stdout.write(
-                self.style.SUCCESS(
-                    f"✓ {verb} {deleted} {type_str}registry entries"
-                )
-            )
-            self.stdout.write(f"  Cutoff date: {result['cutoff_date']}")
+        if registry_type is None and days is None:
+            results = manager.cleanup_registries_by_retention(dry_run=dry_run)
         else:
+            results = [
+                (registry_type, days, manager.cleanup_old_registries(registry_type, days, dry_run))
+            ]
+
+        for name, _days, result in results:
+            if _count(result):
+                self._report(
+                    result, f"{name} registry entries" if name else "registry entries", dry_run
+                )
+        if not any(_count(result) for _name, _days, result in results):
             self.stdout.write(self.style.SUCCESS("✓ No registry entries to clean up"))
 
         self.stdout.write("")
@@ -238,8 +192,6 @@ class Command(BaseCommand):
                 self.style.SUCCESS(f"✓ {result['message']}")
             )
         else:
-            self.stderr.write(
-                self.style.ERROR(f"✗ {result.get('error', result['message'])}")
-            )
+            raise CommandError(result.get('error') or result.get('message'))
 
         self.stdout.write("")
