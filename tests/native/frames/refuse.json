@@ -1,0 +1,9 @@
+{
+  "type": "refuse",
+  "code": 4,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "reason": "a post_save receiver is connected to QueuedJob"
+  }
+}

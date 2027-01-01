@@ -5,6 +5,7 @@ These functions have zero framework dependencies.
 """
 
 import inspect
+import json
 import re
 from datetime import datetime, timedelta, timezone as dt_timezone
 from importlib import import_module
@@ -43,6 +44,15 @@ def storable_text(text):
     if not text:
         return text
     return text.replace("\x00", "\ufffd").encode("utf-8", "replace").decode("utf-8")
+
+
+def storable_result(text: str) -> str:
+    """The text of a task's result as every database can store it (#85).
+
+    A string that PostgreSQL refuses (see ``storable_text``) is stored as JSON, which escapes
+    those characters: nothing is lost, and ``AsyncResult.get()`` returns the string itself.
+    """
+    return text if storable_text(text) == text else json.dumps(text)
 
 
 # ===== Cron utilities =====

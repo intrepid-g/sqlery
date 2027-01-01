@@ -1,0 +1,605 @@
+/// One claimed job: giving it to a child, waiting, storing what comes back (BOUNDARY sections 3 to 5).
+namespace engine
+
+/// What is known about the job that runs.
+priv struct Running {
+    priv job: store.Job
+    /// How the outcome was recorded, once it was.
+    priv recorded: Option<bool>
+    /// The failed row a retry is made from.
+    priv failed: Option<store.Job>
+    /// The status of the `done` frame, or of the child.
+    priv ended: Option<i64>
+    /// A frame of this job has come: the child had started it.
+    priv heard: bool
+    /// Its `done` frame has come: the child was through with the job.
+    priv reported: bool
+}
+
+/// The longest wait between two looks at the database, and the first one (REVOKE-2, BEAT-2).
+priv const DUTY: f64 = 0.5
+priv const FIRST_DUTY: f64 = 0.635
+/// How much later than the child the parent ends a job that is too long (LIMIT-3).
+priv const SAFETY_NET: f64 = 60.0
+/// The logger of `recover_crashed`.
+priv const CRASH: str = "sqlery.core.crash"
+priv const STOP_SECONDS: f64 = 2.0
+
+/// Runs a claimed job to its end; whether it succeeded. An error is the database's: the job then
+/// stays as it is and recovery settles it.
+pub fn Worker.execute(mut w: Worker, move job: store.Job) -> bool needs { World } fails { db.Error } {
+    let r = Running { job: move job, recorded: .None, failed: .None, ended: .None, heard: false, reported: false }
+    defer w.after_job()
+    if w.was_lost {
+        // What closed the parent's connection probably closed the child's too; a new child opens its own (#104).
+        w.was_lost = false
+        w.stop_child()
+    }
+    let again = true
+    while true {
+        if !w.need_child() {
+            // Stopping, and no child could be had: the job never started, so another worker may take it.
+            w.connected()?
+            let _ = store.release_job(mut w.db, r.job.id, r.job.attempt.clone())?
+            return false
+        }
+        w.record_child(r.job)
+        r.job.child_pid = .Some(w.child.pid.to_i64())
+        let attempt: db.Json = match r.job.attempt { .Some(a) => attempt_row(a), .None => .Null }
+        w.child.busy = true
+        w.child.channel.send(JOB, .Object([entry("row", row_of(r.job, w.set.django)), entry("attempt", attempt)]))
+        w.child.channel.flush()
+        w.log(INFO, if w.set.fork { "Forked child PID ${w.child.pid} for job ${r.job.id}" } else { "Sent job ${r.job.id} to prefork child PID ${w.child.pid}" })
+        if w.follow(mut r)? is .Some(ok) { return ok }
+        // It died before it could have read the whole job (PROTOCOL section 5): once more.
+        if !again || r.heard || w.child.channel.all_sent() { return w.settle(mut r)? }
+        again = false
+        w.stop_child()
+    }
+    false
+}
+
+priv fn Worker.after_job(mut w: Worker) needs { World } {
+    w.child.busy = false
+    if w.child.pid > 0 && (w.set.fork || w.child.recycling || w.child.code is .Some(_) || w.child.channel.ended) { w.stop_child() }
+}
+
+// --- the child ---
+
+/// A living child without a job. False: the worker is to stop and has no host.
+priv fn Worker.need_child(mut w: Worker) -> bool needs { World } {
+    // An idle child may have died since the last look.
+    if w.child.pid > 0 { w.turn(0.0, false) }
+    if w.child.pid > 0 && w.child.code is .None && !w.child.channel.ended && !w.child.channel.refused { return true }
+    w.stop_child()
+    while true {
+        if !w.need_host() { return false }
+        let error = w.start_child() catch { std.os.Errno { code } => "pipe: errno $code" }
+        if w.child.pid > 0 {
+            if !w.set.fork { w.log(INFO, "Worker ${w.worker_id}: started prefork child PID ${w.child.pid}") }
+            return true
+        }
+        if !w.host.alive { continue }
+        w.log(ERROR, "Worker ${w.worker_id}: could not start a child: $error")
+        if w.stopping { return false }
+        w.sleep(w.set.poll.value, true)
+    }
+    false
+}
+
+/// Asks the host for a child; what went wrong, if there is none afterwards.
+priv fn Worker.start_child(mut w: Worker) -> str needs { World } fails { std.os.Errno } {
+    let (job_r, job_w) = pipe()?
+    let (result_r, result_w) = pipe()?
+    unblock(job_w)?
+    unblock(result_r)?
+    let id = w.host.ask_child(w.set.fork, job_r, result_w)
+    while w.host.alive {
+        if w.host.answer(id) is .Some(body) {
+            let pid = int_of(body, "pid") catch { Broken { .. } => 0 }
+            if pid > 0 {
+                w.child = Child {
+                    channel: Channel.new(result_r, job_w), pid: pid.to_i32(), pidfd: open_pidfd(pid.to_i32()), host: w.host.pid, code: w.host.exit_of(pid.to_i32()),
+                    recycling: false, busy: false,
+                }
+                return ""
+            }
+            close(job_w)
+            close(result_r)
+            return text_of(body, "error") catch { Broken { .. } => "no reason given" }
+        }
+        w.turn(1.0, false)
+        w.beat_while_waiting()
+    }
+    close(job_w)
+    close(result_r)
+    "the host ended"
+}
+
+/// Commits the child's PID to the attempt before the child gets the job (POOL-5). Never fails.
+priv fn Worker.record_child(mut w: Worker, job: store.Job) needs { World } {
+    let pid = w.child.pid.to_i64()
+    try {
+        w.connected()?
+        store.update_job_child_pid(mut w.db, job, pid)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(DEBUG, "Could not record child PID $pid for job ${job.id}: ${e.message}")
+        }
+    }
+    w.collect()
+}
+
+/// Lets an idle child go, or ends it (POOL-6), and forgets it.
+pub fn Worker.stop_child(mut w: Worker) needs { World } {
+    if w.child.pid == 0 { return }
+    w.child.channel.close()
+    let end = monotonic() + STOP_SECONDS
+    while w.child.code is .None && monotonic() < end { w.turn(end - monotonic(), false) }
+    if w.child.code is .None {
+        w.log(WARNING, "Prefork child PID ${w.child.pid} did not exit; killing it")
+        w.kill_child()
+    }
+    close(w.child.pidfd)
+    w.child = Child.none()
+}
+
+/// SIGTERM to the child's group, five seconds, SIGKILL (LIMIT-3).
+priv fn Worker.kill_child(mut w: Worker) needs { World } {
+    w.signal_child(SIGTERM)
+    let end = monotonic() + 5.0
+    while w.child.code is .None && monotonic() < end { w.turn(end - monotonic(), false) }
+    if w.child.code is .Some(_) { return }
+    w.signal_child(SIGKILL)
+    let last = monotonic() + 5.0
+    while w.child.code is .None && monotonic() < last { w.turn(last - monotonic(), false) }
+    if w.child.code is .None { w.child.code = .Some(1) }
+}
+
+// --- waiting ---
+
+/// Waits for the end of the job, storing what the child reports and doing what is due meanwhile.
+/// `.None`: the child ended or gave up without a recorded outcome.
+priv fn Worker.follow(mut w: Worker, mut r: Running) -> Option<bool> needs { World } fails { db.Error } {
+    let id = r.job.id
+    // The Django claim has written this beat already.
+    if !w.set.django { w.beat("busy", .Some(id)) }
+    let start = monotonic()
+    // A task's own timeout, else the default; 0 is none.
+    let limit: Option<Number> = match r.job.timeout_seconds {
+        .Some(n) if n != 0 => .Some(Number { value: n.to_f64(), text: "$n" })
+        _ => match w.set.timeout {
+            .Some(n) if n.value != 0.0 => .Some(Number { value: n.value, text: n.text.clone() })
+            _ => .None
+        }
+    }
+    let duty = start + FIRST_DUTY
+    let beaten = start
+    let revoke_at = start
+    while true {
+        w.read_child(mut r)?
+        if r.ended is .None && w.child.code is .Some(_) {
+            // `exited` may overtake the last frames.
+            w.child.channel.drain()
+            w.read_child(mut r)?
+            if r.ended is .None { r.ended = w.child.code }
+        }
+        if r.ended is .Some(_) { return r.recorded }
+        let now = monotonic()
+        if limit is .Some(l) {
+            if now - start > l.value + SAFETY_NET {
+                let seconds = (now - start).to_i64()
+                let pid = w.child.pid
+                w.log(WARNING, "Job $id timed out after ${seconds}s (parent safety net), killing child PID $pid")
+                w.kill_child()
+                // sqlery itself killed it: `acks_late` is about lost workers and does not cover that.
+                try {
+                    w.fail_crashed(r, "Job $id exceeded timeout of ${l.text} seconds (parent safety net at ${seconds}s)",
+                        "Parent killed child PID $pid after ${seconds}s", store.retry_covers_crash(w.db, r.job))?
+                } catch {
+                    e => {
+                        w.noted(e)
+                        w.collect()
+                        w.log_error("Could not mark job $id failed after killing its child", e)
+                    }
+                }
+                return .Some(false)
+            }
+        }
+        if now < duty {
+            w.turn(duty - now, false)
+            w.check_beat()
+            continue
+        }
+        duty = now + DUTY
+        if w.set.revoke_poll > 0.0 && now - revoke_at >= w.set.revoke_poll {
+            revoke_at = now
+            if w.revoked(id) {
+                let pid = w.child.pid
+                w.log(WARNING, "Job $id revoked, killing child PID $pid")
+                w.kill_child()
+                w.fail_job(r, "Revoked by user", "Child PID $pid terminated on revoke request", "Failed to mark revoked job $id")
+                return .Some(false)
+            }
+        }
+        if monotonic() - beaten >= w.set.beat.value {
+            beaten = monotonic()
+            w.beat("busy", .Some(id))
+        }
+        w.renew()
+        w.turn(0.0, false)
+        w.check_beat()
+    }
+    .None
+}
+
+priv fn Worker.revoked(mut w: Worker, id: i64) -> bool needs { World } {
+    try {
+        w.connected()?
+        store.is_job_revoke_requested(mut w.db, id)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(WARNING, "Revoke poll for job $id failed: ${e.message}")
+            false
+        }
+    }
+}
+
+/// Handles every frame that has come from the child.
+priv fn Worker.read_child(mut w: Worker, mut r: Running) needs { World } fails { db.Error } {
+    let reason: Option<str> = .None
+    while r.ended is .None {
+        let next = w.child.channel.next() catch { Broken { reason: why } => { reason = .Some(why); .None } }
+        let .Some(f) = move next else { break }
+        r.heard = true
+        try { w.on_frame(mut r, f)? } catch {
+            Broken { reason: why } => { reason = .Some(why) }
+            _ => ?
+        }
+        if reason is .Some(_) { break }
+    }
+    if reason is .Some(why) {
+        w.log(ERROR, "Child PID ${w.child.pid} broke the protocol (${why}); killing it")
+        w.signal_child(SIGKILL)
+        w.child.channel.close()
+        r.ended = .Some(1)
+    }
+}
+
+priv fn Worker.on_frame(mut w: Worker, mut r: Running, f: Frame) needs { World } fails { db.Error, Broken } {
+    match f.kind {
+        OUTCOME => {
+            let answer = w.store_outcome(mut r, f.body)?
+            if !(answer is .Null) { w.answer(answer) }
+        }
+        RETRY => {
+            let answer = w.make_retry(r, number_of(f.body, "delay")?.value)
+            w.child.channel.send(STORED, answer)
+            w.child.channel.flush()
+        }
+        DONE => {
+            w.child.recycling = flag_of(f.body, "recycle")?
+            r.reported = true
+            // A fork child's job ends with its exit.
+            if !w.set.fork { r.ended = .Some(int_of(f.body, "exit")?) }
+        }
+        _ => fail Broken { reason: "an unexpected frame ${f.kind}" }
+    }
+}
+
+/// Answers `outcome`.
+priv fn Worker.answer(mut w: Worker, answer: db.Json) needs { World } {
+    w.child.channel.send(STORED, answer)
+    // Now: a beat or a lease renewal may come before the next turn, and wait for the database.
+    w.child.channel.flush()
+}
+
+// --- storing ---
+
+priv fn fence_of(job: store.Job) -> store.Fence {
+    store.Fence { version: .Some(job.version), attempt: match job.attempt { .Some(a) => .Some(a.clone()), .None => .None } }
+}
+
+/// Stores what the child reports and says what became of it; `.Null` when it has told the child. A lost connection is waited out, the
+/// outcome is kept. Python runs no callback when the connection of the child is lost (DONE-8): the
+/// child says so. That the parent's own is lost means nothing, unless no new one can be had: then
+/// the child of Python could not have stored it either. Fails only when it had to be given up.
+priv fn Worker.store_outcome(mut w: Worker, mut r: Running, body: db.Json) -> db.Json needs { World } fails { db.Error, Broken } {
+    let ok = flag_of(body, "ok")?
+    let will_retry = !ok && flag_of(body, "will_retry")?
+    let output = if ok { text_of(body, "output")? } else { text_of(body, "error")? }
+    let traceback = if ok { "" } else { text_of(body, "traceback")? }
+    let reason = if will_retry { store.pending_reason("") } else { "" }
+    let id = r.job.id
+    let kept = given(body, "connection_lost") && flag_of(body, "connection_lost")?
+    if kept { w.log(WARNING, "Job $id: the child lost its DB connection while recording its outcome; the worker keeps it") }
+    let renewed = false
+    let attempt: i64 = 0
+    while true {
+        let reached = false
+        let done = try {
+            w.connected()?
+            reached = true
+            if ok {
+                store.mark_job_success(mut w.db, id, output, fence_of(r.job))?
+            } else {
+                store.mark_job_failed(mut w.db, id, output, traceback, reason, fence_of(r.job))?
+            }
+        } catch {
+            e => {
+                w.collect()
+                if !e.is_connection_lost() { return rejection(e, w.set.django, w.db.take_refused()) }
+                if reached && !renewed {
+                    renewed = true
+                    w.lost = .Some(e.clone())
+                    continue
+                }
+                if !kept { w.log(WARNING, "Job $id: DB connection lost while recording its outcome (${e.message}); the worker keeps it") }
+                kept = true
+                w.again(mut attempt, e, "persisting job $id")?
+                continue
+            }
+        }
+        w.collect()
+        match move done {
+            .Fenced(why) => {
+                if kept { w.log(WARNING, "Job $id was superseded before its outcome could be recorded — discarding it: $why") }
+                return .Object([entry("result", text("fenced")), entry("error", text(why))])
+            }
+            .Missing => {
+                r.recorded = .Some(ok)
+                return stored(.None, kept, w.set.django)
+            }
+            .Done(row) => {
+                if ok && row.parent_job_id is .Some(_) { w.cascade(id) }
+                r.recorded = .Some(ok)
+                let answer = stored(.Some(row.clone()), kept, w.set.django)
+                if kept {
+                    // First: a child that finds its parent dead sends the webhook, even a second time.
+                    w.answer(answer)
+                    answer = .Null
+                }
+                // Storing sends the webhook, and here the parent of Python stores, not the child.
+                if kept && w.set.django && (row.webhook_url ?? "") != "" { w.deliver(id, if ok { "success" } else { "failure" }) }
+                if will_retry {
+                    if kept {
+                        let delay: Option<f64> = if given(body, "delay") { .Some(number_of(body, "delay")?.value) } else { .None }
+                        w.retry_kept(row, delay)?
+                    } else { r.failed = .Some(row) }
+                }
+                if kept { w.log(INFO, "Job $id: outcome persisted by the worker parent (${if ok { "success" } else { "failed" }}; callbacks not run)") }
+                return answer
+            }
+        }
+    }
+    .Null
+}
+
+priv fn stored(row: Option<store.Job>, kept: bool, django: bool) -> db.Json {
+    let shown: db.Json = match row { .Some(j) => row_of(j, django), .None => .Null }
+    .Object([entry("result", text("stored")), entry("row", shown), entry("callbacks", .Bool(!kept))])
+}
+
+/// The retry of an outcome the parent stored alone. The marker stays if this fails: the sweep makes it.
+priv fn Worker.retry_kept(mut w: Worker, row: store.Job, delay: Option<f64>) needs { World } fails { db.Error } {
+    let attempt: i64 = 0
+    while true {
+        try {
+            w.connected()?
+            let _ = store.retry_job(mut w.db, row, store.RetryShape { countdown: delay })?
+            w.collect()
+            return
+        } catch {
+            e => {
+                w.collect()
+                if !e.is_connection_lost() {
+                    w.log(ERROR, "Failed to retry job ${row.id}: ${e.message}")
+                    return
+                }
+                w.again(mut attempt, e, "retrying job ${row.id}")?
+            }
+        }
+    }
+}
+
+/// Answers `retry`: makes the retry of the failure just stored. That the parent's connection is
+/// lost means nothing (Python's child makes it through its own), unless no new one can be had.
+priv fn Worker.make_retry(mut w: Worker, r: Running, delay: f64) -> db.Json needs { World } {
+    let .Some(row) = r.failed else {
+        return .Object([entry("result", text("rejected")), entry("error", text("no failure to retry")), entry("error_type", text("RuntimeError"))])
+    }
+    let renewed = false
+    while true {
+        let reached = false
+        let answer = try {
+            w.connected()?
+            reached = true
+            let made = store.retry_job(mut w.db, row, store.RetryShape { countdown: .Some(delay), told: true })?
+            db.Json.Object([
+                entry("result", text("stored")), entry("retry_id", int(made.id)), entry("created_at", time(made.created_at)),
+                // At the second try, one that exists is that of the first, whose COMMIT got no answer.
+                entry("existed", .Bool(made.existed && !renewed)), entry("staged", .Bool(made.staged)),
+            ])
+        } catch {
+            e => {
+                w.noted(e)
+                if reached && !renewed && e.is_connection_lost() {
+                    w.collect()
+                    renewed = true
+                    continue
+                }
+                rejection(e, w.set.django, w.db.take_refused())
+            }
+        }
+        w.collect()
+        return answer
+    }
+    .Null
+}
+
+/// A retry that succeeded makes its live ancestors succeed (DONE-5). Python passes no failure up.
+priv fn Worker.cascade(mut w: Worker, id: i64) needs { World } {
+    try { store.cascade_ancestor_status(mut w.db, id, "success")? } catch {
+        e => {
+            w.noted(e)
+            w.log(WARNING, "Failed to cascade success for job $id: ${e.message}")
+        }
+    }
+    w.collect()
+}
+
+/// `rejected`: the exception Python would have raised, by its name in a traceback.
+/// Standalone, SQLAlchemy's text quotes the statement and its values: the child makes it of `statement`.
+priv fn rejection(e: db.Error, django: bool, refused: Option<store.Refused>) -> db.Json {
+    let name = match e.kind {
+        .Constraint(_) => "IntegrityError"
+        .Value => "DataError"
+        .Other if e.code.starts_with("22") => "DataError"
+        .Other if e.code.starts_with("42") => "ProgrammingError"
+        .Usage => "ProgrammingError"
+        .RolledBack => "InternalError"
+        _ => "OperationalError"
+    }
+    let driver = if e.engine is .Postgres { "psycopg" } else { "sqlite3" }
+    let cause = entry("cause", .Object([entry("type", text("$driver.$name")), entry("text", text(e.message))]))
+    let shown = if django { e.message.clone() } else { "($driver.$name) ${e.message}" }
+    .Object([
+        entry("result", text("rejected")), entry("error", text(shown)),
+        entry("error_type", text("${if django { "django.db.utils" } else { "sqlalchemy.exc" }}.$name")), move cause,
+        entry("code", text(e.code)), entry("statement", match refused { .Some(r) => quoted(r), .None => .Null }),
+    ])
+}
+
+priv fn quoted(r: store.Refused) -> db.Json {
+    let rows: Vec<db.Json> = []
+    for row in r.rows { rows.push(pairs(row)) }
+    .Object([entry("query", text(r.query)), entry("params", pairs(r.params)), entry("rows", .List(rows))])
+}
+
+priv fn pairs(values: Vec<(str, db.Value)>) -> db.Json {
+    let out: Vec<db.Json> = []
+    for (name, value) in values { out.push(.List([text(name), plain(value)])) }
+    .List(out)
+}
+
+priv fn plain(value: db.Value) -> db.Json {
+    match value {
+        .Int(n) => int(n)
+        .Float(x) => .Float(x)
+        .Text(t) | .Json(t) => text(t)
+        .Bool(b) => .Bool(b)
+        .Time(t) => time(t)
+        .Uuid(u) => text(u.text())
+        .Null | .Bytes(_) | .Local(_) => .Null
+    }
+}
+
+/// The parent itself fails the job; only the attempt fences it, as today. Never raises.
+priv fn Worker.fail_job(mut w: Worker, r: Running, error: str, traceback: str, trouble: str) needs { World } {
+    let id = r.job.id
+    let attempt: Option<store.Attempt> = match r.job.attempt { .Some(a) => .Some(a.clone()), .None => .None }
+    let done = try {
+        w.connected()?
+        store.mark_job_failed(mut w.db, id, error, traceback, "", store.Fence { attempt })?
+    } catch {
+        e => {
+            w.noted(e)
+            w.collect()
+            w.log(ERROR, "$trouble: ${e.message}")
+            return
+        }
+    }
+    w.collect()
+    match done {
+        .Fenced(why) => w.log(ERROR, "$trouble: $why")
+        .Done(row) if w.set.django && (row.webhook_url ?? "") != "" => w.deliver(id, "failure")
+        _ => ()
+    }
+}
+
+// --- without an outcome ---
+
+/// The child ended, or gave up, and recorded nothing: PROTOCOL section 8.
+priv fn Worker.settle(mut w: Worker, mut r: Running) -> bool needs { World } fails { db.Error } {
+    let id = r.job.id
+    let code = r.ended ?? 1
+    let attempt: i64 = 0
+    let resets: i64 = 0
+    let row: Option<store.Job> = .None
+    while true {
+        try {
+            w.connected()?
+            row = store.get_job_by_id(mut w.db, id)?
+            break
+        } catch {
+            e => {
+                if e.is_connection_lost() { w.again(mut attempt, e, "reading job $id result")? } else {
+                    if resets > 0 { fail e }
+                    resets += 1
+                    w.log(WARNING, "Reading job $id result failed (${e.message}); reconnecting")
+                    w.stale = true
+                }
+            }
+        }
+    }
+    if row is .Some(j) {
+        if j.status == "success" { return true }
+        if j.status == "failed" || j.status == "archived" { return false }
+    }
+    // The child was done with the job and discarded its result: another worker has the job (#78).
+    if code == 0 && r.reported { return true }
+    // `recover_crashed`. A signal shows as status 1 (B5).
+    let (policy, _) = w.policy(r.job.task_path)
+    let error = "Child process exited with status $code"
+    try {
+        w.connected()?
+        let abandoned = store.count_abandoned_attempts(mut w.db, id)?
+        let action = store.crash_recovery_action(policy, true, abandoned, store.retry_covers_crash(w.db, r.job))
+        if action == .Requeue {
+            if store.release_job(mut w.db, id, r.job.attempt.clone())? { w.log_as(CRASH, WARNING, "Requeued job $id after a crash: $error") }
+            else { w.log_as(CRASH, WARNING, "Crashed job $id was recovered already") }
+        } else { w.fail_crashed(r, error, "Child PID ${r.job.child_pid ?? 0} exited abnormally", action == .Retry)? }
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(ERROR, "Failed to recover crashed job $id: ${e.message}")
+        }
+    }
+    w.collect()
+    false
+}
+
+/// Fails a crashed job, and makes its retry if RETRY_ON_CRASH gives it one (#98).
+priv fn Worker.fail_crashed(mut w: Worker, r: Running, error: str, traceback: str, retry: bool) needs { World } fails { db.Error } {
+    let id = r.job.id
+    let reason = if retry { store.pending_reason("") } else { "" }
+    w.connected()?
+    let done = store.mark_job_failed(mut w.db, id, error, traceback, reason, store.Fence { attempt: r.job.attempt.clone() })?
+    w.collect()
+    match done {
+        .Fenced(_) => {
+            w.log_as(CRASH, WARNING, "Crashed job $id was recovered already")
+            return
+        }
+        .Done(row) if w.set.django && (row.webhook_url ?? "") != "" => w.deliver(id, "failure")
+        _ => ()
+    }
+    if retry { w.retry_crashed(id, r.job.task_path) }
+}
+
+/// The retry of a crash that is stored. Never fails: the sweep of lost retries finds the marker.
+pub fn Worker.retry_crashed(mut w: Worker, id: i64, task_path: str) needs { World } {
+    let (_, shape) = w.policy(task_path)
+    try {
+        w.connected()?
+        store.retry_crashed(mut w.db, id, shape)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log_as(CRASH, ERROR, "Failed to create the retry of crashed job $id: ${e.message}")
+        }
+    }
+    w.collect()
+}

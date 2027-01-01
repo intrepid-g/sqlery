@@ -241,6 +241,8 @@
       <button class="primary" onclick="refreshAll()">Refresh <span class="kbd">r</span></button>
     </div>
   </header>
+  <section id="engine-alarms" data-url="{{ request.scope.get('root_path', '') }}/api/engine"
+             data-reset-url="{{ request.scope.get('root_path', '') }}/api/engine/reset"></section>
 
   <!-- Full-Lifecycle Pipeline Strip (clickable to jump to Job Explorer tab) -->
   <section class="pipeline" id="pipeline">
@@ -387,8 +389,8 @@
       <h2><span>Workers</span></h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Worker</th><th>Status</th><th>Active</th><th>Processed</th><th>Host / PID</th></tr></thead>
-          <tbody id="workers-body"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+          <thead><tr><th>Worker</th><th>Status</th><th>Engine</th><th>Active</th><th>Processed</th><th>Host / PID</th></tr></thead>
+          <tbody id="workers-body"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -632,10 +634,11 @@
       <tr>
         <td class="mono" title="${esc(w.id)}">${esc(String(w.id).slice(0, 14))}</td>
         <td><span class="badge ${w.is_dead ? 'clogged' : (w.active_count ? 'running' : 'healthy')}">${esc(w.status)}</span></td>
+        <td data-engine-of="${esc(w.id)}">${esc(window.sqleryEngineLabel ? window.sqleryEngineLabel(w.id) : "-")}</td>
         <td>${w.active_count ?? 0}${w.current_job ? ` <a href="#" class="mono" style="color:var(--blue)" onclick="event.preventDefault();openInspector('${esc(w.current_job)}')">#${esc(String(w.current_job).slice(0,8))}</a>` : ''}</td>
         <td>${w.jobs_processed ?? 0}</td>
         <td class="mono" style="color:var(--muted)">${esc(w.host || 'local')}${w.pid ? ':' + esc(w.pid) : ''}</td>
-      </tr>`).join("") : '<tr><td colspan="5" class="empty">No workers detected</td></tr>';
+      </tr>`).join("") : '<tr><td colspan="6" class="empty">No workers detected</td></tr>';
     setHtmlIfChanged("workers", wBody, wHtml);
 
     // Scheduled & Solar Tasks
@@ -1015,5 +1018,6 @@
 
   Promise.all([fetchSnapshot(), fetchJobs()]).then(startStream);
 </script>
+<script src="{{ request.scope.get('root_path', '') }}/engine-alarms.js"></script>
 </body>
 </html>

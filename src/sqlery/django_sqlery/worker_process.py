@@ -18,6 +18,7 @@ from sqlery.django_sqlery import timezone
 
 from sqlery.core.worker import TaskExecutor
 from sqlery.core.claiming import claim_next_job_with_queue_priority, release_job
+from sqlery.core.utils import storable_result
 from sqlery.compat import get_backend
 from sqlery.contract import worker as worker_contract
 from .worker_registry import register_worker, unregister_worker, update_heartbeat
@@ -104,7 +105,7 @@ def run_worker():
                         worker,
                         job,
                         status="success",
-                        output=str(result) if result else ""
+                        output=storable_result(str(result)) if result else ""
                     )
 
                     # print(f"Worker {worker.id.hex[:8]}: Job {job.id} completed successfully")

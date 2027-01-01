@@ -1,0 +1,11 @@
+{
+  "type": "outcome",
+  "code": 33,
+  "from": "child",
+  "to": "parent",
+  "body": {
+    "ok": true,
+    "output": "{\"receipt\": 7}",
+    "seconds": 0.5
+  }
+}

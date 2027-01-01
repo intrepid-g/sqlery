@@ -1,0 +1,97 @@
+{
+  "type": "config",
+  "code": 3,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "mode": "django",
+    "node_id": "web-1",
+    "database": {
+      "engine": "postgresql",
+      "conninfo": "dbname=shop user=shop password='not a real one' host=db sslmode=require client_encoding=UTF8",
+      "listen_conninfo": "dbname=shop user=shop password='not a real one' host=db",
+      "path": null,
+      "uri": false,
+      "busy_ms": 5000,
+      "setup": [
+        "SET lock_timeout = '10000'",
+        "SET statement_timeout = '30000'",
+        "SET idle_in_transaction_session_timeout = '60000'"
+      ],
+      "transaction_mode": null,
+      "session_zone": "UTC"
+    },
+    "times": {
+      "kind": "aware",
+      "zone": "UTC",
+      "tzpath": [
+        "/usr/share/zoneinfo"
+      ],
+      "tzdata": null
+    },
+    "log_levels": {
+      "sqlery.core.worker": 20
+    },
+    "settings": {
+      "QUEUES": [
+        "default",
+        "mail"
+      ],
+      "WORKER_POLL_INTERVAL": 5,
+      "WORKER_HEARTBEAT_INTERVAL": 5,
+      "WORKER_ALIVE_TIMEOUT": 30,
+      "WORKER_ALIVE_TIMEOUT_SWEEP": 30,
+      "WORKER_POOL": "prefork",
+      "WORKER_MAX_TASKS_PER_CHILD": null,
+      "WORKER_MAX_MEMORY_PER_CHILD": null,
+      "WORKER_DB_REUSE_MAX": 100,
+      "DEFAULT_TIMEOUT_SECONDS": 600,
+      "DEFAULT_TIMEOUT_SECONDS_LOCK": 600,
+      "REVOKE_POLL_INTERVAL": 2.0,
+      "RETRY_BACKOFF_MAX": null,
+      "RETRY_JITTER": false,
+      "RETRY_ON_CRASH": false,
+      "RETRY_RECOVERY_INTERVAL": 30.0,
+      "ALLOWED_TASK_MODULES": [
+        "shop"
+      ],
+      "TAG_CONCURRENCY_LIMITS": [
+        [
+          "billing",
+          2
+        ]
+      ],
+      "TAG_RATE_LIMITS": [
+        [
+          "mail",
+          "60/m"
+        ]
+      ],
+      "ENABLE_REGISTRIES": true,
+      "SQLERY_PG_NOTIFY": true,
+      "SQLERY_PG_NOTIFY_ENQUEUE": true,
+      "SCHEDULER_RECHECK_INTERVAL": 10.0,
+      "SCHEDULER_JITTER_SECONDS": 0.0,
+      "READY_QUEUE_SWEEP_INTERVAL": 60.0,
+      "READY_QUEUE_SWEEP_TIMEOUT": 10.0,
+      "READY_ROTATION_ENABLED": false,
+      "READY_ROTATION_INTERVAL": 60.0,
+      "READY_ROTATION_DRAIN_BATCH": 1000,
+      "HISTORY_SETTLE_GRACE_SECONDS": 60.0,
+      "PARTITION_MAINTENANCE_ENABLED": true,
+      "PARTITION_MAINTENANCE_INTERVAL_MINUTES": 5,
+      "SQLERY_PARTITION_INTERVAL": "1 day",
+      "SQLERY_PARTITION_PREMAKE": 7,
+      "SQLERY_PARTITION_RETENTION": "30 days",
+      "SQLERY_LIVE_PARTITION_INTERVAL": "1 hour",
+      "SQLERY_LIVE_PARTITION_GRACE": "1 hour",
+      "SQLERY_PARTITION_ARCHIVE_HOOK": {
+        "$python": true
+      },
+      "SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS": 1,
+      "DB_RECONNECT_BACKOFF_BASE": 0.5,
+      "DB_RECONNECT_BACKOFF_MAX": 30.0,
+      "UNICODE": 16
+    }
+  }
+}

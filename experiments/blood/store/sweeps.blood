@@ -1,0 +1,324 @@
+/// Repairs the leader makes: the ready queue, stranded rows, jobs whose worker is gone.
+namespace store
+
+priv const LIMIT: i64 = 200
+
+// ---- the ready queue ---------------------------------------------------------------------------
+
+/// `Scheduler.maintain_ready_queue` after its throttle. A failure rolls the sweep back.
+pub fn maintain_ready_queue(mut s: Store, queues: [str], after_job_id: i64) -> Repair needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    s.enter()?
+    errdefer s.abort()
+    let done = repair(mut s, queues, after_job_id)?
+    s.leave()?
+    done
+}
+
+priv fn repair(mut s: Store, queues: [str], after_job_id: i64) -> Repair needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let out = Repair { restored: 0, dropped: 0, rechecked: 0, settled: settle_strays(mut s), cursor: 0 }
+    let bounded = postgres(s) && s.config.sweep_timeout > 0.0
+    let limit = "${(s.config.sweep_timeout * 1000.0).to_i64()}ms"
+    let previous = ""
+    if django(s) && bounded {
+        previous = q(mut s, "config.show_statement_timeout", [])?.text(0, 0)?
+        let _ = q(mut s, "config.set_statement_timeout", [("timeout", .Text(limit.clone()))])?
+    }
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        if !django(s) && bounded { let _ = q(mut s, "config.set_statement_timeout", [("timeout", .Text(limit.clone()))])? }
+        let params: Vec<(str, db.Value)> = [("limit", .Int(LIMIT))]
+        each_text("queues", queues, mut params)
+        let some = if queues.len() > 0 { ".in_queues" } else { "" }
+        // A running job has no entry on purpose: the query leaves it out.
+        let lost = jobs_of(q(mut s, "job.lost$some", params)?, s.times, .Live)?
+        if lost.len() > 0 { add_ready(mut s, lost, false)? }
+        out.restored = lost.len().to_i64()
+        let ghosts = q(mut s, "ready.ghosts$some", params)?
+        for i in 0..ghosts.len() {
+            let gone = delete_entry(mut s, int_of(ghosts, i, "slot")?, int_of(ghosts, i, "job_id")?)?
+            out.dropped += if django(s) { 1 } else { gone.to_i64() }
+        }
+        commit(mut s)?
+    }
+    if django(s) && bounded { let _ = q(mut s, "config.set_statement_timeout", [("timeout", .Text(previous))])? }
+    if out.restored > 0 && django(s) { note(mut s, .Warning, READY, "Restored ${out.restored} queued job(s) that had no ready entry") }
+    let page = q(mut s, "blocked.page", [("after_job_id", .Int(after_job_id)), ("limit", .Int(LIMIT))])?
+    for i in 0..page.len() {
+        let id = page.int(i, 0)?
+        recheck_quietly(mut s, id, page.time(i, 1, s.times)?)
+        out.cursor = id
+    }
+    if out.restored > 0 && !django(s) { note(mut s, .Warning, STANDALONE, "Restored ${out.restored} queued job(s) that had no ready entry") }
+    if django(s) { close_started_quietly(mut s) }
+    out.rechecked = page.len().to_i64()
+    if out.rechecked < LIMIT { out.cursor = 0 }
+    out
+}
+
+/// `registries.close_started`: a claim adds a `started` entry, and the end of the job costs no statement
+/// for it; here the entries whose attempt has ended get their end (#85).
+priv fn close_started_quietly(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    let depth = s.depth
+    if (try close_started(mut s)) is .Err(e) {
+        while s.depth > depth { undo(mut s) }
+        note(mut s, .Warning, "sqlery.django_sqlery.backend", "Closing ended 'started' registry entries failed\n${e.message}")
+    }
+}
+
+priv fn close_started(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let _ = q(mut s, "registry.close_started", [])?
+    commit(mut s)?
+}
+
+/// `settle_finished`: moves final rows stranded in the live table into history. Never fails.
+priv fn settle_strays(mut s: Store) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } {
+    let moved: i64 = 0
+    let depth = s.depth
+    if (try settle_page(mut s, mut moved)) is .Err(e) {
+        while s.depth > depth { undo(mut s) }
+        if django(s) { note(mut s, .Warning, "sqlery.django_sqlery.history", "settle_finished failed\n${e.message}") }
+        else { note(mut s, .Warning, STANDALONE, "settle_finished_jobs failed\n${e.message}") }
+    }
+    moved
+}
+
+priv fn settle_page(mut s: Store, mut moved: i64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let cutoff = later(db.Timestamp.now(), -s.config.settle_grace)
+    let strays = jobs_of(q(mut s, "job.stray_terminal", [("cutoff", .Time(cutoff)), ("limit", .Int(LIMIT))])?, s.times, .Live)?
+    for job in strays {
+        // Its webhook is still being delivered; whoever does that settles it.
+        if wants_webhook(job) && (job.webhook_status ?? "") == "pending" && (job.webhook_retries ?? 0) < (job.webhook_max_retries ?? 0) { continue }
+        let retried = q(mut s, "any_job.has_retry", [("job_id", .Int(job.id))])?.len() > 0
+        let status = if job.status == "failed" && retried { "archived" } else { job.status.clone() }
+        if retry_pending(job.termination_reason) { continue }
+        begin(mut s)?
+        errdefer undo(mut s)
+        let ok = settle_as(mut s, job.id, job.created_at, job.status, status, settled_reason(job.termination_reason))?
+        commit(mut s)?
+        if ok {
+            moved += 1
+            release_dependents_quietly(mut s, job.id, job.parent_job_id)
+        }
+    }
+}
+
+// ---- jobs whose worker is gone -----------------------------------------------------------------
+
+/// `_fail_zombie_running_jobs` up to its verdicts, as the worker's own maintenance asks: with
+/// `concurrent_workers`, so what a worker says it is doing is not held against its other jobs.
+pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let now = db.Timestamp.now()
+    let params: Vec<(str, db.Value)> = []
+    each_text("queues", queues, mut params)
+    let some = if queues.len() > 0 { ".in_queues" } else { "" }
+    let ids: Vec<i64> = []
+    let paths: Vec<str> = []
+    let attempts: Vec<Attempt> = []
+    let budgets: Vec<bool> = []
+    if django(s) {
+        let jobs = jobs_of(q(mut s, "job.running$some", params)?, s.times, .Live)?
+        if jobs.len() == 0 { return [] }
+        let of: Vec<(str, db.Value)> = []
+        for j in jobs { of.push(("job_ids", .Int(j.id))) }
+        let rows = q(mut s, "attempt.open_of_jobs.ordered", of)?
+        let open: Vec<Attempt> = []
+        for i in 0..rows.len() { open.push(attempt_of(rows, i, s.times)?) }
+        for j in jobs {
+            // The newest attempt of a job counts; one without any has finished since.
+            let last: Option<Attempt> = .None
+            for a in open { if a.job_id == j.id { last = .Some(a.clone()) } }
+            if last is .Some(a) { ids.push(j.id); paths.push(j.task_path.clone()); attempts.push(a.clone()); budgets.push(retry_budget_left(j)) }
+        }
+    } else {
+        let rows = q(mut s, "job.running_owners$some", params)?
+        for i in 0..rows.len() {
+            let id = int_of(rows, i, "job_id")?
+            let a = Attempt {
+                id: int_of(rows, i, "attempt_id")?, token: text_of(rows, i, "token")?, job_id: id, claimed_at: time_of(rows, i, "claimed_at", s.times)?, worker_id: maybe_uuid(rows, i, "worker_id")?,
+                worker_pid: maybe_int(rows, i, "worker_pid")?, child_pid: .None,
+            }
+            let known = false
+            for k in 0..ids.len() { if ids[k] == id { attempts[k] = a.clone(); known = true } }
+            if !known {
+                ids.push(id)
+                paths.push(text_of(rows, i, "task_path")?)
+                attempts.push(a)
+                let most = maybe_int(rows, i, "max_retries")? ?? 0
+                budgets.push(most > 0 && (maybe_int(rows, i, "retry_count")? ?? 0) < most)
+            }
+        }
+        if ids.len() == 0 { return [] }
+    }
+    let of: Vec<(str, db.Value)> = []
+    each("job_ids", ids, mut of)
+    let counts = q(mut s, "attempt.abandoned_counts", of)?
+    let keys: Vec<std.Uuid> = []
+    for a in attempts { if a.worker_id is .Some(w) { if !keys.contains(w) { keys.push(w) } } }
+    let workers: Vec<WorkerRow> = []
+    if keys.len() > 0 {
+        let wanted: Vec<(str, db.Value)> = []
+        for w in keys { wanted.push(("worker_ids", .Uuid(w))) }
+        let rows = q(mut s, "worker.by_ids", wanted)?
+        for i in 0..rows.len() { workers.push(worker_of(rows, i, s.times)?) }
+    }
+    let out: Vec<Zombie> = []
+    for k in 0..ids.len() {
+        let a = attempts[k].clone()
+        let owner: Option<WorkerRow> = .None
+        if a.worker_id is .Some(id) { for w in workers { if w.id == id { owner = .Some(w.clone()) } } }
+        let .Some(reason) = zombie_verdict(s, a, owner, now) else { continue }
+        let abandoned: i64 = 0
+        for i in 0..counts.len() { if counts.int(i, 0)? == ids[k] { abandoned = counts.int(i, 1)? } }
+        out.push(Zombie { job_id: ids[k], task_path: paths[k].clone(), reason, abandoned_attempts: abandoned, attempt: a, has_budget: budgets[k] })
+    }
+    out
+}
+
+/// Clauses ZS-1, 2, 3 and 5; ZS-4 does not apply to workers with several jobs. The first that holds wins.
+/// So a row that still names the job before a claim (#102, ZS-4a) cannot mislead this sweep: it never
+/// looks at `current_job_id`. Only the daemon does, which is Python.
+priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.Timestamp) -> Option<str> needs { db.Native } {
+    let .Some(w) = owner else {
+        if a.claimed_at.us >= later(now, -s.config.alive_timeout).us { return .None }
+        return .Some("Running job has no worker assigned")
+    }
+    let pid = a.worker_pid ?? 0
+    // Only the node that owns a PID can look for it.
+    if pid != 0 && w.node_id == s.config.node_id && !db.process_exists(pid) { return .Some("Worker PID $pid no longer exists on ${w.node_id}") }
+    if w.status == "dead" { return .Some("Assigned worker ${friendly(w.id)} is dead") }
+    let threshold = s.config.alive_timeout * 3.0
+    if w.last_heartbeat.us < later(now, -threshold).us {
+        let age = (now.us - w.last_heartbeat.us) / 1_000_000
+        let shown = if s.config.alive_timeout_is_int { "${threshold.to_i64()}" } else { db.float_text(threshold) }
+        return .Some("Worker ${friendly(w.id)} heartbeat stale (${age}s old, threshold ${shown}s)")
+    }
+    .None
+}
+
+/// The line of a zombie that was failed.
+pub fn zombie_failed(mut s: Store, zombie: Zombie) { note(mut s, .Info, "sqlery.core.daemon", "Failed zombie running job #${zombie.job_id}: ${zombie.reason}") }
+
+/// Requeues or fails a zombie.
+pub fn recover_zombie(mut s: Store, zombie: Zombie, policy: CrashPolicy) -> Recovery needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let id = zombie.job_id
+    let depth = s.depth
+    let action = crash_recovery_action(policy, false, zombie.abandoned_attempts, s.config.retry_on_crash && zombie.has_budget)
+    if action == .Requeue {
+        match move (try release_job(mut s, id, .Some(zombie.attempt.clone()))) {
+            .Ok(true) => {
+                note(mut s, .Info, "sqlery.core.daemon", "Requeued zombie running job #$id (crash ${zombie.abandoned_attempts + 1}): ${zombie.reason}")
+                .Recovered
+            }
+            .Ok(false) => .Left
+            .Err(e) => {
+                while s.depth > depth { undo(mut s) }
+                note(mut s, .Error, "sqlery.core.daemon", "Failed to requeue zombie job #$id: ${e.message}")
+                .Left
+            }
+        }
+    } else {
+        let retry = action == .Retry
+        match move (try fail_zombie(mut s, zombie, retry)) {
+            .Ok(true) => {
+                if retry { return .RetryDue }
+                zombie_failed(mut s, zombie)
+                .Recovered
+            }
+            .Ok(false) => .Left
+            .Err(e) => {
+                while s.depth > depth { undo(mut s) }
+                note(mut s, .Error, "sqlery.core.daemon", "Failed to mark zombie job #$id: ${e.message}")
+                .Left
+            }
+        }
+    }
+}
+
+/// `fail_zombie_job`: closing the open attempt decides between this, a completion and a requeue.
+/// With `retry` the caller creates its retry next, so the failure is not final yet.
+priv fn fail_zombie(mut s: Store, zombie: Zombie, retry: bool) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let (job_id, reason) = (zombie.job_id, zombie.reason.clone())
+    let seen: Option<Attempt> = .Some(zombie.attempt.clone())
+    let why = if retry { pending_reason("zombie_job") } else { "zombie_job" }
+    if django(s) {
+        let .Some(found) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { return false }
+        if found.status != "queued" { return false }
+        let .Some(attempt) = open_attempt(mut s, job_id)? else { return false }
+        let job = found.clone()
+        show_running(mut job, attempt)
+        begin(mut s)?
+        errdefer undo(mut s)
+        if !abandon(mut s, job_id, seen)? { commit(mut s)?; return false }
+        if django_failure(mut s, move job, reason, "", why, .None, Waiting { idle_only: false, deliver: true })? is .Fenced(text) { fail wrong(text.clone()) }
+        commit(mut s)?
+        return true
+    }
+    let parent: Option<i64> = .None
+    {
+        begin(mut s)?
+        errdefer undo(mut s)
+        let .Some(job) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { undo(mut s); return false }
+        if job.status != "queued" { undo(mut s); return false }
+        let .Some(a) = open_attempt(mut s, job_id)? else { undo(mut s); return false }
+        if !abandon(mut s, job_id, seen)? { undo(mut s); return false }
+        parent = job.parent_job_id
+        let finished = db.Timestamp.now()
+        let duration: Option<f64> = .Some(seconds(a.claimed_at, finished))
+        let params: Vec<(str, db.Value)> = [
+            ("job_id", .Int(job_id)), ("created_at", .Time(job.created_at)), ("status", .Text("failed")), ("finished_at", .Time(finished)),
+            ("duration_seconds", or_null_float(duration)), ("error", .Text(reason.clone())), ("traceback", .Text("")), ("termination_reason", .Text(why.clone())),
+            ("runs", .Json(record_run(s, job, .Some(a.claimed_at), false, finished, "failed", duration, "", reason))),
+        ]
+        if retry {
+            // It stays in the live table until its retry exists, and nobody who waits for it is told yet.
+            attempt_values(with_known_worker(mut s, a)?, mut params)
+            let _ = q(mut s, "job.fail_in_place", params)?
+            commit(mut s)?
+            return true
+        }
+        let done = finish_in(mut s, job_id, moving(".zombie", "zombie"), params, "failed")?
+        if !done { undo(mut s); return false }
+        commit(mut s)?
+    }
+    release_dependents_quietly(mut s, job_id, parent)
+    true
+}
+
+// ---- names -------------------------------------------------------------------------------------
+
+priv const ADJECTIVES: str = "agile amber ancient autumn bold brave bright brisk calm clever crisp daring dawn deep eager fancy fast fierce firm frosty gentle golden grand green happy hardy honest icy iron keen kind lively lucky mighty misty modern noble odd plain proud quick quiet rapid red rich rocky royal rugged sharp silent silver smart solid spring steady stone stormy strong swift tall tough true urban vast vivid warm wild wise young zesty"
+priv const PROFESSIONS: str = "builder carpenter mason plumber electrician welder blacksmith roofer painter tiler mechanic locksmith cooper fletcher tanner chandler weaver miller brewer dyer potter scribe smith cartwright wheelwright armorer farmer miner logger fisher bricklayer glazier ironworker shipwright architect planner forger maker craftsman artisan founder constructor"
+
+/// `uuid_to_friendly`: the name people know a worker by.
+pub fn friendly(id: std.Uuid) -> str {
+    let rest: Vec<u32> = []
+    let hex = std.bytes.of_str(id.text().replace("-", ""))
+    for i in 0..hex.len() / 2 { rest.push((nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1])).to_u32()) }
+    let first = pick(ADJECTIVES, mut rest)
+    let second = pick(ADJECTIVES, mut rest)
+    let trade = pick(PROFESSIONS, mut rest)
+    let digit = divide(mut rest, 10)
+    "$first-$second-$trade-$digit${pick("a b c d e f", mut rest)}"
+}
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+priv fn pick(words: str, mut rest: Vec<u32>) -> str {
+    let list: Vec<str> = []
+    for w in words.split(" ") { list.push(w.clone()) }
+    list[divide(mut rest, list.len().to_u32()).to_u64()].clone()
+}
+
+/// Divides a big-endian number of bytes in place; the remainder.
+priv fn divide(mut number: Vec<u32>, by: u32) -> u32 {
+    let left: u32 = 0
+    for i in 0..number.len() {
+        let here = left << 8 | number[i]
+        number[i] = here / by
+        left = here % by
+    }
+    left
+}

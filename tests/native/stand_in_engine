@@ -1,0 +1,5 @@
+#!/bin/sh
+# Where the native binary goes: starts stand_in.py with the interpreter of the project, the first
+# string of SQLERY_ENGINE_HOST_ARGV.
+python=$(printf %s "$SQLERY_ENGINE_HOST_ARGV" | sed 's/^\["\([^"]*\)".*/\1/')
+exec "$python" "$(dirname "$(readlink -f "$0")")/stand_in.py"

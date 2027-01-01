@@ -1,0 +1,32 @@
+/// The system calls the supervisor needs, and nothing else of the C library.
+namespace engine
+
+pub extern service Sys {
+    fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
+    fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
+    fn close(fd: i32) -> i32 = "close"
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write"
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    /// Each entry is a `struct pollfd`: the descriptor, then `events` and `revents` above bit 32 and 48.
+    fn poll(mut fds: [u64], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn signalfd(fd: i32, @ptr mask: [u64], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
+    fn current_mask(how: i32, set: u64, @ptr mut old: [u64]) -> i32 fails { std.os.Errno } = "sigprocmask"
+    fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
+    fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    /// `memmove` of nothing gives its first argument back: the address of a buffer.
+    fn address(@ptr buffer: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    fn address_of(@ptr buffer: [u64], from: u64, bytes: u64) -> u64 = "memmove"
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn getpid() -> i32 = "getpid"
+    fn syscall(n: i64, ...a: i64, b: i64, c: i64, d: i64) -> i64 fails { std.os.Errno } = "syscall"
+    fn actions_init(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init"
+    fn actions_destroy(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
+    fn actions_dup2(@ptr mut a: [u64], from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    fn attr_init(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_init"
+    fn attr_destroy(@ptr mut a: [u64]) -> i32 = "posix_spawnattr_destroy"
+    fn attr_mask(@ptr mut a: [u64], @ptr mask: [u64]) -> i32 = "posix_spawnattr_setsigmask"
+    fn attr_flags(@ptr mut a: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags"
+    fn spawn(mut pid: i32, path: std.ffi.CStr, @ptr actions: [u64], @ptr attr: [u64], @ptr argv: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp"
+}

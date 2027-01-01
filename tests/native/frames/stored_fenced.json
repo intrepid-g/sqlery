@@ -1,0 +1,10 @@
+{
+  "type": "stored",
+  "code": 34,
+  "from": "parent",
+  "to": "child",
+  "body": {
+    "result": "fenced",
+    "error": "Attempt 77 of job 814692263582544285 is no longer open (already finished or abandoned by recovery); completion rejected"
+  }
+}

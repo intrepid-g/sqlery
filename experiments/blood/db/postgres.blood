@@ -1,0 +1,314 @@
+/// The PostgreSQL driver: libpq, one blocking call per statement, everything in text format.
+namespace db
+
+priv const CONNECTION_BAD: i32 = 1
+priv const TRANSACTION_ACTIVE: i32 = 1
+priv const IDLE: i32 = 0
+priv const UTF8: i32 = 6
+
+/// libpq prints notices to stderr unless told otherwise; psycopg drops them, and so does this.
+priv fn ignore_notice(_arg: u64, _message: u64) {}
+
+/// The passwords in `dsn`, so that they can be kept out of messages; `.None` when it cannot be read.
+priv fn secrets_of(dsn: str) -> Option<Vec<str>> needs { Native } {
+    provide { std.mem.Arena } {
+        let found: Vec<str> = [text_at(Memory.env(c"PGPASSWORD"))]
+        let text = std.ffi.CStr.from_str(dsn) catch { std.Malformed { .. } => return .None }
+        let error: u64 = 0
+        let options = Libpq.parse(text, mut error)
+        if error != 0 { Libpq.free(error) }
+        if options == 0 { return .None }
+        // PQconninfoOption: seven pointer-sized fields, the keyword first and the value fourth.
+        let at = options
+        while true {
+            let entry = bytes_at(at, 56)
+            let keyword = pointer(entry, 0)
+            if keyword == 0 { break }
+            let name = text_at(keyword)
+            if name == "password" || name == "sslpassword" || name == "oauth_client_secret" { found.push(text_at(pointer(entry, 24))) }
+            at += 56
+        }
+        Libpq.free_options(options)
+        .Some(found)
+    }
+}
+
+/// Whether a password with a bare `@` or `/` may have split the URI `dsn` in the wrong place, so
+/// that a piece of it is now the host or the database, and libpq's messages would repeat it.
+priv fn torn(dsn: str) -> bool {
+    if !dsn.starts_with("postgres://") && !dsn.starts_with("postgresql://") { return false }
+    let raw = std.bytes.of_str(dsn)
+    let start = std.bytes.find_byte(raw, 0, raw.len(), ':') + 3
+    let query = std.bytes.find_byte(raw, start, raw.len(), '?')
+    let slash = std.bytes.find_byte(raw, start, query, '/')
+    let at = std.bytes.find_byte(raw, start, query, '@')
+    at < query && (at > slash || std.bytes.find_byte(raw, at + 1, query, '@') < query)
+}
+
+priv fn pointer(raw: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { n = n | raw[at + i].to_u64() << i * 8 }
+    n
+}
+
+/// Opens a connection. libpq reads `dsn` itself, unchanged: a URI or `key=value` pairs.
+priv fn postgres_open(dsn: str) -> u64 needs { Native } fails { Error } {
+    let .Some(secrets) = secrets_of(dsn) else { fail failure(.Postgres, .Connect, "the connection string is not valid") }
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(dsn) catch { std.Malformed { .. } => fail failure(.Postgres, .Connect, "the connection string is not valid") }
+        // 130 seconds is psycopg's limit when neither the DSN nor PGCONNECT_TIMEOUT sets one. In
+        // this order the DSN wins.
+        let bare = Memory.env(c"PGCONNECT_TIMEOUT") != 0
+        let keywords: Vec<u64> = if bare { [c"dbname".as_ptr(), 0] } else { [c"connect_timeout".as_ptr(), c"dbname".as_ptr(), 0] }
+        let values: Vec<u64> = if bare { [text.as_ptr(), 0] } else { [c"130".as_ptr(), text.as_ptr(), 0] }
+        let conn = Libpq.connect(keywords, values, 1)
+        if conn == 0 { fail failure(.Postgres, .Connect, "out of memory") }
+        if Libpq.status(conn) != 0 {
+            let message = if torn(dsn) { "could not connect; write @ and / in the user name or password as %40 and %2F" } else { redact(text_at(Libpq.error(conn)).trim(), secrets) }
+            Libpq.finish(conn)
+            fail failure(.Postgres, .Connect, message)
+        }
+        let _ = Libpq.on_notice(conn, ignore_notice, 0)
+        // Blood text is UTF-8. Only a DSN or a database with another encoding costs this statement.
+        if Libpq.encoding(conn) != UTF8 && Libpq.set_encoding(conn, c"UTF8") != 0 {
+            let e = connection_error(conn)
+            Libpq.finish(conn)
+            fail e
+        }
+        conn
+    }
+}
+
+/// Gives the session Django's zone. As Django does, only when the server has another one.
+priv fn postgres_zone(conn: u64, options: Options) needs { Native } fails { Error } {
+    if options.times.clock is .Utc { return }
+    let name = options.times.zone.name
+    if text_at(Libpq.parameter(conn, c"TimeZone")) == name { return }
+    let _ = postgres_run(conn, "SELECT set_config('TimeZone', '${name.replace("'", "''")}', false)", [], .None, options)?
+}
+
+/// psycopg shows the server's text without the leading "ERROR:  ".
+priv fn without_severity(message: str) -> str {
+    let trimmed = message.trim()
+    let at = trimmed.find(":  ") catch { NotFound { .. } => return trimmed }
+    if at > 12 { return trimmed }
+    trimmed[at + 3..trimmed.len()].clone()
+}
+
+priv fn connection_error(conn: u64) -> Error needs { Native } {
+    let lost = Libpq.status(conn) == CONNECTION_BAD
+    failure(.Postgres, if lost { .ConnectionLost } else { .Other }, without_severity(text_at(Libpq.error(conn))))
+}
+
+/// The error in `result`, which is freed.
+priv fn result_error(conn: u64, result: u64) -> Error needs { Native } {
+    let code = text_at(Libpq.result_field(result, 67))
+    let message = without_severity(text_at(Libpq.result_error(result)))
+    Libpq.clear(result)
+    let lost = Libpq.status(conn) == CONNECTION_BAD
+    Error { engine: .Postgres, kind: if lost { .ConnectionLost } else { postgres_kind(code) }, code, message }
+}
+
+/// The OID psycopg gives a value of this type, and with it the same casts and plans.
+priv fn oid_of(value: Value, options: Options) -> u32 {
+    match value {
+        .Null | .Text(_) => 0
+        .Int(n) => if n >= -32768 && n <= 32767 { 21 } else if n >= -2147483648 && n <= 2147483647 { 23 } else { 20 }
+        .Float(_) => 701
+        .Bytes(_) => 17
+        .Bool(_) => 16
+        .Time(_) | .Local(_) => 1184
+        .Uuid(_) => 2950
+        // json for SQLAlchemy, jsonb for Django: only jsonb refuses a lone surrogate or \u0000.
+        .Json(_) => if options.writer is .Django { 3802 } else { 114 }
+    }
+}
+
+priv fn parameter_text(value: Value, options: Options) -> Option<str> needs { Native } fails { std.Overflow } {
+    match value {
+        .Null => .None
+        .Int(n) => .Some("$n")
+        .Float(x) => .Some(float_text(x))
+        .Text(s) => .Some(s.clone())
+        .Json(s) => .Some(s.clone())
+        .Bytes(b) => .Some("\\x${std.enc.hex_str(b)}")
+        .Bool(b) => .Some(if b { "t" } else { "f" })
+        .Time(t) => .Some(t.postgres_text())
+        .Local(l) => .Some(options.times.instant(l, clock_now())?.postgres_text())
+        .Uuid(u) => .Some(u.text())
+    }
+}
+
+/// Runs `sql`. Without parameters it goes by the simple protocol and may hold several statements;
+/// the last one's rows come back. With parameters it is one unnamed statement, or the prepared one `name`.
+priv fn postgres_run(conn: u64, sql: str, params: [Value], name: Option<str>, options: Options) -> Rows needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
+        if params.len() == 0 { return finish(conn, Libpq.send(conn, text))? }
+        let types: Vec<u32> = []
+        let values: Vec<u64> = []
+        for p in params {
+            types.push(oid_of(p, options))
+            match parameter_text(p, options) catch { std.Overflow => fail failure(.Postgres, .Value, "the time is outside the years 1 to 9999") } {
+                .None => values.push(0)
+                .Some(t) => {
+                    let c = std.ffi.CStr.from_str(t) catch { std.Malformed { .. } => fail failure(.Postgres, .Value, "PostgreSQL text fields cannot contain NUL (0x00) bytes") }
+                    values.push(c.as_ptr())
+                }
+            }
+        }
+        let n = params.len().to_i32()
+        let .Some(label) = name else { return finish(conn, Libpq.send_params(conn, text, n, types, values, 0, 0, 0))? }
+        let c = std.ffi.CStr.from_str(label) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "bad statement name") }
+        finish(conn, Libpq.send_prepared(conn, c, n, values, 0, 0, 0))?
+    }
+}
+
+/// Prepares `sql` as `name`, for parameters of the types in `params`.
+priv fn postgres_prepare(conn: u64, sql: str, params: [Value], name: str, options: Options) needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "the statement holds a NUL byte") }
+        let label = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => fail failure(.Postgres, .Usage, "bad statement name") }
+        let types: Vec<u32> = []
+        for p in params { types.push(oid_of(p, options)) }
+        let _ = finish(conn, Libpq.send_prepare(conn, label, text, params.len().to_i32(), types))?
+    }
+}
+
+/// Waits for everything the statement sent gives back. The first error counts, as in psycopg:
+/// `PQexec` would keep the last, "server closed the connection", and lose the reason before it.
+priv fn finish(conn: u64, sent: i32) -> Rows needs { Native } fails { Error } {
+    if sent == 0 { fail connection_error(conn) }
+    let last: u64 = 0
+    let bad = false
+    while true {
+        let result = Libpq.result(conn)
+        if result == 0 { break }
+        if bad {
+            Libpq.clear(result)
+            continue
+        }
+        if last != 0 { Libpq.clear(last) }
+        last = result
+        let status = Libpq.result_status(result)
+        // PGRES_COPY_OUT, COPY_IN and COPY_BOTH: the connection now speaks another protocol.
+        if status == 3 || status == 4 || status == 8 {
+            Libpq.clear(result)
+            fail failure(.Postgres, .Usage, "COPY is not supported; reconnect")
+        }
+        // Everything but PGRES_EMPTY_QUERY, COMMAND_OK and TUPLES_OK.
+        bad = status > 2
+    }
+    if last == 0 { fail connection_error(conn) }
+    if bad { fail result_error(conn, last) }
+    defer Libpq.clear(last)
+    read_rows(last)?
+}
+
+priv fn read_rows(result: u64) -> Rows needs { Native } fails { Error } {
+    let command = text_at(Libpq.command(result))
+    let changed = command.starts_with("INSERT") || command.starts_with("UPDATE") || command.starts_with("DELETE") || command.starts_with("MERGE")
+    let columns: Vec<str> = []
+    let types: Vec<u32> = []
+    for i in 0..Libpq.columns(result) {
+        columns.push(text_at(Libpq.name(result, i)))
+        types.push(Libpq.type_of(result, i))
+    }
+    let count = Libpq.rows(result)
+    let cells: Vec<Value> = Vec.with_capacity(count.to_u64() * columns.len())
+    for row in 0..count {
+        for column in 0..columns.len() {
+            let c = column.to_i32()
+            if Libpq.is_null(result, row, c) != 0 {
+                cells.push(.Null)
+            } else {
+                let raw = bytes_at(Libpq.value(result, row, c), Libpq.length(result, row, c).to_u64())
+                cells.push(decode(types[column], raw) catch {
+                    std.Malformed { .. } | std.Overflow { .. } => fail failure(.Postgres, .Value, "column ${columns[column]} cannot be read")
+                })
+            }
+        }
+    }
+    let affected: u64 = if changed { std.num.parse_u64(text_at(Libpq.affected(result))) ?? 0 } else { 0 }
+    Rows { engine: .Postgres, columns, cells, count: count.to_u64(), affected, at: clock_now() }
+}
+
+/// A value of type `oid`. Types sqlery has no use for stay text, as PostgreSQL shows them.
+priv fn decode(oid: u32, raw: Vec<u8>) -> Value fails { std.Malformed, std.Overflow } {
+    let text = std.text.from_utf8_slice(raw)?
+    match oid {
+        16 => .Bool(text == "t")
+        20 | 21 | 23 | 26 => .Int(std.num.parse_i64(text)?)
+        700 | 701 => .Float(read_float(text)?)
+        17 => .Bytes(read_bytea(raw)?)
+        1184 => .Time(Timestamp.parse(text)?)
+        2950 => .Uuid(std.Uuid.parse(text)?)
+        114 | 3802 => .Json(text)
+        _ => .Text(text)
+    }
+}
+
+priv fn read_float(text: str) -> f64 fails { std.Malformed } {
+    match text {
+        "NaN" => std.f64.NAN
+        "Infinity" => std.f64.INFINITY
+        "-Infinity" => std.f64.NEG_INFINITY
+        _ => std.num.parse_f64(text)?
+    }
+}
+
+priv fn nibble(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+
+/// `bytea_output` is `hex` or `escape`.
+priv fn read_bytea(raw: [u8]) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    if raw.len() >= 2 && raw[0] == '\\' && raw[1] == 'x' {
+        let at: u64 = 2
+        while at + 1 < raw.len() {
+            out.push(nibble(raw[at]) << 4 | nibble(raw[at + 1]))
+            at += 2
+        }
+        return out
+    }
+    let at: u64 = 0
+    while at < raw.len() {
+        if raw[at] != '\\' {
+            out.push(raw[at])
+            at += 1
+        } else if at + 1 < raw.len() && raw[at + 1] == '\\' {
+            out.push('\\')
+            at += 2
+        } else if at + 3 < raw.len() {
+            out.push((raw[at + 1] - '0') << 6 | (raw[at + 2] - '0') << 3 | raw[at + 3] - '0')
+            at += 4
+        } else {
+            fail std.Malformed { at }
+        }
+    }
+    out
+}
+
+/// A NOTIFY that arrived.
+@derive(Eq, Show)
+pub struct Notification { pub channel: str, pub payload: str, pub pid: i32 }
+
+priv fn postgres_notifications(conn: u64) -> Vec<Notification> needs { Native } fails { Error } {
+    if Libpq.consume(conn) == 0 { fail connection_error(conn) }
+    let out: Vec<Notification> = []
+    while true {
+        let n = Libpq.notifies(conn)
+        if n == 0 { break }
+        // PGnotify: char *relname, int be_pid, char *extra.
+        let raw = bytes_at(n, 24)
+        out.push(Notification {
+            channel: text_at(pointer(raw, 0)),
+            payload: text_at(pointer(raw, 16)),
+            pid: (pointer(raw, 8) & 0xffff_ffff).to_u32().to_i32(),
+        })
+        Libpq.free(n)
+    }
+    out
+}
+
+/// An SQL identifier, quoted.
+priv fn quoted(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }

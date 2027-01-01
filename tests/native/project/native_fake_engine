@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands for the binary: shows that it was started, how, and with which PID.
+echo "ENGINE $$ $SQLERY_WORKER_QUEUES $SQLERY_ENGINE_LOGGING $SQLERY_WORKER_POOL $SQLERY_DATABASE_URL"
+echo "HOST $SQLERY_ENGINE_HOST_ARGV"
+echo "ADOPT $SQLERY_ENGINE_HOST $(cat /proc/$$/task/$$/children)"
+echo "ENGINE $$ $SQLERY_WORKER_QUEUES" >> "$NATIVE_EVENTS"

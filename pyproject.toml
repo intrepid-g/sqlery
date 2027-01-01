@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sqlery"
-version = "0.37.2+python"
+version = "0.39.0+blood"
 description = "Job queue + cron scheduling - works standalone or with Django"
 readme = "README.md"
 # requires-python = ">=3.10"
@@ -163,6 +163,8 @@ sqlery-queues = "sqlery._cli:queues_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sqlery"]
+# The Blood engine is built, not committed: `make -C experiments/blood engine-manylinux`.
+artifacts = ["src/sqlery/native/bin/sqlery-engine"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "tests.settings"

@@ -82,12 +82,12 @@ class JobModel:
 
     @property
     def name(self) -> str:
-        """Job identifier: job_name if set, otherwise string form of PK."""
-        return self._job.job_name or str(self._job.pk)
+        """Job identifier: job_name if set, otherwise string form of the id."""
+        return self._job.job_name or str(self._job.id)  # Old: pk, a tuple (#85)
 
     @property
     def id(self) -> int:
-        return self._job.pk
+        return self._job.id  # Old: pk, a (created_at, id) tuple (#85)
 
     # --- Status ---
 
@@ -262,7 +262,7 @@ class _RQJobCompat:
     """Thin wrapper around QueuedJob exposing RQ-compatible properties.
 
     RQ's ``get_current_job()`` returned objects with:
-      - ``.id``     — string job identifier (maps to ``job_name`` or str(pk))
+      - ``.id``     — string job identifier (maps to ``job_name`` or str(id))
       - ``.origin`` — queue name (maps to ``queue_name``)
 
     All other attribute access falls through to the underlying QueuedJob.
@@ -274,7 +274,7 @@ class _RQJobCompat:
     @property
     def id(self):
         """String job identifier, matching RQ's job.id convention."""
-        return self._qj.job_name or str(self._qj.pk)
+        return self._qj.job_name or str(self._qj.id)  # Old: pk, a tuple (#85)
 
     @property
     def origin(self):

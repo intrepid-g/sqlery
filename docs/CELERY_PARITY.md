@@ -10,7 +10,7 @@ is the queue, the result store and the scheduler.
 | `AsyncResult` (`state`, `get()`) | `sqlery.AsyncResult` | follows retries; `REVOKED` state |
 | `countdown` / `eta` / `expires` | `apply_async(countdown=, eta=, expires=)` | `expires` maps to the job TTL |
 | `autoretry_for`, `retry_backoff`, `retry_jitter`, `self.retry()` | `@job(autoretry_for=, retry_backoff_max=, retry_jitter=, bind=True)` | needs `max_retries > 0` |
-| `acks_late`, `reject_on_worker_lost` | `@job(acks_late=, reject_on_worker_lost=, max_crash_requeues=)` | global `TASK_ACKS_LATE`, `TASK_REJECT_ON_WORKER_LOST`, `MAX_CRASH_REQUEUES` (default `False`, `False`, `3`) |
+| `acks_late`, `reject_on_worker_lost` | `@job(acks_late=, reject_on_worker_lost=, max_crash_requeues=)` | global `TASK_ACKS_LATE`, `TASK_REJECT_ON_WORKER_LOST`, `MAX_CRASH_REQUEUES` (default `False`, `False`, `3`). Without them a crashed job fails, whatever its `max_retries`; `RETRY_ON_CRASH` makes `max_retries` cover it ([details](CONFIGURATION.md#crashes-are-not-retried-by-default)) |
 | `chain`, `group`, `chord` | `sqlery.chain`, `group`, `chord` | built on job dependencies |
 | `soft_time_limit` / `time_limit` | `@job(soft_time_limit=, timeout_seconds=)` | soft is catchable, hard kills |
 | Signals (`task_prerun`, ...) | `sqlery.core.signals` | `prerun`, `postrun`, `success`, `failure`, `retry` |
@@ -24,9 +24,136 @@ is the queue, the result store and the scheduler.
 | pool children forked from a preloaded main process; `imports` / `autodiscover_tasks()` | `WORKER_START_METHOD="fork"` (default), `WORKER_PRELOAD_MODULES` | `"spawn"` keeps fresh interpreters |
 | `-c` / `worker_concurrency` | `--concurrency` / `MAX_WORKERS_PER_NODE` | defaults to the CPU count, capped to the container quota |
 
+Moving an existing project? [`sqlery.compat.celery`](#import-paths-sqlerycompatcelery) has Celery's
+own import paths.
+
 Not provided: exchanges and routing keys, Flower-style remote control (ping, pool grow/shrink,
 broadcast), per-task `prefetch` or autoscale, and a pluggable result backend (results live in
 the job row).
+
+## Import paths: `sqlery.compat.celery`
+
+Change `from celery` to `from sqlery.compat.celery` and keep the rest of the code. The behaviour
+follows Celery 5.5; Celery itself is not needed. `sqlery.compat.rq` does the same for RQ.
+
+Every name is one of three kinds:
+
+* **works**: mapped onto what sqlery has;
+* **no-op**: can be imported, set and called, does nothing, and gives a `CompatWarning` that says
+  what to use instead, once per feature and calling line;
+* **error**: raises `CompatNotSupportedError` (a `NotImplementedError`), because doing nothing
+  would lose or misdirect work, or return a false answer.
+
+```python
+import warnings
+from sqlery.compat.celery import CompatWarning
+
+warnings.filterwarnings("error", category=CompatWarning)    # find them all, in CI for example
+warnings.filterwarnings("ignore", category=CompatWarning)   # accept them
+```
+
+### Migrating a project
+
+> **Check your long tasks first: a task without a time limit is stopped after 600 seconds.** Celery
+> has no limit by default; sqlery has. Set `task_time_limit` (or `time_limit` on the task) above the
+> longest run you expect. Tasks started by the beat schedule always get the 600 seconds: let such an
+> entry start a short task that calls `.delay()` on the long one.
+
+1. Replace the imports: `sed -i -E 's/^(\s*)(from|import) celery\b/\1\2 sqlery.compat.celery/'`. An
+   `import celery` followed by `celery.x` needs `import sqlery.compat.celery as celery`.
+2. Django: add `sqlery.django_sqlery` to `INSTALLED_APPS` and run `migrate`. Standalone: call
+   `sqlery.compat.initialize(database_url=...)` before enqueueing, or set `SQLERY_DATABASE_URL`
+   for the worker.
+3. Start workers with `sqlery-worker --queues default,mail` or `python manage.py daemon start`
+   instead of `celery worker`. There is no `celery beat` process: the scheduler runs in the workers.
+   Do not use `AsyncWorker` for these tasks: it ignores the retry policy.
+4. If you have a beat schedule, call `app.sync_beat_schedule()` at each deploy, after the
+   migrations. Until then its entries do not run, and sqlery says so (see
+   [Beat schedule](#beat-schedule)).
+5. Let the Celery workers empty their queues before you stop them. Tasks waiting in the broker are
+   not moved.
+6. Run the tests with `CompatWarning` as an error and go through what it finds.
+
+### Differences you may notice
+
+* Task ids are integers. `AsyncResult(id)` takes the integer or its text.
+* `get()` on a failed task raises `TaskFailedError` with the original message and traceback, not
+  the original exception class: `except ValueError` around `get()` no longer matches. In eager mode
+  the original exception is raised.
+* Arguments must be plain JSON. A `datetime`, `UUID` or `Decimal`, which Celery's JSON serializer
+  restores, raises `TypeError` when you enqueue. In a result they come back as text.
+* The default queue is `default`, not `celery`.
+* Of `priority`, the higher number runs first (as with RabbitMQ; with Redis it is the lower one).
+* `Ignore` and `Reject` end the job as failed. `Reject(requeue=True)` on an `acks_late` task runs
+  it again.
+* With `acks_late`, a task whose worker keeps dying is requeued `MAX_CRASH_REQUEUES` times (3).
+* All jobs of a chain, group or chord exist from the start. If one fails, those after it fail too.
+* Retries run as new job rows. `self.request.id` and the result's id stay those of the first one.
+* The worker imports the module of the task it runs, and in Django each app's `tasks` module. Signal
+  receivers that live elsewhere need their module in `WORKER_PRELOAD_MODULES`.
+* Tasks defined inside a function cannot be enqueued (`NotRegistered`): a worker cannot import them.
+* Tasks started by the beat schedule do not overlap with themselves and ignore the task's
+  `time_limit` (600 seconds apply).
+
+### What each path does
+
+| Path | Works | No-op with a warning | Error |
+| --- | --- | --- | --- |
+| `celery` | `Celery`, `shared_task`, `Task`, `current_app`, `current_task`, `signature`, `subtask`, `maybe_signature`, `chain`, `group`, `chord`, `uuid` | | `chunks`, `xmap`, `xstarmap` |
+| `Celery(...)` | `main`, `include`, `config_source`, `namespace`, `task_cls`, `changes`, `set_as_current`, `strict_typing` | `broker`, `backend`, `loader`, `amqp`, `events`, `log`, `control`, `fixups` | |
+| `app` | `task`, `register_task`, `tasks`, `send_task`, `signature`, `conf`, `config_from_object`, `config_from_envvar`, `add_defaults`, `autodiscover_tasks`, `add_periodic_task`, `AsyncResult`, `GroupResult`, `timezone`, `now`, `on_after_configure` and `on_after_finalize` (their handlers run in `sync_beat_schedule()`), and sqlery's own `sync_beat_schedule` |  | `start`, `worker_main`, `connection*`, `broker_connection`, `producer_*`, `pool`, `amqp`, `backend`, `events`, `log`, `bugreport`, `setup_security`, `select_queues`, `steps`, `Worker`, `WorkController`, `Beat` |
+| Task options | `name`, `bind`, `base`, `max_retries`, `default_retry_delay`, `autoretry_for`, `dont_autoretry_for`, `retry_kwargs`, `retry_backoff`, `retry_backoff_max`, `retry_jitter`, `queue`, `priority`, `expires`, `time_limit`, `soft_time_limit`, `acks_late`, `reject_on_worker_lost`, `typing` | `rate_limit`, `ignore_result`, `store_errors_even_if_ignored`, `serializer`, `compression`, `send_events`, `throws`, `trail`, `acks_on_failure_or_timeout`, `delivery_mode`, `mandatory`, `immediate`, `resultrepr_maxsize`, `store_eager_result`, `request_stack` | `pydantic` |
+| `apply_async` | `args`, `kwargs`, `queue`, `priority`, `countdown`, `eta`, `expires`, `time_limit`, `link`, and a `routing_key` that `task_queues` knows | `serializer`, `compression`, `headers`, `stamped_headers`, `shadow`, `argsrepr`, `kwargsrepr`, `retry`, `retry_policy`, `connection`, `producer`, `publisher`, `router`, `reply_to`, `delivery_mode`, `mandatory`, `immediate`, `exchange_type`, `add_to_parent`, `result_cls`, `ignore_result`, `soft_time_limit` (set it on the task), and `exchange` or `routing_key` next to a `queue` | `task_id`, `link_error`, `group_id`, `chord`, `chain`, and an `exchange` or `routing_key` that leads to no queue (`QueueNotFound`) |
+| In a task | `request` (`id`, `retries`, `args`, `kwargs`, `task`, `hostname`, `delivery_info`, `called_directly`, `is_eager`), `retry`, `update_state`, `apply`, `delay_on_commit`, `apply_async_on_commit`, `on_success`, `on_failure`, `on_retry`, `after_return`, `before_start` | `send_event` | `replace`, `add_to_chord`, `map`, `starmap`, `chunks`, `backend`, `retry(throw=False)`, `retry` with other arguments or another queue, `update_state` with a built-in state or for another task |
+| `celery.canvas` | `Signature` (`s`, `si`, `clone`, `set`, `link`, `apply`), `chain`, `group`, `chord`, nested | | `link_error`, `on_error`, `chunks`, `xmap`, `xstarmap` |
+| `celery.result` | `AsyncResult` (`state`, `result`, `info`, `get`, `ready`, `successful`, `failed`, `traceback`, `revoke`, `date_done`, `retries`), `GroupResult`, `ResultSet`, `EagerResult`, `allow_join_result` | `forget` | `then`, `get(on_message=)`, `get(on_interval=)`, and `id`, `save`, `restore`, `delete` of a `GroupResult` |
+| `celery.schedules` | `crontab`, `schedule`, `solar`, `crontab_parser`, `maybe_schedule` | `schedule(relative=True)` | in a beat schedule: `crontab` with both `day_of_month` and `day_of_week`, `crontab` in a time zone other than UTC (see below), an interval below a second |
+| `celery.signals` | `task_prerun`, `task_postrun`, `task_success`, `task_failure`, `task_retry` | `after_setup_logger`, `after_setup_task_logger`, `after_task_publish`, `beat_embedded_init`, `beat_init`, `before_task_publish`, `celeryd_after_setup`, `celeryd_init`, `eventlet_pool_apply`, `eventlet_pool_postshutdown`, `eventlet_pool_preshutdown`, `eventlet_pool_started`, `heartbeat_sent`, `import_modules`, `setup_logging`, `task_internal_error`, `task_received`, `task_rejected`, `task_revoked`, `task_sent`, `task_unknown`, `user_preload_options`, `worker_before_create_process`, `worker_init`, `worker_process_init`, `worker_process_shutdown`, `worker_ready`, `worker_shutdown`, `worker_shutting_down` | |
+| `celery.exceptions` | the exceptions that tasks and callers use | | |
+| `celery.states`, `celery.utils.log` | all states; `get_task_logger`, `get_logger` | | |
+| `app.control` | `revoke`, `terminate`, `ping`, `inspect().ping()`, `inspect().active()` | `autoscale`, `pool_grow`, `pool_shrink`, `rate_limit`, `time_limit`, `enable_events`, `disable_events`, `heartbeat` (an error with `reply=True`) | `purge`, `discard_all`, `shutdown`, `broadcast`, `add_consumer`, `cancel_consumer`, `pool_restart`, `election`, `revoke_by_stamped_headers`, every other `inspect()` command, `inspect(callback=)` |
+
+Settings that work: `task_routes`, `task_queues` (to look up routing keys), `task_default_queue`,
+`task_default_priority`, `task_always_eager`, `task_eager_propagates`, `task_time_limit`,
+`task_soft_time_limit`, `task_acks_late`, `task_reject_on_worker_lost`, `beat_schedule`, `timezone`,
+`enable_utc`, `include` and `imports`, also under their names from before Celery 4. Every other
+setting of Celery (`broker_*`, `result_*`, `worker_*`, `beat_*`, `event_*` and the rest) is a no-op
+with a warning, unless it asks for what sqlery does anyway (`task_serializer = "json"`).
+
+Routing: an explicit `queue=` wins over the task's `queue`, which wins over `task_routes`, then
+`task_default_queue`. Routes can be exact names, globs, compiled patterns, lists and functions.
+
+### Beat schedule
+
+`app.sync_beat_schedule()` writes `beat_schedule` and the `add_periodic_task` entries to the
+`ScheduledTask` table under the names `celery:<entry>`, and disables entries that have been removed.
+It checks every entry before it writes the first.
+
+If the table does not match the app's schedule, because it was never synced or has changed since,
+you are told: the scheduler (in the daemon, or in the worker that leads) gives a
+`CompatWarning` and logs an error when it starts, and the first `delay()` or `apply_async()` of a process outside a job gives the
+same warning. Both name the entries. The table is compared once per process, and only for an app
+that has a schedule. The scheduler can only check an app that its process has loaded. In Django it
+is loaded with the settings (`proj/__init__.py` imports it, as Celery's guide says); standalone, name
+its module in `WORKER_PRELOAD_MODULES` and use the daemon, or rely on the warning at the first call.
+
+It is not synced by itself when the daemon starts: during a deploy, a daemon that still runs the old
+code would put the old schedule back, and a second project on the same database would disable the
+first one's entries. For the same reason, call `sync_beat_schedule()` for one app per database.
+
+* Django: crontabs, solar events and intervals of whole seconds, with `args` and `kwargs`.
+* Standalone: no arguments, and only intervals that a cron expression can give (1, 5, 30 minutes,
+  1, 2, 12 hours, a day). Others raise an error.
+* Options other than `queue` and `priority` are a no-op with a warning.
+* sqlery's scheduler works in UTC. With another `timezone`, a crontab that names hours or days
+  raises an error, since it would run at the wrong hour: write it in UTC.
+
+### `sqlery.compat.rq.timeouts` and `sqlery.compat.rq.cron`
+
+| Path | Works | Error |
+| --- | --- | --- |
+| `rq.timeouts` | `JobTimeoutException` (the built-in `TimeoutError`, which is what a job that times out sees), `BaseTimeoutException`, `HorseMonitorTimeoutException`, `BaseDeathPenalty`, `UnixSignalDeathPenalty`, `get_default_death_penalty_class` | `TimerDeathPenalty` |
+| `rq.cron` | `register`, `create_cron`, `CronJob`, `CronScheduler` (`register`, `get_jobs`, `enqueue_jobs`, `load_config_from_file`, `start`), in memory as in RQ; cron expressions are in UTC | `CronScheduler.fetch`, `CronScheduler.all`, `CronJob.get_job_ids` |
 
 ## Results
 

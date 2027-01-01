@@ -1,0 +1,9 @@
+{
+  "type": "retry",
+  "code": 35,
+  "from": "child",
+  "to": "parent",
+  "body": {
+    "delay": 1.5
+  }
+}

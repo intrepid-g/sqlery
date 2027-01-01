@@ -36,6 +36,7 @@ __all__ = [
     "check_job_dependencies",
     "dependency_state",
     "expire_ttl_jobs",
+    "ttl_passed",
     "claim_next_job_with_queue_priority",
     "release_job",
 ]
@@ -259,6 +260,21 @@ def check_job_dependencies(job) -> bool:
         True if job can run (dependencies met), False if should skip
     """
     return dependency_state(job) == "met"
+
+
+def ttl_passed(job, now: datetime) -> bool:
+    """True if ``job`` has waited in the queue for longer than its ``ttl``.
+
+    The wait starts when the job may first run: at ``scheduled_at`` if that is later than
+    ``created_at``. Otherwise a retry with a backoff longer than its ttl would expire before
+    it is due (#85).
+    """
+    starts = [
+        at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        for at in (job.created_at, job.scheduled_at)
+        if at is not None
+    ]
+    return bool(job.ttl and starts) and (now - max(starts)).total_seconds() > job.ttl
 
 
 def expire_ttl_jobs(backend) -> int:

@@ -9,13 +9,14 @@ from pathlib import Path
 
 import jinja2  # noqa: F401  (missing jinja2 must be an ImportError, not starlette's AssertionError)
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import Body, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from ..compat import get_backend, is_standalone_mode
+from ..core import engine_watch
 from .auth import install as install_auth
 
 # Create FastAPI app
@@ -472,6 +473,40 @@ async def api_workers_list(active_only: bool = True):
         ],
         "count": len(workers),
     }
+
+
+# The dashboards of both modes share the script; reading the file imports nothing of Django's.
+ENGINE_SCRIPT = Path(__file__).parents[1] / "django_sqlery/static/sqlery/js/engine_alarms.js"
+
+
+@app.get("/engine-alarms.js", include_in_schema=False)
+async def engine_alarms_script():
+    """The script that shows the alarms of the native engine."""
+    return FileResponse(ENGINE_SCRIPT, media_type="text/javascript")
+
+
+@app.get("/api/engine")
+async def api_engine():
+    """The native worker engine: which worker runs which engine and version, the open alarms
+    and those of the last 24 hours (#97). A monitor may poll it."""
+    return engine_watch.watch.report()
+
+
+class EngineResetRequest(BaseModel):
+    """Request model for allowing the native engine again."""
+    node: str | None = Field(None, description="Node name; all nodes without it")
+
+
+@app.post("/api/engine/reset")
+async def api_engine_reset(body: EngineResetRequest, x_sqlery_action: str | None = Header(None)):
+    """Let the workers of a node use the native engine again after it was switched off.
+
+    A browser sends HTTP Basic credentials with a request from any site, but another site
+    cannot add this header without the server's consent (CORS).
+    """
+    if x_sqlery_action != "engine-reset":
+        raise HTTPException(status_code=403, detail="Send the header X-Sqlery-Action: engine-reset")
+    return {"success": True, "nodes": engine_watch.reset(body.node, by="reset in the dashboard")}
 
 
 @app.get("/api/scheduled-tasks")

@@ -39,7 +39,24 @@ TYPES = {
     "status_2": "text", "status_3": "text", "outcome": "text", "token": "text",
     "node_id": "text", "termination_reason": "text", "output": "text", "error": "text",
     "traceback": "text", "tag": "text", "tags": "text", "key": "text", "registry_type": "text",
+    # the statements only an engine without the ORM needs (see ``more_*``)
+    "id": "bigint", "retry_count": "integer", "max_retries": "integer",
+    "timeout_seconds": "integer", "ttl": "integer", "result_ttl": "integer",
+    "failure_ttl": "integer", "scheduled_task_id": "bigint", "task_id": "bigint",
+    "webhook_retries": "integer", "webhook_max_retries": "integer", "retry_backoff": "double",
+    "allow_parallel": "boolean", "kwargs": "json", "dependencies": "json", "meta": "json",
+    "retry_intervals": "json", "webhook_events": "json", "payload": "json", "tag_values": "json",
+    "worker_queues": "json", "task_path": "text", "job_name": "text", "on_success_path": "text",
+    "on_failure_path": "text", "webhook_url": "text", "webhook_status": "text",
+    "daemon_id": "text", "timeout": "text", "channel": "text", "table": "text",
+    "cutoff": "timestamptz", "acquired_at": "timestamptz", "expires_at": "timestamptz",
+    "next_run_at": "timestamptz", "observed_at": "timestamptz", "paused_until": "timestamptz",
+    "current_slot": "smallint", "batch": "integer", "epoch": "bigint", "step": "integer",
+    "interval": "text", "seconds": "double", "from": "timestamptz", "lock_key": "bigint",
+    "partition": "identifier", "parent": "identifier", "low": "literal", "high": "literal",
 }
+#: Column of a table -> parameter, where the plain name already means something else.
+RENAMED = {"tags": "tag_values", "queues": "worker_queues"}
 LISTS = {
     "job_ids", "exclude_ids", "dependency_ids", "worker_ids", "queues", "locked_queues", "tags",
 }
@@ -77,6 +94,7 @@ def standalone_columns() -> dict:
     for name, model in {
         "queued_job": m.QueuedJob, "job_history": m.JobHistory, "job_all": m.JobAll,
         "job_ready": m.JobReady, "job_attempt": m.JobAttempt, "worker": m.Worker,
+        "scheduled_task": m.ScheduledTask, "daemon_lease": m.DaemonLease,
     }.items():
         out[name] = qualified(
             model.__table__.name, [c.name for c in select(model).selected_columns]
@@ -199,6 +217,13 @@ def standalone_statements(dialect_name: str) -> dict:
     q["attempt.open_of_jobs"] = attempt_sql.open_attempts_stmt([P("job_ids")])
     q["attempt.running_ids"] = ready_sql.open_attempt_job_ids_stmt([P("job_ids")])
     q["attempt.close"] = attempt_sql.close_exact_stmt(handle, P("outcome"), now)
+    q["attempt.unstarted"] = (
+        select(JobAttempt.id, JobAttempt.job_id, JobAttempt.token)
+        .where(JobAttempt.worker_id == P("worker_id"))
+        .where(JobAttempt.finished_at.is_(None))
+        .where(JobAttempt.child_pid.is_(None))
+        .where(JobAttempt.claimed_at >= P("since"))
+    )
     q["attempt.close_open"] = (
         update(JobAttempt)
         .where(JobAttempt.job_id == job_id)
@@ -217,6 +242,7 @@ def standalone_statements(dialect_name: str) -> dict:
         .where(QueuedJob.queue_name == P("queue_name"), QueuedJob.status == "queued")
     )
     q["queue.lock_holders"] = holders
+    q["queue.lock_holders.except"] = holders.where(QueuedJob.id != job_id)
     q["tag.running"] = select(JobAll.tags).where(JobAll.status.in_(["running"]))
     q["tag.started"] = (
         select(JobAll.tags)
@@ -272,7 +298,359 @@ def standalone_statements(dialect_name: str) -> dict:
         lock_stmt, _, delete_stmt = move((), **fences)
         q["finish.lock" + name] = lock_stmt
         q["finish.delete" + name] = delete_stmt
+    q.update(more_standalone(dialect_name, move))
     return q
+
+
+def _values(columns) -> dict:
+    """A marker for each column of an ``INSERT``."""
+    return {c: P(RENAMED.get(c, c)) for c in columns}
+
+
+def more_standalone(dialect_name: str, move) -> dict:
+    """The statements ``SQLAlchemyBackend`` leaves to the ORM, for an engine without one."""
+    from sqlalchemy import (
+        Integer, String, and_, bindparam, delete, func, insert, select, text, update,
+    )
+
+    from sqlery.core import ready
+    from sqlery.core.models import (
+        DaemonLease, JobAll, JobAttempt, JobBlocked, JobReady, QueuedJob, ScheduledJob,
+        ScheduledTask, TagLock, Worker,
+    )
+    from sqlery.fastapi_sqlery import attempt_sql, history_sql
+
+    pg = dialect_name == "postgresql"
+    job_id, task_id, now = P("job_id"), P("task_id"), P("now")
+    limit = bindparam(None, P("limit"), type_=Integer())
+    created_at = P("created_at")
+    q: dict = {}
+
+    def table_insert(model, skip=()):
+        columns = [c.name for c in model.__table__.c if c.name not in skip]
+        return insert(model.__table__).values(_values(columns))
+
+    # terminal transitions under other fences
+    ran = ("finished_at", "duration_seconds", "runs", "error", "traceback", "termination_reason")
+    keyed = {"created_at": created_at}
+    ancestors = {**keyed, "require_status": ("queued", "running", "failed", "shutting_down")}
+    for name, columns, fences in ((".zombie", ran, keyed), (".cascade", (), ancestors)):
+        lock, ins, dele = move(columns, **fences)
+        q["finish.lock" + name] = lock
+        q["finish.insert" + name] = ins
+        q["finish.delete" + name] = dele
+    keep = (
+        update(QueuedJob)
+        .where(QueuedJob.id == job_id)
+        .values(version=QueuedJob.version + 1, status="failed", **{c: P(c) for c in ran})
+    )
+    q["job.fail_in_place.no_attempt"] = keep
+    q["job.fail_in_place.no_attempt.versioned"] = keep.where(
+        QueuedJob.version == P("expected_version")
+    )
+
+    # jobs
+    q["job.insert"] = table_insert(QueuedJob)
+    q["job.by_name"] = select(QueuedJob).where(QueuedJob.job_name == P("job_name"))
+    jobs = QueuedJob.__table__
+    q["job.delete"] = delete(jobs).where(jobs.c.id == job_id, jobs.c.created_at == created_at)
+    q["scheduled_job.insert"] = table_insert(ScheduledJob)
+    q["job.pending_retry"] = (
+        select(QueuedJob)
+        .where(QueuedJob.status == "failed")
+        .where(QueuedJob.termination_reason.like("retry_pending%"))
+        .where(QueuedJob.finished_at != None, QueuedJob.finished_at <= P("cutoff"))  # noqa: E711
+        .order_by(QueuedJob.finished_at)
+        .limit(limit)
+    )
+    q["job.stray_terminal"] = history_sql.stray_terminal_stmt(limit, P("cutoff"))
+    q["any_job.link"] = select(JobAll.created_at, JobAll.parent_job_id).where(JobAll.id == job_id)
+    q["any_job.has_retry"] = history_sql.has_retry_child_stmt(job_id)
+    q["attempt.abandoned_counts"] = attempt_sql.abandoned_counts_stmt([P("job_ids")])
+    running = (
+        select(QueuedJob.id.label("job_id"), QueuedJob.task_path, QueuedJob.max_retries,
+               QueuedJob.retry_count, JobAttempt.id.label("attempt_id"), *(
+            c for c in JobAttempt.__table__.c if c.name in (
+                "token", "worker_id", "worker_pid", "claimed_at")))
+        .join(JobAttempt, JobAttempt.job_id == QueuedJob.id)
+        .where(JobAttempt.finished_at.is_(None))
+        .where(QueuedJob.status == "queued")
+        .order_by(JobAttempt.id)
+    )
+    q["job.running_owners"] = running
+    q["job.running_owners.in_queues"] = running.where(QueuedJob.queue_name.in_([P("queues")]))
+
+    # sweeps
+    in_ready = (
+        select(JobReady.job_id)
+        .where(JobReady.slot.in_(ready.SLOTS))
+        .where(JobReady.job_id == QueuedJob.id)
+        .exists()
+    )
+    in_blocked = select(JobBlocked.job_id).where(JobBlocked.job_id == QueuedJob.id).exists()
+    lost = (
+        select(QueuedJob).where(attempt_sql.waiting_clause()).where(~in_ready)
+        .where(~in_blocked).limit(limit)
+    )
+    q["job.lost"] = lost
+    q["job.lost.in_queues"] = lost.where(QueuedJob.queue_name.in_([P("queues")]))
+    live = (
+        select(QueuedJob.id)
+        .where(QueuedJob.id == JobReady.job_id)
+        .where(QueuedJob.created_at == JobReady.created_at)
+        .where(attempt_sql.waiting_clause())
+        .exists()
+    )
+    stale = select(JobReady).where(~live).limit(limit)
+    for name, stmt in (
+        ("ready.ghosts", stale),
+        ("ready.ghosts.in_queues", stale.where(JobReady.queue_name.in_([P("queues")]))),
+    ):
+        q[name] = stmt.with_for_update(skip_locked=True) if pg else stmt
+    q["blocked.page"] = (
+        select(JobBlocked.job_id, JobBlocked.created_at)
+        .where(JobBlocked.job_id > P("after_job_id"))
+        .distinct().order_by(JobBlocked.job_id).limit(limit)
+    )
+
+    # workers and tags
+    workers = Worker.__table__
+    # ``id`` is a job's; a worker's is a uuid
+    q["worker.insert"] = table_insert(Worker, skip=("id",)).values(id=P("worker_id"))
+    q["worker.delete"] = delete(workers).where(workers.c.id == P("worker_id"))
+    # The ORM reads a deleted worker's jobs and clears them one by one (``assigned_jobs``).
+    q["worker.forget"] = (
+        update(QueuedJob.__table__)
+        .where(QueuedJob.__table__.c.worker_id.in_([P("worker_ids")]))
+        .values(worker_id=None)
+    )
+    q["worker.by_ids"] = select(Worker).where(Worker.id.in_([P("worker_ids")]))
+    q["worker.list"] = select(Worker).order_by(Worker.last_heartbeat.desc())
+    q["worker.list.active"] = (
+        select(Worker).where(Worker.last_heartbeat >= P("cutoff"), Worker.status != "dead")
+        .order_by(Worker.last_heartbeat.desc())
+    )
+    q["tag_lock.limits"] = select(TagLock.tag, TagLock.concurrency_limit).where(
+        TagLock.concurrency_limit.is_not(None)
+    )
+
+    # leases
+    lease = DaemonLease.__table__
+    mine = select(DaemonLease).where(DaemonLease.queue_name == P("queue_name"))
+    taken = {c: P(c) for c in ("daemon_id", "node_id", "pid", "acquired_at", "expires_at")}
+    q["lease.read"] = mine.with_for_update() if pg else mine
+    q["lease.insert"] = table_insert(DaemonLease)
+    take = (
+        update(lease).where(lease.c.queue_name == P("queue_name"))
+        .where(lease.c.version == P("expected_version"))
+    )
+    q["lease.take"] = take.values(version=P("version"), **taken)
+    q["lease.take.expired"] = take.where(lease.c.expires_at < now).values(
+        version=P("version"), **taken
+    )
+    held = (lease.c.queue_name.in_([P("queues")]), lease.c.daemon_id == P("daemon_id"))
+    q["lease.renew"] = update(lease).where(*held).values(expires_at=P("expires_at"))
+    q["lease.release"] = delete(lease).where(*held)
+
+    # scheduled tasks
+    task = select(ScheduledTask)
+    q["schedule.due"] = (
+        task.where(ScheduledTask.enabled == True, ScheduledTask.next_run_at <= now)  # noqa: E712
+        .order_by(ScheduledTask.next_run_at)
+    )
+    q["schedule.advance"] = (
+        update(ScheduledTask)
+        .where(ScheduledTask.id == task_id)
+        .where(ScheduledTask.next_run_at == P("observed_at"))
+        .where(ScheduledTask.enabled == True)  # noqa: E712
+        .values(next_run_at=P("next_run_at"))
+    )
+    if pg:
+        q["schedule.lock"] = task.where(ScheduledTask.id == task_id).with_for_update()
+        q["schedule.set_next_run"] = (
+            update(ScheduledTask).where(ScheduledTask.id == task_id)
+            .values(next_run_at=P("next_run_at"))
+        )
+
+    if pg:
+        q["config.set_statement_timeout"] = text(
+            "SELECT set_config('statement_timeout', :t, true)"
+        ).bindparams(bindparam("t", P("timeout"), type_=String()))
+        q["notify.send"] = text("SELECT pg_notify(:ch, '')").bindparams(
+            bindparam("ch", P("channel"), type_=String())
+        )
+        q["schema.is_partitioned"] = text(
+            "SELECT relkind = 'p' FROM pg_class "
+            "WHERE relname = :table AND relnamespace = 'public'::regnamespace"
+        ).bindparams(bindparam("table", "sqlery_queued_job", type_=String()))
+    # What ``Inspector.has_table`` answers: a table or view of that name is visible.
+    visible = (
+        "pg_catalog.pg_class WHERE relkind IN ('r', 'p', 'f', 'v', 'm') "
+        "AND pg_catalog.pg_table_is_visible(oid) AND relname"
+        if pg else "sqlite_master WHERE type IN ('table', 'view') AND name"
+    )
+    q["schema.has_table"] = text(f"SELECT 1 FROM {visible} = :name").bindparams(
+        bindparam("name", P("table"), type_=String())
+    )
+    if not pg:  # what the driver reports as the cursor's lastrowid
+        q["attempt.last_id"] = text("SELECT last_insert_rowid()")
+    q["schedule.pending"] = select(func.count(QueuedJob.id)).where(and_(
+        QueuedJob.scheduled_task_id == task_id, QueuedJob.status.in_(["queued", "running"])
+    ))
+    return q
+
+
+# --------------------------------------------------------------------------------------------
+# Text both modes send as it is written: rotation and partitions (PostgreSQL)
+# --------------------------------------------------------------------------------------------
+
+
+class _Script:
+    """Stands in for a psycopg cursor (and its connection): records the statements and answers
+    each with the first of ``answers`` whose key occurs in its text."""
+
+    autocommit, closed, broken = True, False, False
+
+    def __init__(self, answers=()):
+        from psycopg.pq import TransactionStatus
+
+        self.sent, self.answers = [], list(answers)
+        self.connection = self
+        self.info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
+
+    @contextmanager
+    def transaction(self):
+        yield
+
+    def execute(self, sql, params=()):
+        text = sql if isinstance(sql, str) else sql.as_string(None)
+        self.sent.append((re.sub(r"\s+", " ", text).strip(), params))
+        self.rows = next((rows for key, rows in self.answers if key in text), [])
+
+    def fetchone(self):
+        return self.rows[0]
+
+    def fetchall(self):
+        return self.rows
+
+
+def _partition_statements() -> dict:
+    """``{name: (sql, params)}``: what ``sqlery.core.partitioning`` sends, by running it."""
+    from sqlery.core import history, partitioning
+
+    low = dt.datetime(2099, 2, 2, tzinfo=dt.UTC)
+    day = dt.timedelta(days=1)
+    old = "FOR VALUES FROM ('2001-01-01 00:00:00+00') TO ('2001-01-02 00:00:00+00')"
+    answers = [
+        ("pg_try_advisory_lock", [(True,)]), ("SELECT EXISTS", [(False,)]),
+        ("SELECT c.relname", [("the_partition", old)]), ("SELECT pg_get_expr", []),
+        ("::timestamptz +", [(low + day,)]), ("transaction_isolation", [("read committed",)]),
+        ("SELECT", [(low,)]),
+    ]
+    runs = {
+        "ensure": lambda c: partitioning.ensure_future_partitions(c, "the_table", "1 day", 0),
+        "ensure_hours": lambda c: partitioning.ensure_future_partitions(c, "the_table", "1 hour", 0),
+        "ensure_live": lambda c: partitioning.ensure_live_partitions(c, "the_table", "1 day", 1),
+        "ensure_live_hours": lambda c: partitioning.ensure_live_partitions(c, "the_table", "1 hour", 1),
+        "reclaim": lambda c: partitioning.reclaim_drained_partitions(
+            c, "the_table", "30 days", None, history.OPEN_ATTEMPT_PREDICATE),
+        "reclaim_live": lambda c: partitioning.reclaim_drained_live_partitions(c, "the_table"),
+        "is": lambda c: partitioning.is_partitioned(c, "the_table"),
+    }
+    sent = {}
+    for name, run in runs.items():
+        cursor = _Script(answers)
+        run(cursor)
+        sent[name] = cursor.sent
+
+    def find(run, key, params, n=0):
+        text, args = [s for s in sent[run] if key in s[0]][n]
+        if isinstance(args, dict):  # by name, and used more than once
+            assert params == list(args)[: len(params)] or set(params) == {"step", "interval"}
+            return re.sub(r"%\((\w+)\)s", lambda m: {"i": ":step", "iv": ":interval"}[m[1]], text)
+        assert len(args) == len(params) == text.count("%s"), (text, args)
+        names = iter(params)
+        return re.sub("%s", lambda m: ":" + next(names), text)
+
+    def bounds(text):
+        text = re.sub(r"FROM \(.*?\) TO \(.*?\)$", "FROM (:low) TO (:high)", text)
+        text = re.sub(r'"the_table_\w+"', ":partition", text)
+        return text.replace('"the_table"', ":parent").replace('"the_partition"', ":partition")
+
+    return {
+        "partition.is_partitioned": find("is", "relkind", ["table"]),
+        "partition.try_lock": find("ensure", "try_advisory", ["lock_key"]),
+        "partition.unlock": find("ensure", "advisory_unlock", ["lock_key"]),
+        "partition.ranges": find("ensure", "pg_get_expr", ["table"]),
+        "partition.bounds": find("reclaim", "c.relname", ["table"]),
+        "partition.day": find("ensure", "date_trunc", ["step", "interval"]),
+        "partition.bucket": find("ensure_hours", "to_timestamp", ["step", "interval"]),
+        "partition.end": find("ensure", "::timestamptz +", ["from", "interval"]),
+        "partition.now": find("ensure_live", "SELECT now()", []),
+        "partition.today": find("ensure_live", "date_trunc", []),
+        "partition.live_bucket": find("ensure_live_hours", "to_timestamp", ["seconds", "seconds"]),
+        "partition.create": bounds(find("ensure_live", "CREATE TABLE", [])),
+        "partition.cutoff": find("reclaim", "SELECT now() -", ["interval"]),
+        "partition.has_open_attempt": bounds(find("reclaim", "SELECT EXISTS", [])),
+        "partition.detach": bounds(find("reclaim", "DETACH", [])),
+        "partition.drop": bounds(find("reclaim", "DROP", [])),
+        "partition.has_rows": bounds(find("reclaim_live", "SELECT EXISTS", [])),
+        "partition.lock_table": bounds(find("reclaim_live", "LOCK TABLE", [])),
+        "partition.statement_timeout": find("reclaim_live", "SET LOCAL statement_timeout", []),
+        "partition.lock_timeout": find("reclaim_live", "SET LOCAL lock_timeout", []),
+        "partition.isolation": find("reclaim_live", "SHOW transaction_isolation", []),
+    }
+
+
+def _rotation_statements() -> dict:
+    from sqlery.core import rotation
+
+    sent = []
+
+    @contextmanager
+    def tx():
+        def execute(sql, params=None):
+            sent.append(sql)
+            return [(4, *[False] * 6, 0, 0)] if "pg_relation_size" in sql else [(1,)]
+
+        yield execute
+
+    io = rotation.SqlRotationIO(tx)
+    io.switch(0.0)
+    switched = [s for s in sent if "nextval" in s or "setval" in s]
+    sent.clear()
+    io.reclaim(2, 1)
+    lock, move, truncate, stamp = sent[2:]
+
+    def named(sql):
+        for old, new in ((rotation.partition_name(2), ":partition"), (":cur", ":current_slot"),
+                         (":n ", ":batch "), (":now", ":epoch")):
+            sql = sql.replace(old, new)
+        return sql
+
+    return {
+        "rotation.has_sequence": rotation.SEQUENCE_PROBE_SQL,
+        "rotation.lock_shared": rotation.LOCK_SHARED_SQL,
+        "rotation.try_lock": rotation.TRY_LOCK_SQL,
+        "rotation.generation": rotation.GEN_SQL,
+        "rotation.state": rotation._state_sql(),
+        "rotation.advance": switched[0],
+        "rotation.stamp_switch": named(switched[1]),
+        "rotation.drain": named(rotation._move_sql(2, True)),
+        "rotation.lock_slot": named(lock),
+        "rotation.drain_rest": named(move),
+        "rotation.truncate": named(truncate),
+        "rotation.stamp_reclaim": stamp,
+    }
+
+
+def postgres_text_refs() -> dict:
+    """``{name: {"sql", "params"}}`` of the statements that no ORM renders."""
+    out = {}
+    for name, sql in {**_partition_statements(), **_rotation_statements()}.items():
+        params = dict.fromkeys(re.findall(r"(?<!:):([a-z_]+)", sql), None)
+        out[name] = _spec(name, sql, {p: {} for p in params})
+    return out
 
 
 #: Text of one repeated row, and the statements that repeat it.
@@ -324,18 +702,21 @@ def standalone_refs(dialect_name: str) -> dict:
 
         text = re.sub(token, one, sql)
         out[name] = _spec(name, _use_macros(text, columns), params)
+    if dialect_name == "postgresql":
+        out.update(postgres_text_refs())
     return out
 
 
 def _spec(name: str, sql: str, params: dict) -> dict:
     repeat = {}
-    if name in ("ready.add", "blocked.add"):
+    if name in ("ready.add", "blocked.add", "tag_lock.add"):
         row = _ROWS.search(sql).group(1)
         sql = sql.replace(row, "{rows}")
         repeat = {"rows": {"sql": row, "separator": ", "}}
     typed = {}
     for param, spec in params.items():
-        kind = "text" if param == "expected_status" else TYPES[param]
+        name_of = param if param in TYPES else re.sub(r"_\d+$", "", param)
+        kind = "text" if param == "expected_status" else TYPES[name_of]
         typed[param] = {"type": kind, **({"list": True} if param in LISTS else {}), **spec}
         if repeat and re.search(rf":{param}\b", repeat["rows"]["sql"]):
             typed[param]["in"] = "rows"
@@ -359,7 +740,7 @@ def django_columns() -> dict:
         for name, model in {
             "queued_job": m.QueuedJob, "job_history": m.JobHistory, "job_all": m.JobAll,
             "job_ready": m.JobReady, "job_attempt": m.JobAttempt, "worker": m.Worker,
-            "tag_lock": m.TagLock,
+            "tag_lock": m.TagLock, "scheduled_task": m.ScheduledTask,
         }.items()
     }
 
@@ -376,6 +757,8 @@ def _django_markers() -> dict:
             "uuid": uuid.UUID(int=2**120 + i),
             "text": f"\u00a7{name}",
             "double": 1_000_000.5 + i,
+            "boolean": True,
+            "identifier": f"\u00a7{name}", "literal": f"\u00a7{name}",
             "json": [f"\u00a7{name}"],
         }[kind]
     out["expected_status"] = "\u00a7expected_status"
@@ -383,14 +766,19 @@ def _django_markers() -> dict:
 
 
 @contextmanager
-def _first_statement(connection):
-    """Yields a dict that receives the first statement run inside, which is not executed."""
-    got: dict = {}
+def _first_statement(connection, skip: int = 0):
+    """Yields a dict that receives the first statement run inside (after ``skip`` others),
+    which is not executed."""
+    got: dict = {"skip": skip}
 
     def wrapper(execute, sql, params, many, context):
         if sql.split()[0] in ("SAVEPOINT", "RELEASE", "ROLLBACK", "BEGIN", "SET"):
             return execute(sql, params, many, context)
-        got["sql"], got["params"] = sql, params
+        if got["skip"] > 0:
+            got["skip"] -= 1
+            return execute(sql, params, many, context)
+        if "sql" not in got:
+            got["sql"], got["params"] = sql, params
         raise _Captured
 
     from django.db import transaction
@@ -410,6 +798,7 @@ def django_calls(vendor: str) -> dict:
     from sqlery.contract import worker as worker_contract
     from sqlery.core.ready import SLOTS
     from sqlery.django_sqlery import models as m
+    from sqlery.django_sqlery import registries
     from sqlery.django_sqlery.db_compat import atomic_claim_job_queryset as claimable
 
     pg = vendor == "postgresql"
@@ -432,6 +821,11 @@ def django_calls(vendor: str) -> dict:
     beat = {c: v[c] for c in ("status", "current_job_id", "last_heartbeat")}
     count = {"jobs_processed": v["jobs_processed"]}
     busy = {"total_busy_seconds": v["total_busy_seconds"]}
+    dead = {"status": "dead", "current_job_id": v["current_job_id"]}
+
+    def by_id():
+        return workers.filter(id=v["worker_id"])
+
     failed = {c: v[c] for c in ("finished_at", "duration_seconds", "error", "traceback",
                                 "termination_reason", "runs", *ATTEMPT)}
     started = any_job.filter(
@@ -541,6 +935,11 @@ def django_calls(vendor: str) -> dict:
         "attempt.close": lambda: attempts.filter(
             id=v["attempt_id"], token=v["token"], **is_open
         ).update(finished_at=now, outcome=v["outcome"]),
+        "attempt.unstarted": lambda: list(
+            attempts.filter(worker_id=v["worker_id"], child_pid__isnull=True,
+                            claimed_at__gte=v["since"], **is_open)
+            .values_list("id", "job_id", "token")
+        ),
         "attempt.close_open": lambda: attempts.filter(job_id=job_id, **is_open).update(
             finished_at=now, outcome=v["outcome"]
         ),
@@ -552,6 +951,10 @@ def django_calls(vendor: str) -> dict:
         ).update(child_pid=v["child_pid"]),
         "queue.running_timeouts": lambda: list(
             jobs.running().filter(queue_name=v["queue_name"]).values_list("id", "timeout_seconds")
+        ),
+        "queue.running_timeouts.except": lambda: list(
+            jobs.running().filter(queue_name=v["queue_name"]).exclude(id=job_id)
+            .values_list("id", "timeout_seconds")
         ),
         "tag_lock.existing": lambda: list(
             m.TagLock.objects.filter(tag__in=[v["tags"]]).values_list("tag", flat=True)
@@ -572,6 +975,12 @@ def django_calls(vendor: str) -> dict:
         "worker.beat.count": lambda: worker_row.update(**beat, **count),
         "worker.beat.count.busy": lambda: worker_row.update(**beat, **count, **busy),
         "worker.claimed": at("last_heartbeat", saved_worker),
+        "worker.claimed.busy": lambda: by_id().update(**beat, **busy),
+        "worker.released.busy": lambda: by_id().update(**beat, **count, **busy),
+        "worker.dead": lambda: by_id().update(**dead),
+        "worker.dead.count": lambda: by_id().update(**dead, **count),
+        "worker.dead.busy": lambda: by_id().update(**dead, **busy),
+        "worker.dead.count.busy": lambda: by_id().update(**dead, **count, **busy),
         "worker.release": lambda: workers.filter(
             id=v["worker_id"], current_job_id=job_id
         ).update(**worker_contract.release_fields()),
@@ -579,6 +988,7 @@ def django_calls(vendor: str) -> dict:
             m.JobRegistry, job_id=job_id, registry_type=v["registry_type"],
             metadata=v["metadata"],
         )),
+        "registry.close_started": registries.close_started,
         "schedule.next_run": lambda: m.ScheduledTask.objects.filter(
             enabled=True, next_run_at__isnull=False, queue_name__in=[v["queues"]]
         ).aggregate(m=Min("next_run_at")),
@@ -598,10 +1008,163 @@ def django_calls(vendor: str) -> dict:
         )
         q["tag.running"] = lambda: list(jobs.running().values_list("tags", flat=True))
         q["tag.started"] = lambda: list(started.values_list("tags", flat=True))
+    q.update(_more_django_calls(pg, v, page_of=claimable, create=create, at=at, beat=beat))
     # Several jobs at once: the parenthesised pairs of one repeated group.
     q["job.by_keys"] = lambda: list(
         jobs.filter(Q(id=job_id, created_at=created_at) | Q(id=v["job_ids"], created_at=now))
     )
+    return q
+
+
+def _more_django_calls(pg, v, *, page_of, create, at, beat) -> dict:
+    """The statements ``DjangoBackend`` leaves to the ORM, for an engine without one. A pair
+    ``(call, n)`` means the statement after the first ``n`` that ``call`` runs."""
+    from django.db.models import Count, Exists, F, OuterRef, Q
+
+    from django.db import connection
+
+    from sqlery.core import pg_notify
+    from sqlery.core.ready import SLOTS
+    from sqlery.django_sqlery import models as m
+    from sqlery.django_sqlery import ready as ready_queue
+    from sqlery.django_sqlery.backend import DjangoBackend
+
+    jobs, ready, attempts = m.QueuedJob.objects, m.JobReady.objects, m.JobAttempt.objects
+    workers, any_job, leases = m.Worker.objects, m.JobAll.objects, m.DaemonLease.objects
+    tasks = m.ScheduledTask.objects
+    job_id, limit, created_at = v["job_id"], v["limit"], v["created_at"]
+    ran = {c: v[c] for c in ("finished_at", "duration_seconds", "runs")}
+    failed = {**ran, **{c: v[c] for c in ("error", "traceback", "termination_reason")}}
+    fenced = jobs.filter(id=job_id, created_at=created_at, version=v["expected_version"])
+    owner = {c: v[c] for c in ATTEMPT}
+    here = {"node_id": v["node_id"], "pid": v["pid"]}
+    lost = jobs.waiting().filter(
+        ~Exists(ready.filter(slot__in=SLOTS, job_id=OuterRef("id")))
+    ).filter(~Exists(m.JobBlocked.objects.filter(job_id=OuterRef("id"))))
+    lost_in = jobs.waiting().filter(queue_name__in=[v["queues"]]).filter(
+        ~Exists(ready.filter(slot__in=SLOTS, job_id=OuterRef("id")))
+    ).filter(~Exists(m.JobBlocked.objects.filter(job_id=OuterRef("id"))))
+    ghosts = ready.filter(~Exists(
+        jobs.waiting().filter(id=OuterRef("job_id"), created_at=OuterRef("created_at"))
+    ))
+    taken = {c: v[c] for c in ("daemon_id", "node_id", "pid", "acquired_at", "expires_at")}
+    mine = leases.filter(queue_name__in=[v["queues"]], daemon_id=v["daemon_id"])
+    new_job = {
+        c: v[RENAMED.get(c, c)] for c in (
+            f.attname for f in m.QueuedJob._meta.concrete_fields
+        ) if c not in ("created_at", "allow_parallel", "version", "worker_pid", "child_pid", "status",
+                       "output", "worker_id", "webhook_status", "webhook_retries",
+                       "termination_reason", *failed)
+    }
+
+    def stale(qs):
+        def run():
+            rows = qs
+            if pg:
+                rows = rows.select_for_update(skip_locked=True, of=("self",))
+            return list(rows.values_list("slot", "job_id")[:limit])
+        return run
+
+    def insert_job(parallel):
+        # Its save() also writes the ready entry; the job row comes first.
+        return at("created_at", lambda: m.QueuedJob(
+            **new_job, allow_parallel=parallel).save(force_insert=True))
+
+    def released_worker():
+        row = m.Worker(id=v["worker_id"], **beat, jobs_processed=v["jobs_processed"])
+        row._state.adding = False
+        row.save(update_fields=["status", "current_job_id", "jobs_processed", "last_heartbeat"])
+
+    q = {
+        "job.insert": insert_job(False),
+        "job.insert.parallel": insert_job(True),
+        "schema.tables": connection.introspection.table_names,
+        "job.by_name": lambda: list(jobs.filter(job_name=v["job_name"])),
+        "job.delete_named": jobs.filter(job_name=v["job_name"]).delete,
+        "job.exists": jobs.filter(id=job_id, created_at=created_at).exists,
+        "scheduled_job.insert": at("created_at", create(m.ScheduledJob, **{
+            c: v[c] for c in ("queue_name", "task_path", "payload", "scheduled_at", "priority",
+                              "max_retries")})),
+        "job.fail_in_place.no_attempt.versioned": lambda: fenced.update_in_place(
+            status="failed", version=F("version") + 1, **failed),
+        "job.fail_in_place.waiting": lambda: fenced.filter(
+            ~m._open_attempt_exists()
+        ).update_in_place(status="failed", version=F("version") + 1, **failed),
+        "job.succeed_in_place.versioned": lambda: fenced.update_in_place(
+            status="success", version=F("version") + 1, **ran, output=v["output"], **owner),
+        "job.succeed_in_place.no_attempt.versioned": lambda: fenced.update_in_place(
+            status="success", version=F("version") + 1, **ran, output=v["output"]),
+        "job.pending_retry": lambda: list(jobs.filter(
+            status="failed", termination_reason__startswith="retry_pending",
+            finished_at__isnull=False, finished_at__lte=v["cutoff"],
+        ).order_by("finished_at")[:limit]),
+        "job.stray_terminal": lambda: list(
+            jobs.filter(status__in=m.TERMINAL_STATUSES)
+            .exclude(termination_reason__startswith="retry_pending")
+            .filter(Q(finished_at__isnull=True) | Q(finished_at__lte=v["cutoff"]))
+            .order_by("created_at", "id")[:limit]),
+        "job.running": lambda: list(jobs.running()),
+        "job.running.in_queues": lambda: list(jobs.running().filter(queue_name__in=[v["queues"]])),
+        "job.lost": lambda: list(lost[:limit]),
+        "job.lost.in_queues": lambda: list(lost_in[:limit]),
+        "any_job.link": any_job.filter(id=job_id).values("created_at", "parent_job_id").first,
+        "any_job.has_retry": any_job.filter(parent_job_id=job_id).exists,
+        "attempt.abandoned_count": attempts.filter(job_id=job_id, outcome="abandoned").count,
+        "attempt.abandoned_counts": lambda: list(
+            attempts.filter(job_id__in=[v["job_ids"]], outcome="abandoned")
+            .values_list("job_id").annotate(c=Count("id"))),
+        "ready.ghosts": stale(ghosts),
+        "ready.ghosts.in_queues": stale(ghosts.filter(queue_name__in=[v["queues"]])),
+        "blocked.page": lambda: list(
+            m.JobBlocked.objects.filter(job_id__gt=v["after_job_id"]).order_by("job_id")
+            .values_list("job_id", "created_at").distinct()[:limit]),
+        "worker.insert": at("last_heartbeat", create(
+            m.Worker, id=v["worker_id"], **{**here, **beat}, jobs_processed=v["jobs_processed"],
+            total_busy_seconds=v["total_busy_seconds"])),
+        "worker.find": lambda: workers.get(**here),
+        "worker.forget": lambda: jobs.filter(worker_id__in=[v["worker_ids"]]).update_in_place(
+            worker=None),
+        "worker.delete": lambda: workers.filter(id__in=[v["worker_ids"]])._raw_delete("default"),
+        "worker.list": lambda: list(workers.all().order_by("-last_heartbeat")),
+        "worker.list.active": lambda: list(
+            workers.all().filter(last_heartbeat__gte=v["cutoff"]).exclude(status="dead")
+            .order_by("-last_heartbeat")),
+        "worker.mark_dead": lambda: workers.filter(id=v["worker_id"]).update(
+            status="dead", current_job_id=None),
+        "worker.busy_with": workers.filter(current_job_id=job_id, status="busy").first,
+        "worker.released": at("last_heartbeat", released_worker),
+        "worker.beat.busy": lambda: workers.filter(**here).update(
+            **beat, total_busy_seconds=v["total_busy_seconds"]),
+        "tag_lock.add": lambda: m.TagLock.objects.bulk_create(
+            [m.TagLock(tag=v["tag"])], ignore_conflicts=True),
+        "lease.take.expired": lambda: leases.filter(
+            queue_name=v["queue_name"], expires_at__lt=v["now"]).update(**taken),
+        "lease.insert": create(m.DaemonLease, queue_name=v["queue_name"], **taken),
+        "lease.renew": lambda: mine.update(expires_at=v["expires_at"]),
+        "lease.release": mine.delete,
+        "schedule.due": lambda: list(
+            tasks.filter(enabled=True, next_run_at__lte=v["now"]).order_by("next_run_at")),
+        "schedule.advance": lambda: tasks.filter(
+            id=v["task_id"], next_run_at=v["observed_at"], enabled=True
+        ).update(next_run_at=v["next_run_at"]),
+        "schedule.set_next_run": lambda: tasks.filter(id=v["task_id"]).update(
+            next_run_at=v["next_run_at"]),
+        "schedule.finish": lambda: tasks.filter(id=v["task_id"]).update(
+            enabled=False, next_run_at=None),
+        "schedule.pending": jobs.filter(
+            scheduled_task_id=v["task_id"], status__in=["queued", "running"]).exists,
+    }
+    if pg:
+        def bounded():
+            with ready_queue._bounded_statements(10):
+                pass
+
+        q["worker.lock_address"] = lambda: workers.select_for_update().get(**here)
+        q["config.show_statement_timeout"] = bounded
+        q["config.set_statement_timeout"] = (bounded, 1)
+        q["notify.send"] = lambda: pg_notify._fire_django_notify(v["channel"])
+        q["schema.is_partitioned"] = DjangoBackend()._partitioned_pg
+    del page_of
     return q
 
 
@@ -615,6 +1178,7 @@ def django_finish_statements() -> dict:
     versioned = (v["expected_version"], None, False)
     waiting = (v["expected_version"], None, True)
     settle = (None, v["expected_status"], False)
+    ancestors = (None, ("queued", "running", "failed", "shutting_down"), False)
     out = {}
 
     def statements(columns, fences):
@@ -634,10 +1198,13 @@ def django_finish_statements() -> dict:
             ("failed.no_attempt.versioned", (*ran, *error), versioned),
             ("waiting", (*ran, *error), waiting),
             ("settle", ("termination_reason",), settle),
+            ("unchanged", (), settle),
+            ("cascade", (), ancestors),
         ):
             out["finish.insert." + name] = statements(columns, fences)[1]
         for name, fences in (
             (".versioned", versioned), (".waiting", waiting), (".settle", settle),
+            (".cascade", ancestors),
         ):
             lock, _, delete = statements((), fences)
             out["finish.lock" + name] = lock
@@ -652,19 +1219,22 @@ def django_refs(connection) -> dict:
     vendor = connection.vendor
     by_value = {}
     for name, value in _django_markers().items():
+        if value is True:
+            continue  # equal to 1: queries with a boolean come in two variants
         by_value[_plain(value)] = name
         if isinstance(value, dt.datetime):
             by_value[str(connection.ops.adapt_datetimefield_value(value))] = name
     columns = django_columns()
     captured = {}
     for name, call in django_calls(vendor).items():
-        with _first_statement(connection) as got:
+        call, skip = call if isinstance(call, tuple) else (call, 0)
+        with _first_statement(connection, skip) as got:
             call()
         captured[name] = (got["sql"], got["params"])
     captured.update(django_finish_statements())
     if vendor != "postgresql":  # history.move locks the row on PostgreSQL only
         captured = {n: s for n, s in captured.items() if not n.startswith("finish.lock")}
-    out = {}
+    out = {} if vendor != "postgresql" else postgres_text_refs()
     for name, (sql, args) in captured.items():
         params: dict = {}
         rest = iter(args or ())
@@ -678,6 +1248,9 @@ def django_refs(connection) -> dict:
             return f":{param}[]" if param in LISTS and name != "job.by_keys" else f":{param}"
 
         text = re.sub("%s", one, sql)
+        if name == "config.set_statement_timeout":  # captured with the 10 s it was asked for
+            assert "'10000ms'" in text
+            text, params["timeout"] = text.replace("'10000ms'", ":timeout"), {}
         text = text.replace(str(_django_markers()["limit"]), ":limit")
         if ":limit" in text:
             params["limit"] = {}
@@ -710,6 +1283,9 @@ def _plain(value):
 def _literal(value, vendor: str) -> str:
     if value is None:
         return "NULL"
+    value = getattr(value, "obj", value)  # psycopg Jsonb
+    if isinstance(value, (list, dict)):
+        value = json.dumps(value)
     if isinstance(value, bool):
         return ("true" if value else "false") if vendor == "postgresql" else str(int(value))
     if isinstance(value, int):

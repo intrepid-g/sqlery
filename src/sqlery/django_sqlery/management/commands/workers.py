@@ -9,6 +9,7 @@ import signal
 
 from django.core.management.base import BaseCommand
 from sqlery.django_sqlery.models import Worker
+from sqlery.core import engine_watch
 from sqlery.core.worker_pool import WorkerPoolManager
 from sqlery.django_sqlery.settings import get_setting
 from sqlery.compat import get_backend
@@ -153,6 +154,7 @@ class Command(BaseCommand):
             sig = signal.SIGKILL if force else signal.SIGTERM
             sig_name = "SIGKILL" if force else "SIGTERM"
 
+            engine_watch.note_told([worker.pid], worker.node_id)  # SIGKILL looks like a crash
             try:
                 os.kill(worker.pid, sig)
                 self.stdout.write(

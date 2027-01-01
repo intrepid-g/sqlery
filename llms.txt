@@ -2,7 +2,7 @@
 
 > Database-backed Python job queue and cron scheduler (PostgreSQL or SQLite, no broker) with a Celery/RQ-like API, for Django and for standalone code (FastAPI, Flask, scripts).
 
-Version 0.37.2+python, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
+Version 0.39.0+blood, Python >= 3.13 (pyproject `requires-python`). The database is the queue, the result store and the scheduler. Two integration modes share one job API: Django (ORM, management commands) and standalone (SQLAlchemy/SQLModel, `sqlery-worker` CLI). Many prose docs are stale (see "Stale docs" below). When docs and source disagree, source wins: start at `src/sqlery/__init__.py`.
 
 Every snippet below was run against SQLite on sqlery 0.28.0 unless marked UNVERIFIED.
 
@@ -11,12 +11,12 @@ Every snippet below was run against SQLite on sqlery 0.28.0 unless marked UNVERI
 Extras: `postgres` (`psycopg[binary]`), `django` (Django >= 5.2), `standalone` (SQLModel, FastAPI, uvicorn, Typer, Alembic), `cli` (Typer + Rich only).
 
 ```
-pip install "sqlery[standalone] @ git+https://github.com/intrepid-g/sqlery.git@v0.37.2-python"                # standalone mode
-pip install "sqlery[django,postgres] @ git+https://github.com/intrepid-g/sqlery.git@v0.37.2-python"           # Django mode
+pip install "sqlery[standalone] @ git+https://github.com/intrepid-g/sqlery.git@v0.39.0-blood"                # standalone mode
+pip install "sqlery[django,postgres] @ git+https://github.com/intrepid-g/sqlery.git@v0.39.0-blood"           # Django mode
 uv pip install -e ".[standalone]"         # from a checkout
 ```
 
-sqlery is not on PyPI yet, so install from GitHub. Pin a release tag (the `@v0.37.2-python` above; tags are on the releases page), never `main`: it can contain unreleased schema changes.
+sqlery is not on PyPI yet, so install from GitHub. Pin a release tag (the `@v0.39.0-blood` above; tags are on the releases page), never `main`: it can contain unreleased schema changes.
 
 Gotcha: the Django migrations import `django.contrib.postgres`, which needs an importable psycopg even when you run on SQLite. The `postgres` extra is `psycopg[binary]`, which bundles libpq. For the system libpq, install `psycopg[c]` instead.
 
@@ -147,7 +147,7 @@ Workers (daemon, `sqlery-worker`, `rqworker`) are the default for production. Th
 
 1. Jobs are stored by dotted path `module.qualname` and imported by the worker. Define jobs at module level in an importable module, not in `__main__`, a lambda, a closure or a method. The worker process needs that module on `PYTHONPATH` (standalone) or in an installed app (Django, `tasks` module).
 2. Arguments go through JSON. Standalone rejected `datetime`, `set` and `Decimal` at enqueue (`TypeError ... not JSON serializable`). Django accepted `datetime` at enqueue (stored as JSON, so the job most likely receives a string, not a datetime; UNVERIFIED) and rejected `set`. Pass ids and ISO strings, and load objects inside the job.
-3. Make jobs idempotent. Retries re-run the job; with `TASK_ACKS_LATE=True` (or `@job(acks_late=True)`, plus `reject_on_worker_lost=True` for forked child crashes), a job on a crashed or stalled worker is requeued up to `MAX_CRASH_REQUEUES` times (default `3`; off by default, matching Celery). Stale completions are fenced (`JobFencingError`), and mid-retry crashes are recovered via `retry_pending`.
+3. Make jobs idempotent. Retries re-run the job; with `TASK_ACKS_LATE=True` (or `@job(acks_late=True)`, plus `reject_on_worker_lost=True` for forked child crashes), a job on a crashed or stalled worker is requeued up to `MAX_CRASH_REQUEUES` times (default `3`; off by default, matching Celery). `max_retries` does not cover crashes unless `RETRY_ON_CRASH=True` (env `SQLERY_RETRY_ON_CRASH`; default `False`); where `acks_late` covers the crash it alone decides. Stale completions are fenced (`JobFencingError`), and mid-retry crashes are recovered via `retry_pending`.
 4. Never use `sqlery.backends.BackendFactory` (removed in v0.13). Use `sqlery.compat.initialize()` and `get_backend()`. `initialize()` raises in Django mode; it is standalone only.
 5. `from sqlery import initialize` fails: it is not exported. Import from `sqlery.compat`.
 6. Run workers as separate processes. Workers use a prefork child that runs many jobs, so module-level state and memory persist across jobs until `WORKER_MAX_TASKS_PER_CHILD`. After a deploy, restart the daemon (it runs preloaded code). The daemon forks workers; do not hold DB connections or open sockets at import time of task modules, because the launcher imports them before forking.
@@ -162,6 +162,7 @@ Accurate as of the 0.28 source (spot-checked; confirm a setting name in `setting
 
 - [CHANGELOG.md](CHANGELOG.md): the most current statement of semantics (claims, retries, worker pool, upgrade notes). Read the top sections first.
 - [docs/CELERY_PARITY.md](docs/CELERY_PARITY.md): `apply_async`, `AsyncResult`, retries, canvas, revoke, signals, time limits, solar schedules.
+- `sqlery.compat.celery`: Celery 5.5's import paths (`Celery`, `shared_task`, `canvas`, `result`, `schedules`, `signals`, `exceptions`, `states`, `utils.log`) for projects that migrate; for new code use `from sqlery import job`. What sqlery lacks is a no-op with `CompatWarning`, or raises `CompatNotSupportedError` where that would lose work. `beat_schedule` runs only after `app.sync_beat_schedule()` (call it at each deploy; a schedule that is not synced is logged as an error by the scheduler and warned about on the first call). A task without `time_limit` is stopped after 600 s. Table of all paths: docs/CELERY_PARITY.md, "Import paths".
 - [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md): `SQLERY_*` variables (the worker-pool section is current; check the rest).
 - [docs/design/queue-robustness.md](docs/design/queue-robustness.md): claiming, ready queue, partitions, recovery.
 - [docs/guides/scheduled-tasks-vs-tick-loop.md](docs/guides/scheduled-tasks-vs-tick-loop.md): when to use `ScheduledTask` instead of a custom polling loop.
@@ -173,7 +174,7 @@ Accurate as of the 0.28 source (spot-checked; confirm a setting name in `setting
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): worker-pool and tuning sections are current; the database-connection examples use `BackendFactory` and are stale.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): large; some parts predate v0.13. Verify against source.
-- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked. `sqlery.compat.rq` is a drop-in package supporting RQ 1.x, 2.x, and 3.x public APIs (submodules `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, `webhook`), with documented approximations for `Repeat`, `RateLimit`, and `Webhook`.
+- [docs/MIGRATION_FROM_CELERY.md](docs/MIGRATION_FROM_CELERY.md), [docs/MIGRATION_FROM_RQ.md](docs/MIGRATION_FROM_RQ.md), [docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md](docs/MIGRATION_FROM_DJANGO_TASKS_SCHEDULER.md): concept mapping; code samples unchecked. `sqlery.compat.rq` is a drop-in package supporting RQ 1.x, 2.x, and 3.x public APIs (submodules `job`, `queue`, `worker`, `registry`, `decorators`, `exceptions`, `callbacks`, `repeat`, `rate_limit`, `webhook`, `timeouts`, `cron`), with documented approximations for `Repeat`, `RateLimit`, and `Webhook`.
 - [docs/SECURITY.md](docs/SECURITY.md), [docs/TESTING.md](docs/TESTING.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): background reading, unchecked.
 - [tests/](tests/): behaviour reference (for example `test_canvas.py`, `test_async_worker.py`, `test_async_result.py`).
 

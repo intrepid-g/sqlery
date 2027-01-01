@@ -1,0 +1,6 @@
+Package {
+    name: "claimer"
+    version: "0.1.0"
+    entry: "claimer.main"
+    deps: [Dep { name: "db", caps: [.Clock, .Fs], allow_ffi: true }]
+}

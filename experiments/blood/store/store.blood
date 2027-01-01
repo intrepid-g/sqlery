@@ -1,0 +1,324 @@
+/// The connection, its transactions, the log, and running queries of the catalogue.
+namespace store
+
+/// One database connection with the settings the store needs. Close it with [[Store.close]].
+pub linear struct Store {
+    priv conn: db.Conn
+    pub config: Config
+    priv times: db.Times
+    priv target: Target
+    /// How many transactions and savepoints are open; a standalone session counts as one.
+    priv depth: u64
+    /// A standalone SQLite session begins with its first write, as pysqlite does: it has not yet.
+    priv lazy: bool
+    /// What to do once the outermost transaction has committed.
+    priv hooks: Vec<Hook>
+    priv next_savepoint: u64
+    priv savepoints: Vec<u64>
+    priv log: Vec<Record>
+    /// Committed failures of the store whose webhook the host must send.
+    priv webhooks: Vec<Webhook>
+    priv partitioned: Option<bool>
+    /// The job [[claim_job]] returned last: its completion need not read it back.
+    priv claimed: Option<Job>
+    /// Whether the rotation sequence is known to exist, and when it was last looked for in vain.
+    priv has_sequence: bool
+    priv sequence_retry: Option<std.time.Timer>
+    /// See [[Store.take_refused]].
+    priv refused: Option<Refused>
+}
+
+/// A query of the catalogue and its values, for an error message that quotes them.
+pub struct Refused { pub query: str, pub params: Vec<(str, db.Value)>, pub rows: Vec<Vec<(str, db.Value)>> }
+
+/// The four texts the catalogue keeps of a query.
+@derive(Copy, Eq, Show)
+priv enum Target { DjangoPostgres, DjangoSqlite, StandalonePostgres, StandaloneSqlite }
+
+/// `depth` is that of the transaction or savepoint it was asked in: rolling that back forgets it.
+priv struct Hook { priv depth: u64, priv action: Action }
+
+priv enum Action {
+    Recheck { job_id: i64, created_at: db.Timestamp }
+    Notify(str)
+    Deliver(i64)
+}
+
+pub fn open(move target: db.Target, move options: db.Options, move config: Config) -> Store needs { db.Native } fails { db.Error } {
+    let times = options.times.clone()
+    let conn = db.connect(move target, move options)?
+    let postgres = conn.engine() is .Postgres
+    let kind: Target = match config.integration {
+        .Django => if postgres { .DjangoPostgres } else { .DjangoSqlite }
+        .Standalone => if postgres { .StandalonePostgres } else { .StandaloneSqlite }
+    }
+    Store { conn, config, times, target: kind, depth: 0, lazy: false, hooks: [], next_savepoint: 1, savepoints: [], log: [], webhooks: [], partitioned: .None, claimed: .None, has_sequence: false, sequence_retry: .None, refused: .None }
+}
+
+/// The query the database refused last, once; none when it was a COMMIT.
+pub fn Store.take_refused(mut s: Store) -> Option<Refused> { std.mem.replace(mut s.refused, .None) }
+
+pub fn Store.close(move s: Store) needs { db.Native } {
+    let Store { conn, .. } = move s
+    conn.close()
+}
+
+priv fn postgres(s: Store) -> bool { s.target is .DjangoPostgres | .StandalonePostgres }
+priv fn django(s: Store) -> bool { s.target is .DjangoPostgres | .DjangoSqlite }
+
+// ---- log ---------------------------------------------------------------------------------------
+
+pub fn Store.take_log(mut s: Store) -> Vec<Record> { std.mem.take(mut s.log) }
+pub fn Store.take_webhooks(mut s: Store) -> Vec<Webhook> { std.mem.take(mut s.webhooks) }
+
+priv fn note(mut s: Store, level: Level, logger: str, move message: str) { s.log.push(Record { logger: logger.clone(), level, message }) }
+
+// ---- connection --------------------------------------------------------------------------------
+
+pub fn Store.reconnect(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    forget(mut s)
+    s.conn.reconnect()?
+}
+
+pub fn Store.probe(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { let _ = s.conn.script("SELECT 1")? }
+
+priv fn forget(mut s: Store) {
+    s.depth = 0
+    s.lazy = false
+    s.hooks.clear()
+    s.savepoints.clear()
+}
+
+/// `core/db_resilience.py::reconnect_delay`, `attempt` from 0: full jitter over an exponential ceiling.
+pub fn reconnect_delay(attempt: i64, base: f64, cap: f64) -> f64 needs { std.sys.Random } {
+    let doubled = base * std.f64.exp2(std.num.min(attempt, 32).to_f64())
+    unit() * (if doubled < cap { doubled } else { cap })
+}
+
+/// A number from 0 up to, but not including, 1: `random.random()`.
+priv fn unit() -> f64 needs { std.sys.Random } {
+    let n = try std.rand.below(9007199254740992)
+    (if n is .Ok(x) { x } else { 0 }).to_f64() / 9007199254740992.0
+}
+
+// ---- transactions ------------------------------------------------------------------------------
+
+pub fn Store.enter(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { if django(s) { begin(mut s)? } }
+pub fn Store.leave(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { if django(s) { commit(mut s)? } }
+pub fn Store.abort(mut s: Store) needs { db.Native } { if django(s) { undo(mut s) } }
+
+/// `transaction.atomic()`, or a standalone session: a transaction, inside one a savepoint.
+priv fn begin(mut s: Store) needs { db.Native } fails { db.Error } {
+    if s.depth == 0 {
+        match s.target {
+            .StandaloneSqlite => s.lazy = true
+            .StandalonePostgres => {
+                // SQLAlchemy pings a pooled connection before each session and replaces a dead one.
+                // BEGIN tells the same, and nothing has happened yet that could be lost.
+                if (try s.conn.begin(.Default)) is .Err(e) {
+                    if !e.is_connection_lost() { fail e.clone() }
+                    s.conn.reconnect()?
+                    s.conn.begin(.Default)?
+                }
+            }
+            // `write_atomic`: the write lock before the first read.
+            .DjangoSqlite => s.conn.begin(if s.config.transaction_mode is .Exclusive { .Exclusive } else { .Immediate })?
+            .DjangoPostgres => s.conn.begin(.Default)?
+        }
+    } else {
+        let id = s.next_savepoint
+        s.next_savepoint += 1
+        let _ = s.conn.script("SAVEPOINT s$id")?
+        s.savepoints.push(id)
+    }
+    s.depth += 1
+}
+
+priv fn commit(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if s.depth > 1 {
+        let id = s.savepoints[s.savepoints.len() - 1]
+        let _ = s.conn.script("RELEASE SAVEPOINT s$id")?
+        let _ = try s.savepoints.pop()
+        s.depth -= 1
+        for h in mut s.hooks { if h.depth > s.depth { h.depth = s.depth } }
+        return
+    }
+    if s.lazy { s.lazy = false } else { s.conn.commit()? }
+    s.depth = 0
+    let hooks = std.mem.take(mut s.hooks)
+    for h in move hooks { act(mut s, h.action) }
+}
+
+/// Rolls back what [[begin]] opened last. If that fails the connection is lost, and with it the transaction.
+priv fn undo(mut s: Store) needs { db.Native } {
+    if s.depth == 0 { return }
+    let level = s.depth
+    if level > 1 {
+        let id = s.savepoints[s.savepoints.len() - 1]
+        let _ = try s.conn.script("ROLLBACK TO SAVEPOINT s$id")
+        let _ = try s.conn.script("RELEASE SAVEPOINT s$id")
+        let _ = try s.savepoints.pop()
+    } else if s.lazy {
+        s.lazy = false
+    } else {
+        let _ = try s.conn.rollback()
+    }
+    s.depth -= 1
+    s.hooks.retain { h => h.depth < level }
+}
+
+/// The session around one write in standalone mode; in Django mode a single statement needs none.
+priv fn begin_alone(mut s: Store) needs { db.Native } fails { db.Error } { if !django(s) { begin(mut s)? } }
+priv fn commit_alone(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } { if !django(s) { commit(mut s)? } }
+priv fn undo_alone(mut s: Store) needs { db.Native } { if !django(s) { undo(mut s) } }
+
+/// `transaction.on_commit`: at once when no transaction is open.
+priv fn after(mut s: Store, move action: Action) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    if s.depth == 0 { act(mut s, action) } else { s.hooks.push(Hook { depth: s.depth, action }) }
+}
+
+priv fn act(mut s: Store, action: Action) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    match action {
+        .Recheck { job_id, created_at } => recheck_quietly(mut s, job_id, created_at)
+        .Notify(channel) => send_notify(mut s, channel)
+        .Deliver(job_id) => s.webhooks.push(Webhook { job_id, event: "failure" })
+    }
+}
+
+/// `core/pg_notify.py`: a lost wake-up only costs a poll interval.
+priv fn send_notify(mut s: Store, channel: str) needs { db.Native } {
+    match (try q(mut s, "notify.send", [("channel", .Text(channel.clone()))])) {
+        .Ok(_) => {}
+        .Err(e) => note(mut s, .Warning, "sqlery.core.pg_notify", "pg_notify fire failed for channel '$channel'\n${e.message}")
+    }
+}
+
+// ---- queries -----------------------------------------------------------------------------------
+
+/// Runs a query of the catalogue. A list parameter is given once per element.
+priv fn q(mut s: Store, name: str, params: [(str, db.Value)]) -> db.Rows needs { db.Native } fails { db.Error } { many(mut s, name, params, [])? }
+
+/// Runs a query with a repeated group, which must not be empty.
+priv fn many(mut s: Store, name: str, params: [(str, db.Value)], rows: [Vec<(str, db.Value)>]) -> db.Rows needs { db.Native } fails { db.Error } {
+    s.refused = .None
+    match move (try run_query(mut s, name, params, rows)) {
+        .Ok(found) => found
+        .Err(e) => {
+            if !django(s) { s.refused = .Some(Refused { query: name.clone(), params: params.to_vec(), rows: rows.to_vec() }) }
+            fail e
+        }
+    }
+}
+
+priv fn run_query(mut s: Store, name: str, params: [(str, db.Value)], rows: [Vec<(str, db.Value)>]) -> db.Rows needs { db.Native } fails { db.Error } {
+    let marked = query_text(name, s.target)
+    if marked == "" { fail misuse("no query $name for ${s.target}") }
+    let sql = ""
+    let values: Vec<db.Value> = []
+    let start: u64 = 0
+    while next_mark(marked, start) is .Some((from, to)) {
+        sql.push(marked[start..from])
+        if marked[from..to + 1] == "`{rows}`" {
+            let (row, separator) = query_rows(name, s.target)
+            for i in 0..rows.len() {
+                if i > 0 { sql.push(separator) }
+                fill(name, row, rows[i], postgres(s), mut sql, mut values)?
+            }
+        } else {
+            put(name, marked[from + 1..to], params, postgres(s), mut sql, mut values)?
+        }
+        start = to + 1
+    }
+    sql.push(marked[start..marked.len()])
+    if s.lazy && writes(sql) {
+        s.conn.begin(.Default)?
+        s.lazy = false
+    }
+    if s.depth > 0 || django(s) { return s.conn.run(sql, values)? }
+    // A standalone read outside a transaction: a dead pooled connection is replaced, as in [[begin]].
+    match (try s.conn.run(sql, values)) {
+        .Ok(rows) => rows
+        .Err(e) => {
+            if !e.is_connection_lost() { fail e }
+            s.conn.reconnect()?
+            s.conn.run(sql, values)?
+        }
+    }
+}
+
+// ---- retrying ----------------------------------------------------------------------------------
+
+/// `retry_on_db_error`: whether to run `what` again after its attempt number `attempt`, from 0. Waits
+/// and reconnects. Inside a transaction it never does: only the whole of that can be tried again.
+priv fn again(mut s: Store, e: db.Error, attempt: i64, what: str) -> bool needs { db.Native, std.sys.Clock } {
+    if s.depth > 0 || attempt >= 3 || !e.is_transient() { return false }
+    let delay = 0.1 * std.f64.exp2(attempt.to_f64())
+    note(mut s, .Warning, "sqlery.core.db_resilience", "Transient DB error in $what (attempt ${attempt + 1}/4), retrying in ${std.text.fmt_f64_fixed_ties_even(delay, 2)}s: ${e.message}")
+    let _ = try s.conn.reconnect()
+    std.time.sleep(std.time.millis((delay * 1000.0).to_i64()))
+    true
+}
+
+/// Whether pysqlite would begin a transaction before this statement.
+priv fn writes(sql: str) -> bool { sql.starts_with("INSERT") || sql.starts_with("UPDATE") || sql.starts_with("DELETE") }
+
+priv fn misuse(move message: str) -> db.Error { db.Error { engine: .Postgres, kind: .Usage, code: "", message } }
+
+/// Where the next mark opens and closes.
+priv fn next_mark(text: str, start: u64) -> Option<(u64, u64)> {
+    let raw = std.bytes.of_str(text)
+    let from = std.bytes.find_byte(raw, start, raw.len(), '`')
+    if from >= raw.len() { return .None }
+    .Some((from, std.bytes.find_byte(raw, from + 1, raw.len(), '`')))
+}
+
+priv fn fill(query: str, marked: str, params: [(str, db.Value)], postgres: bool, mut sql: str, mut values: Vec<db.Value>) fails { db.Error } {
+    let start: u64 = 0
+    while next_mark(marked, start) is .Some((from, to)) {
+        sql.push(marked[start..from])
+        put(query, marked[from + 1..to], params, postgres, mut sql, mut values)?
+        start = to + 1
+    }
+    sql.push(marked[start..marked.len()])
+}
+
+/// Writes what one mark stands for.
+priv fn put(query: str, mark: str, params: [(str, db.Value)], postgres: bool, mut sql: str, mut values: Vec<db.Value>) fails { db.Error } {
+    let rest = mark[1..mark.len()]
+    if mark == "-" { bind(.Null, postgres, mut sql, mut values); return }
+    if mark.starts_with("=") { bind(.Text(rest.clone()), postgres, mut sql, mut values); return }
+    if mark.starts_with("#") { bind(.Int(std.num.parse_i64(rest) ?? 0), postgres, mut sql, mut values); return }
+    if mark.starts_with("\"") || mark.starts_with("'") {
+        let quote = mark[0..1]
+        for p in params {
+            if p.0 != rest { continue }
+            let .Text(text) = p.1 else { fail misuse("$query: $rest is not text") }
+            sql.push(quote)
+            sql.push(text.replace(quote, "$quote$quote"))
+            sql.push(quote)
+            return
+        }
+        fail misuse("$query: no $rest")
+    }
+    if (try mark.find("[]")) is .Ok(at) {
+        let first = true
+        for p in params {
+            if p.0 != mark[0..at] { continue }
+            if !first { sql.push(", ") }
+            first = false
+            bind(p.1.clone(), postgres, mut sql, mut values)
+            sql.push(mark[at + 2..mark.len()])
+        }
+        if first { sql.push("NULL") }
+        return
+    }
+    for p in params {
+        if p.0 == mark { bind(p.1.clone(), postgres, mut sql, mut values); return }
+    }
+    fail misuse("$query: no $mark")
+}
+
+priv fn bind(move value: db.Value, postgres: bool, mut sql: str, mut values: Vec<db.Value>) {
+    values.push(value)
+    if postgres { sql.push("$$${values.len()}") } else { sql.push("?") }
+}

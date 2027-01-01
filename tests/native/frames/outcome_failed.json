@@ -1,0 +1,14 @@
+{
+  "type": "outcome",
+  "code": 33,
+  "from": "child",
+  "to": "parent",
+  "body": {
+    "ok": false,
+    "error": "card refused",
+    "traceback": "Traceback (most recent call last):\n  ...\nValueError: card refused\n",
+    "will_retry": true,
+    "delay": 1.5,
+    "seconds": 0.5
+  }
+}

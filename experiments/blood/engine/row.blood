@@ -1,0 +1,41 @@
+/// Job rows as the child reads them: section 4 of PROTOCOL.md.
+namespace engine
+
+pub fn row_of(j: store.Job, django: bool) -> db.Json {
+    let out: Vec<db.Entry> = [
+        entry("id", int(j.id)), entry("created_at", time(j.created_at)), entry("task_path", text(j.task_path)),
+        entry("kwargs", text_or_null(j.kwargs)), entry("queue_name", text(j.queue_name)), entry("priority", int(j.priority)),
+        entry("status", text(j.status)), entry("version", int(j.version)), entry("parent_job_id", int_or_null(j.parent_job_id)),
+        entry("retry_count", int(j.retry_count)), entry("max_retries", int(j.max_retries)),
+        entry("retry_backoff", .Float(j.retry_backoff)), entry("allow_parallel", .Bool(j.allow_parallel)),
+        entry("timeout_seconds", int_or_null(j.timeout_seconds)), entry("tags", text_or_null(j.tags)),
+        entry("dependencies", text_or_null(j.dependencies)), entry("runs", text_or_null(j.runs)), entry("meta", text_or_null(j.meta)),
+        entry("job_name", text_or_null(j.job_name)), entry("retry_intervals", text_or_null(j.retry_intervals)),
+        entry("on_success_path", text(j.on_success_path)), entry("on_failure_path", text(j.on_failure_path)),
+        entry("ttl", int_or_null(j.ttl)), entry("result_ttl", int_or_null(j.result_ttl)), entry("failure_ttl", int_or_null(j.failure_ttl)),
+        entry("scheduled_task_id", int_or_null(j.scheduled_task_id)), entry("worker_id", uuid_or_null(j.worker_id)),
+        entry("worker_pid", int_or_null(j.worker_pid)), entry("child_pid", int_or_null(j.child_pid)),
+        entry("scheduled_at", time_or_null(j.scheduled_at)), entry("started_at", time_or_null(j.started_at)),
+        entry("finished_at", time_or_null(j.finished_at)),
+        entry("duration_seconds", match j.duration_seconds { .Some(x) => .Float(x), .None => .Null }),
+        entry("output", text(j.output)), entry("error", text(j.error)), entry("traceback", text(j.traceback)),
+        entry("termination_reason", text(j.termination_reason)),
+    ]
+    if django {
+        out.push(entry("webhook_url", text_or_null(j.webhook_url)))
+        out.push(entry("webhook_events", text_or_null(j.webhook_events)))
+        out.push(entry("webhook_status", text_or_null(j.webhook_status)))
+        out.push(entry("webhook_retries", int_or_null(j.webhook_retries)))
+        out.push(entry("webhook_max_retries", int_or_null(j.webhook_max_retries)))
+    }
+    .Object(out)
+}
+
+priv fn uuid_or_null(value: Option<std.Uuid>) -> db.Json { match value { .Some(u) => .Text(u.text()), .None => .Null } }
+
+pub fn attempt_row(a: store.Attempt) -> db.Json {
+    .Object([
+        entry("id", int(a.id)), entry("token", text(a.token)), entry("claimed_at", time(a.claimed_at)),
+        entry("worker_id", uuid_or_null(a.worker_id)), entry("worker_pid", int_or_null(a.worker_pid)),
+    ])
+}

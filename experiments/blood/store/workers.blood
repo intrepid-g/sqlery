@@ -1,0 +1,272 @@
+/// Worker rows: registration, heartbeats, pauses, and the sweep of silent workers.
+namespace store
+
+/// The `(node, pid)` of a `worker_<node>_<pid>` name.
+priv fn address_of(s: Store, worker_id: str) -> Option<(str, i64)> fails { db.Error } {
+    if !worker_id.starts_with("worker_") { return .None }
+    let last = std.text.rfind(worker_id, "_") ?? 0
+    if last < 7 { return .None }
+    .Some((worker_id[7..last].clone(), pid_of(s, worker_id[last + 1..worker_id.len()])?))
+}
+
+priv fn pid_of(s: Store, text: str) -> i64 fails { db.Error } {
+    let .Some(number) = py_int(text, s.config.unicode) else { fail misuse("invalid literal for int() with base 10: ${quoted(text)}") }
+    let read: Option<i64> = (try std.num.parse_i64(number)).ok()
+    let .Some(n) = read else {
+        // PostgreSQL compares a number of any size, and finds no row.
+        if postgres(s) { return clipped(number) }
+        fail misuse("Python int too large to convert to SQLite INTEGER")
+    }
+    n
+}
+
+/// Claimers of the Lambda and HTTP triggers, which have no worker row.
+priv fn ephemeral(worker_id: str) -> bool { worker_id.starts_with("lambda-") || worker_id.starts_with("trigger-") }
+
+/// `_worker_pk`: a UUID as it is, any other name as `uuid5(NAMESPACE_URL, "sqlery-worker:<name>")`.
+priv fn worker_key(worker_id: str) -> std.Uuid {
+    if (try std.Uuid.parse(worker_id)) is .Ok(id) { return id }
+    let named: Vec<u8> = [0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]
+    for b in std.bytes.of_str("sqlery-worker:$worker_id") { named.push(b) }
+    let hash = std.crypto.sha1(named)
+    hash[6] = (hash[6] & 0x0f) | 0x50
+    hash[8] = (hash[8] & 0x3f) | 0x80
+    let text = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { text.push("-") }
+        push_hex(mut text, hash[i])
+    }
+    (try std.Uuid.parse(text)) .ok() ?? std.Uuid.nil()
+}
+
+priv fn push_hex(mut out: str, b: u8) {
+    let digits = "0123456789abcdef"
+    let high = (b >> 4).to_u64()
+    let low = (b & 15).to_u64()
+    out.push(digits[high..high + 1])
+    out.push(digits[low..low + 1])
+}
+
+priv fn worker_of(rows: db.Rows, i: u64, times: db.Times) -> WorkerRow fails { db.Error } {
+    WorkerRow {
+        id: rows.uuid(i, at(rows, "id")?)?,
+        node_id: text_of(rows, i, "node_id")?,
+        pid: int_of(rows, i, "pid")?,
+        status: text_of(rows, i, "status")?,
+        current_job_id: maybe_int(rows, i, "current_job_id")?,
+        last_heartbeat: time_of(rows, i, "last_heartbeat", times)?,
+        paused_until: if has(rows, "paused_until") { maybe_time(rows, i, "paused_until", times)? } else { .None },
+        jobs_processed: maybe_int(rows, i, "jobs_processed")? ?? 0,
+    }
+}
+
+priv fn one_worker(mut s: Store, name: str, params: [(str, db.Value)]) -> Option<WorkerRow> needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, name, params)?
+    if rows.len() == 0 { .None } else { .Some(worker_of(rows, 0, s.times)?) }
+}
+
+priv fn address(node: str, pid: i64) -> Vec<(str, db.Value)> { [("node_id", .Text(node.clone())), ("pid", .Int(pid))] }
+
+/// `_resolve_worker` in Django mode; standalone rows are found by their key.
+priv fn resolve_worker(mut s: Store, worker_id: str) -> Option<WorkerRow> needs { db.Native } fails { db.Error } {
+    if !django(s) { return one_worker(mut s, "worker.by_id", [("worker_id", .Uuid(worker_key(worker_id)))])? }
+    if (try std.Uuid.parse(worker_id)) is .Ok(id) { return one_worker(mut s, "worker.by_id", [("worker_id", .Uuid(id))])? }
+    let .Some(where) = address_of(s, worker_id)? else { return .None }
+    one_worker(mut s, "worker.by_address", address(where.0, where.1))?
+}
+
+/// `_attempt_worker_id`: the worker row that this worker's attempts name.
+priv fn attempt_owner(mut s: Store, worker_id: str) -> Option<std.Uuid> needs { db.Native } fails { db.Error } {
+    if ephemeral(worker_id) { return .None }
+    if !django(s) { return .Some(worker_key(worker_id)) }
+    if resolve_worker(mut s, worker_id)? is .Some(w) { .Some(w.id) } else { .None }
+}
+
+priv fn insert_worker(mut s: Store, id: std.Uuid, node: str, pid: i64, beat: Beat) needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let now = db.Timestamp.now()
+    let _ = q(mut s, "worker.insert", [
+        ("worker_id", .Uuid(id)), ("node_id", .Text(node.clone())), ("pid", .Int(pid)), ("status", .Text(beat.status.clone())),
+        ("current_job_id", or_null_int(beat.current_job_id)), ("worker_queues", .Json("[]")), ("last_heartbeat", .Time(now)), ("started_at", .Time(now)),
+        ("jobs_processed", .Int(beat.jobs_processed ?? 0)), ("total_busy_seconds", .Float(beat.total_busy_seconds ?? 0.0)),
+    ])?
+}
+
+/// A fresh id, sortable by time.
+priv fn new_key() -> std.Uuid needs { std.sys.Clock, std.sys.Random } fails { db.Error } {
+    match (try std.Uuid.v7()) {
+        .Ok(id) => id
+        .Err(_) => fail misuse("the system gives no random numbers")
+    }
+}
+
+/// `get_or_create` of the row of a node and process. True: this call made it.
+priv fn register(mut s: Store, node: str, pid: i64, beat: Beat) -> (WorkerRow, bool) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if one_worker(mut s, "worker.find", address(node, pid))? is .Some(w) { return (w.clone(), false) }
+    let made = try insert_alone(mut s, node, pid, beat)
+    if made is .Err(e) { if !e.is_constraint() { fail e.clone() } }
+    let .Some(w) = one_worker(mut s, "worker.find", address(node, pid))? else {
+        if made is .Err(e) { fail e.clone() }
+        fail misuse("the worker row vanished")
+    }
+    (w.clone(), made is .Ok(_))
+}
+
+/// The insert in its own savepoint: losing the race leaves the transaction usable.
+priv fn insert_alone(mut s: Store, node: str, pid: i64, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    insert_worker(mut s, new_key()?, node, pid, beat)?
+    commit(mut s)?
+}
+
+/// `delete_worker_registration`: 1 if a stale row was there. Live jobs forget the worker first.
+pub fn delete_worker_registration(mut s: Store, worker_id: str) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let .Some(w) = resolve_worker(mut s, worker_id)? else { return 0 }
+    begin(mut s)?
+    errdefer undo(mut s)
+    let _ = q(mut s, "worker.forget", [("worker_ids", .Uuid(w.id))])?
+    let _ = if django(s) { q(mut s, "worker.delete", [("worker_ids", .Uuid(w.id))])? } else { q(mut s, "worker.delete", [("worker_id", .Uuid(w.id))])? }
+    commit(mut s)?
+    1
+}
+
+pub fn update_worker_heartbeat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !django(s) { standalone_beat(mut s, worker_id, beat)?; return }
+    let attempt: i64 = 0
+    while true {
+        let done = try django_beat(mut s, worker_id, beat)
+        let .Err(e) = done else { return }
+        if !again(mut s, e, attempt, "DjangoBackend.update_worker_heartbeat") { fail e.clone() }
+        attempt += 1
+    }
+}
+
+priv fn django_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let params: Vec<(str, db.Value)> = [("status", .Text(beat.status.clone())), ("current_job_id", or_null_int(beat.current_job_id)), ("last_heartbeat", .Time(db.Timestamp.now()))]
+    if beat.jobs_processed is .Some(n) { params.push(("jobs_processed", .Int(n))) }
+    if beat.total_busy_seconds is .Some(f) { params.push(("total_busy_seconds", .Float(f))) }
+    if (try std.Uuid.parse(worker_id)) is .Ok(id) {
+        params.push(("worker_id", .Uuid(id)))
+        let count = if beat.jobs_processed.is_some() { ".count" } else { "" }
+        let busy = if beat.total_busy_seconds.is_some() { ".busy" } else { "" }
+        let name = if beat.status == "dead" { "worker.dead$count" } else if beat.jobs_processed.is_some() { "worker.released" } else { "worker.claimed" }
+        let _ = q(mut s, "$name$busy", params)?
+        return
+    }
+    let node = s.config.node_id.clone()
+    let pid = s.config.pid
+    if worker_id == "daemon" || worker_id.starts_with("daemon_") {
+        node = if worker_id.len() > 7 { worker_id[7..worker_id.len()].clone() } else { "" }
+        pid = 0
+    } else if worker_id == "worker" || worker_id.starts_with("worker_") {
+        // Unlike a claim, a heartbeat does without the node.
+        let last = std.text.rfind(worker_id, "_") ?? 0
+        node = if last > 7 { worker_id[7..last].clone() } else { "" }
+        pid = pid_of(s, if last > 0 { worker_id[last + 1..worker_id.len()] } else { worker_id })?
+    }
+    params.push(("node_id", .Text(node.clone())))
+    params.push(("pid", .Int(pid)))
+    let count = if beat.jobs_processed.is_some() { ".count" } else { "" }
+    let busy = if beat.total_busy_seconds.is_some() { ".busy" } else { "" }
+    if q(mut s, "worker.beat$count$busy", params)?.affected > 0 { return }
+    // `update_or_create`: the first beat registers the worker.
+    begin(mut s)?
+    errdefer undo(mut s)
+    let there = one_worker(mut s, if postgres(s) { "worker.lock_address" } else { "worker.find" }, address(node, pid))?.is_some()
+    if !there {
+        let made = try insert_alone(mut s, node, pid, beat)
+        if made is .Err(e) { if !e.is_constraint() { fail e.clone() } }
+        there = made is .Err(_)
+    }
+    if there { let _ = q(mut s, "worker.beat$count$busy", params)? }
+    commit(mut s)?
+}
+
+priv fn standalone_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let key = worker_key(worker_id)
+    begin(mut s)?
+    errdefer undo(mut s)
+    if one_worker(mut s, "worker.by_id", [("worker_id", .Uuid(key))])? is .Some(w) {
+        // `_beat` writes what changed since the row was read.
+        let name = "worker.beat"
+        if beat.status != w.status { name.push(".status") }
+        if beat.current_job_id != w.current_job_id { name.push(".job") }
+        let params: Vec<(str, db.Value)> = [("worker_id", .Uuid(key)), ("last_heartbeat", .Time(db.Timestamp.now())), ("status", .Text(beat.status.clone())), ("current_job_id", or_null_int(beat.current_job_id))]
+        if beat.jobs_processed is .Some(n) { if n != w.jobs_processed { name.push(".count"); params.push(("jobs_processed", .Int(n))) } }
+        let matched = q(mut s, name, params)?.affected
+        if matched != 1 { fail wrong("UPDATE statement on table 'sqlery_worker' expected to update 1 row(s); $matched were matched.") }
+    } else {
+        let node = s.config.node_id.clone()
+        let pid = if worker_id.starts_with("daemon_") { 0 } else { s.config.pid }
+        insert_worker(mut s, key, node, pid, beat)?
+    }
+    commit(mut s)?
+}
+
+pub fn get_worker_paused_until(mut s: Store, worker_id: str) -> Option<db.Timestamp> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if !django(s) { return .None }
+    let .Some(w) = resolve_worker(mut s, worker_id)? else { return .None }
+    w.paused_until
+}
+
+pub fn get_worker_heartbeats(mut s: Store, active_only: bool) -> Vec<WorkerRow> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let cutoff = later(db.Timestamp.now(), -s.config.alive_timeout)
+    let rows = if active_only { q(mut s, "worker.list.active", [("cutoff", .Time(cutoff))])? } else { q(mut s, "worker.list", [])? }
+    let out: Vec<WorkerRow> = []
+    for i in 0..rows.len() { out.push(worker_of(rows, i, s.times)?) }
+    out
+}
+
+/// `WorkerPoolManager.cleanup_dead_workers`; how many it marked dead.
+pub fn cleanup_dead_workers(mut s: Store, started: [i64], watched_since: Option<db.Timestamp>) -> i64 needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let workers = get_worker_heartbeats(mut s, false)?
+    let now = db.Timestamp.now()
+    let cleaned: i64 = 0
+    for w in workers {
+        let here = w.node_id == s.config.node_id
+        let exists: Option<bool> = if here { .Some(db.process_exists(w.pid)) } else { .None }
+        let .Some(reason) = reap_verdict(s, w, now, exists, watched_since, here && listed(started, w.pid)) else { continue }
+        let id = w.id.text()
+        match (try update_worker_heartbeat(mut s, id, Beat { status: "dead" })) {
+            .Ok(_) => {
+                cleaned += 1
+                note(mut s, .Info, "sqlery.core.worker_pool", "Marked worker $id (PID ${w.pid}) as dead: $reason")
+            }
+            .Err(e) => note(mut s, .Debug, "sqlery.core.worker_pool", "Could not mark worker $id as dead (will retry): ${e.message}")
+        }
+    }
+    cleaned
+}
+
+priv fn listed(ids: [i64], id: i64) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+/// `contract/dead_worker_reaper.py::reap_verdict`: why this worker is dead, or `.None`.
+priv fn reap_verdict(s: Store, w: WorkerRow, now: db.Timestamp, exists: Option<bool>, watched_since: Option<db.Timestamp>, started: bool) -> Option<str> {
+    if (exists ?? false) && started { return .None }
+    if w.pid == 0 || w.status == "dead" { return .None }
+    let beat = w.last_heartbeat
+    if watched_since is .Some(t) { if t.us > beat.us { beat = t } }
+    let limit = s.config.alive_timeout
+    if beat.us <= later(now, -limit).us {
+        let age = seconds(beat, now).trunc().to_i64()
+        return .Some("heartbeat too old (${age}s > ${general(limit)}s threshold)")
+    }
+    if !(exists ?? true) { return .Some("process not found on this node") }
+    .None
+}
+
+/// `format(x, "g")` for the sizes a timeout has: six significant digits, no trailing zeros.
+priv fn general(x: f64) -> str {
+    if x >= 1000000.0 || (x != 0.0 && x < 0.0001) { return db.float_text(x) }
+    let whole = std.text.fmt_f64_fixed_ties_even(x, 0).len()
+    let decimals: u64 = if x < 1.0 { 6 } else if whole >= 6 { 0 } else { 6 - whole }
+    let out = std.text.fmt_f64_fixed_ties_even(x, decimals)
+    if decimals == 0 { return out }
+    let end = out.len()
+    while end > 0 && out[end - 1..end] == "0" { end -= 1 }
+    if end > 0 && out[end - 1..end] == "." { end -= 1 }
+    out[0..end].clone()
+}

@@ -5,7 +5,6 @@ This backend uses SQLModel/SQLAlchemy for all database operations.
 
 import logging
 import os
-import socket
 import time
 import uuid
 from contextlib import contextmanager
@@ -30,8 +29,9 @@ from ..core.attempts import (
     decide_close,
     new_token,
 )
-from ..core.claiming import get_node_id
+from ..core.claiming import get_node_id, ttl_passed
 from ..core import history as history_core
+from ..core.retry import pending_reason
 from ..core import lean
 from ..core import ready as ready_core
 from ..core import ready_sql
@@ -552,6 +552,22 @@ class SQLAlchemyBackend(DatabaseBackend):
             outcome=OUTCOME_SUCCESS if outcome == OUTCOME_SUCCESS else OUTCOME_ABANDONED,
         )
 
+    @staticmethod
+    def _abandon(session, job_id, attempt) -> bool:
+        """Abandon the given open attempt, or whichever is open if None; False if there is none
+        (any more)."""
+        now = datetime.now(UTC)
+        if attempt is None:
+            closed = lean.execute(
+                session, "attempt.close_open", job_id=job_id, now=now, outcome=OUTCOME_ABANDONED,
+            )
+        else:
+            closed = lean.execute(
+                session, "attempt.close", attempt_id=attempt.id, token=attempt.token, now=now,
+                outcome=OUTCOME_ABANDONED,
+            )
+        return db_contract.closed_the_attempt(closed.rowcount)
+
     def attempt_table_exists(self) -> bool:
         from sqlalchemy import inspect as sa_inspect
 
@@ -740,15 +756,12 @@ class SQLAlchemyBackend(DatabaseBackend):
         """Decide a claim candidate: ``ok``, ``pending`` (wait for dependencies),
         ``expired`` (TTL) or ``failed`` (a dependency failed). The last two have already
         failed the job (its error says why)."""
-        ttl = getattr(job, "ttl", None)
-        created = getattr(job, "created_at", None)
-        if ttl and created is not None:
-            created_aware = created if created.tzinfo else created.replace(tzinfo=UTC)
-            if (now - created_aware).total_seconds() > ttl:
-                self._fail_queued(
-                    session, job, f"Job expired after {ttl}s in queue (ttl)", "expired", now
-                )
-                return "expired"
+        # Old: counted from created_at only (#85)
+        if ttl_passed(job, now):
+            self._fail_queued(
+                session, job, f"Job expired after {job.ttl}s in queue (ttl)", "expired", now
+            )
+            return "expired"
         deps = ready_core.dependency_ids(job)
         if not deps:
             return "ok"
@@ -981,6 +994,7 @@ class SQLAlchemyBackend(DatabaseBackend):
 
         Locks go ready entry first, then job row (the order every claim uses). An entry that
         another claimer holds means the job is being claimed: return None instead of waiting.
+        None too for a job that must wait for another one of its queue (``allow_parallel=False``).
         """
         with self._get_session() as session:
             session.expire_on_commit = False
@@ -996,6 +1010,11 @@ class SQLAlchemyBackend(DatabaseBackend):
                 return None
             lean.execute(session, "ready.delete_jobs", job_ids=[job_id])
             lean.execute(session, "blocked.delete_jobs", job_ids=[job_id])
+            # The queue's lock (clause QL-2), as in every other claim (#85). Asked after the
+            # deletes: they took SQLite's write lock, so the answer holds until the commit.
+            if self._queue_locked(session, job, {}):
+                session.rollback()  # the job stays ready
+                return None
             handle, _outcome = self._start_attempt(
                 session, job, self._attempt_worker_id(worker_id), datetime.now(UTC)
             )
@@ -1522,7 +1541,6 @@ class SQLAlchemyBackend(DatabaseBackend):
         ``total_busy_seconds`` is accepted for parity with the Django backend (the worker
         always sends it); the standalone worker table has no column for it, so it is ignored.
         """
-        # import socket  # moved to top-level
 
         with self._get_session() as session:
             worker_pk = self._worker_pk(worker_id)
@@ -1544,7 +1562,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             else:
                 worker = Worker(
                     id=self._worker_pk(worker_id),
-                    node_id=socket.gethostname(),
+                    node_id=get_node_id(),  # Old: socket.gethostname() (#85)
                     # PID 0 marks the daemon's own row, as in the Django backend; readers
                     # skip it. Old: pid=os.getpid() for every row, so the daemon counted
                     # itself as a worker and sent itself SIGUSR1 (#163).
@@ -2168,6 +2186,14 @@ class SQLAlchemyBackend(DatabaseBackend):
 
         if status == "failed" and is_retry_pending(row_values.get("termination_reason")):
             if "worker_id" in values:
+                # Recovery may come after the worker's row was deleted, and the live row
+                # references it.
+                own = os.getpid() in (row_values["worker_pid"], row_values["child_pid"])
+                worker_id = row_values["worker_id"]
+                if worker_id and not own and lean.first(
+                    session, "worker.by_id", Worker, worker_id=worker_id
+                ) is None:
+                    row_values["worker_id"] = None
                 name = "job.fail_in_place" + (".versioned" if expected_version is not None else "")
                 res = lean.execute(
                     session, name, job_id=job_id, expected_version=expected_version, **row_values
@@ -2545,17 +2571,24 @@ class SQLAlchemyBackend(DatabaseBackend):
                         has_worker=worker is not None,
                         task_path=job.task_path,
                         abandoned_attempts=abandoned_counts.get(job.id, 0),
+                        attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                        max_retries=job.max_retries or 0,
+                        retry_count=job.retry_count or 0,
                     )
                 )
             return records
 
-    def fail_zombie_job(self, job_id: int, reason: str) -> bool:
+    def fail_zombie_job(
+        self, job_id: int, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction, so a late completion from the
         dead worker is rejected by the attempt fence (and by the job being in history). A job
         that is not running (it finished, or was requeued, since the sweep looked) is left
-        alone and False is returned: recovery acts on exactly one open attempt, once.
+        alone and False is returned: recovery acts on exactly one open attempt, once. With
+        ``attempt`` only that one is recovered: if it has ended, the job is another worker's.
+        ``will_retry``: the caller creates its retry next, so the failure is not final yet.
         """
         with self._get_session() as session:
             job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
@@ -2565,18 +2598,19 @@ class SQLAlchemyBackend(DatabaseBackend):
             attempts = self._open_attempts_in(session, [job_id])
             if job_id not in attempts:
                 return False  # not running
-            closed = lean.execute(
-                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
-                outcome=OUTCOME_ABANDONED,
-            ).rowcount
             # Old: if closed < 1  (clause DB-3)
-            if not db_contract.closed_the_attempt(closed):
+            if not self._abandon(session, job_id, attempt):
                 session.rollback()
                 return False
             # Detach before mutating: the in-memory mark_failed only computes the outcome
             # (runs, duration); the write is the move into history below.
             session.expunge(job)
             attempt_sql.overlay_running(job, attempts[job_id])
+            if will_retry:
+                job.mark_failed(error=reason, termination_reason=pending_reason("zombie_job"))
+                session.exec(attempt_sql.fail_in_place_stmt(job, attempts[job_id]))
+                session.commit()
+                return True
             job.mark_failed(error=reason, termination_reason="zombie_job")
             parent = job.parent_job_id
             moved = self._finish_in(
@@ -2796,8 +2830,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             now = datetime.now(UTC)
             expired = []
             for job in session.exec(stmt).all():
-                created = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=UTC)
-                if created + timedelta(seconds=job.ttl) < now:
+                if ttl_passed(job, now):  # Old: created_at + ttl < now (#85)
                     expired.append(job)
             return expired
 
@@ -3149,12 +3182,13 @@ class SQLAlchemyBackend(DatabaseBackend):
             task = session.exec(stmt).first()
             return task
 
-    def release_job(self, job_id: int) -> bool:
+    def release_job(self, job_id: int, attempt=None) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once. Returns True iff an open attempt was released.
+        queues the job once. With ``attempt`` only that attempt is released, never a later one
+        of another worker (#85). Returns True iff an open attempt was released.
         """
         with self._get_session() as session:
             dialect = session.bind.dialect.name if session.bind is not None else ""
@@ -3162,11 +3196,7 @@ class SQLAlchemyBackend(DatabaseBackend):
             if job is None or job.status != "queued":
                 return False
             # Lock order of every writer: ready entry first (insert below), then the row.
-            closed = lean.execute(
-                session, "attempt.close_open", job_id=job_id, now=datetime.now(UTC),
-                outcome=OUTCOME_ABANDONED,
-            ).rowcount
-            if closed < 1:
+            if not self._abandon(session, job_id, attempt):
                 session.rollback()
                 return False  # not running: nothing to release
             ready_sql.write_ready(session, dialect, [job])

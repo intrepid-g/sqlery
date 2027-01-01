@@ -1,0 +1,160 @@
+/// Parameters and results.
+namespace db
+
+/// One value on its way in or out. SQLite has no type for a boolean, an instant, a UUID or JSON:
+/// they go in as the Python backends store them, and the getters of [[Rows]] read them back.
+pub enum Value {
+    Null
+    Int(i64)
+    Float(f64)
+    Text(str)
+    Bytes(Vec<u8>)
+    Bool(bool)
+    Time(Timestamp)
+    /// A wall time in the zone of [[Options.times]]: what a naive `datetime` is to Django.
+    Local(Local)
+    Uuid(std.Uuid)
+    /// JSON as text: what [[Json.dumps]] gives. A column declared `json` or `jsonb`.
+    Json(str)
+}
+
+/// `.Null` or the value.
+pub fn optional<T>(move x: Option<T>, wrap: (move T) -> Value) -> Value {
+    match move x {
+        .Some(v) => wrap(move v)
+        .None => .Null
+    }
+}
+
+/// What a statement gave.
+pub struct Rows {
+    priv engine: Engine
+    pub columns: Vec<str>
+    priv cells: Vec<Value>
+    priv count: u64
+    /// Rows an INSERT, UPDATE, DELETE or MERGE changed, triggers and cascades aside; 0 for the rest.
+    pub affected: u64
+    /// When it was read, which [[Times.instant]] asks for.
+    priv at: Timestamp
+}
+
+pub fn Rows.len(r: Rows) -> u64 { r.count }
+
+/// The value at `row` and `column`, counted from 0. Traps outside the result.
+pub fn Rows.get(r: Rows, row: u64, column: u64) -> view Value requires row < r.count && column < r.columns.len() {
+    r.cells[row * r.columns.len() + column]
+}
+
+pub fn Rows.is_null(r: Rows, row: u64, column: u64) -> bool { r.get(row, column) is .Null }
+
+priv fn mismatch(r: Rows, column: u64, want: str) -> Error {
+    failure(r.engine, .Value, "column ${r.columns[column]} is not $want")
+}
+
+pub fn Rows.int(r: Rows, row: u64, column: u64) -> i64 fails { Error } {
+    match r.get(row, column) {
+        .Int(n) => n
+        _ => fail mismatch(r, column, "an integer")
+    }
+}
+
+pub fn Rows.float(r: Rows, row: u64, column: u64) -> f64 fails { Error } {
+    match r.get(row, column) {
+        .Float(x) => x
+        .Int(n) => n.to_f64()
+        _ => fail mismatch(r, column, "a number")
+    }
+}
+
+/// Text, or the text of a JSON column.
+pub fn Rows.text(r: Rows, row: u64, column: u64) -> str fails { Error } {
+    match r.get(row, column) {
+        .Text(s) => s.clone()
+        .Json(s) => s.clone()
+        _ => fail mismatch(r, column, "text")
+    }
+}
+
+pub fn Rows.bytes(r: Rows, row: u64, column: u64) -> Vec<u8> fails { Error } {
+    match r.get(row, column) {
+        .Bytes(b) => b.clone()
+        _ => fail mismatch(r, column, "bytes")
+    }
+}
+
+pub fn Rows.bool(r: Rows, row: u64, column: u64) -> bool fails { Error } {
+    match r.get(row, column) {
+        .Bool(b) => b
+        .Int(n) if n == 0 || n == 1 => n == 1
+        _ => fail mismatch(r, column, "a boolean")
+    }
+}
+
+/// The instant Python understands by this value; `times` is what the connection was opened with.
+/// SQLite holds wall times without a zone, so there an hour that happened twice reads as [[Times.instant]]
+/// says, for Django as for Blood.
+pub fn Rows.time(r: Rows, row: u64, column: u64, times: Times) -> Timestamp fails { Error } {
+    try {
+        match r.get(row, column) {
+            .Time(t) => t
+            .Text(s) => {
+                let (wall, east) = read_time(s)?
+                match east {
+                    .Some(us) => Timestamp { us: in_range(wall - us)? }
+                    .None => times.instant(Local { us: wall }, r.at)?
+                }
+            }
+            _ => fail mismatch(r, column, "a timestamp")
+        }
+    } catch {
+        std.Malformed { .. } | std.Overflow => fail mismatch(r, column, "a timestamp")
+        _ => ?
+    }
+}
+
+/// The wall time Django gives for this value, in the zone of the project or the connection.
+pub fn Rows.local(r: Rows, row: u64, column: u64, times: Times) -> Local fails { Error } {
+    try {
+        match r.get(row, column) {
+            .Time(t) => times.zone.local(t)?
+            .Text(s) => {
+                let (wall, east) = read_time(s)?
+                match east {
+                    .Some(us) => times.zone.local(Timestamp { us: in_range(wall - us)? })?
+                    .None => if times.clock is .Naive { times.local(times.instant(Local { us: wall }, r.at)?)? } else { Local { us: wall } }
+                }
+            }
+            _ => fail mismatch(r, column, "a timestamp")
+        }
+    } catch {
+        std.Malformed { .. } | std.Overflow => fail mismatch(r, column, "a timestamp")
+        _ => ?
+    }
+}
+
+pub fn Rows.uuid(r: Rows, row: u64, column: u64) -> std.Uuid fails { Error } {
+    match r.get(row, column) {
+        .Uuid(u) => u
+        .Text(s) => read_uuid(s) catch { std.Malformed { .. } => fail mismatch(r, column, "a UUID") }
+        _ => fail mismatch(r, column, "a UUID")
+    }
+}
+
+/// The parsed JSON of a JSON column.
+pub fn Rows.json(r: Rows, row: u64, column: u64) -> Json fails { Error } {
+    let text = r.text(row, column)?
+    Json.loads(text) catch { std.Malformed { .. } => fail mismatch(r, column, "JSON") }
+}
+
+/// The 32 digits both Python backends store, or the 36 characters PostgreSQL shows.
+priv fn read_uuid(s: str) -> std.Uuid fails { std.Malformed } {
+    if s.len() != 32 { return std.Uuid.parse(s)? }
+    let raw = std.bytes.of_str(s)
+    for i in 0..32u64 {
+        if raw[i] > 127 { fail std.Malformed { at: i } }
+    }
+    std.Uuid.parse("${s[0..8]}-${s[8..12]}-${s[12..16]}-${s[16..20]}-${s[20..32]}")?
+}
+
+/// The 32 digits both Python backends store in SQLite.
+priv fn uuid_digits(u: std.Uuid) -> str { u.text().replace("-", "") }
