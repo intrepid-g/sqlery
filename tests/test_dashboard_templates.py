@@ -6,10 +6,12 @@ import pytest
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("SQLERY_FORCE_STANDALONE", "1")
-    from sqlery.compat import get_backend, initialize
+    from sqlery.compat import _reset_backend, get_backend, initialize
 
+    _reset_backend()  # an earlier test can have left the Django backend
     initialize(database_url=f"sqlite:///{tmp_path}/t.db")
-    return get_backend()
+    yield get_backend()
+    _reset_backend()
 
 
 def _create_job(backend):
