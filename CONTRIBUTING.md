@@ -26,6 +26,16 @@ uv run pytest --cov=sqlery
 uv run pytest tests/test_core.py
 ```
 
+CI runs its steps through `tests/ci.sh`, which works on any machine with PostgreSQL:
+
+```bash
+source .venv/bin/activate
+export PG_SERVER=postgresql://postgres:postgres@localhost:5432
+EXPECT_POSTGRES=15 tests/ci.sh check   # is this the right environment?
+tests/ci.sh list unit postgres         # what will run, failed last time first
+tests/ci.sh run unit postgres
+```
+
 ## Code Style
 
 This project uses **black** for formatting and **ruff** for linting. Both are configured with a line length of 100 characters targeting Python 3.13+.

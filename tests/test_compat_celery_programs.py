@@ -128,6 +128,7 @@ def worker_output(cwd):
     return (cwd / "worker.log").read_text(), log.read_text()
 
 
+@pytest.mark.timeout(300)  # the slowest test: two to three minutes in CI
 def test_standalone_program(standalone):
     tmp_path = standalone.cwd
     with worker(["default", "mail", "other"], standalone.env, tmp_path):
