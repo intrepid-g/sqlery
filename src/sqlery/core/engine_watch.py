@@ -371,8 +371,14 @@ def time_limit(seconds: float) -> Iterator[None]:
 # ---------------------------------------------------------------------------
 
 
-def add_start(queues: list[str], version: str, reason: str | None) -> int | None:
-    """Write down that this process is about to run ``queues``; ``reason`` means in Python."""
+def add_start(
+    queues: list[str], version: str, reason: str | None, pid: int | None = None
+) -> int | None:
+    """Write down that this process is about to run ``queues``; ``reason`` means in Python.
+
+    ``pid`` says which process, if another one asks for it.
+    """
+    pid = pid or os.getpid()
     store = _store()
     if not store.available():
         return None
@@ -380,8 +386,8 @@ def add_start(queues: list[str], version: str, reason: str | None) -> int | None
     store.prune(now - timedelta(days=KEEP_DAYS) - timedelta(hours=crash_window_hours()))
     return store.add_run(
         node_id=node_id(),
-        pid=os.getpid(),
-        process_start=process_start(os.getpid()),
+        pid=pid,
+        process_start=process_start(pid),
         pid_space=pid_space(),
         queues=list(queues),
         engine=PYTHON if reason else NATIVE,
@@ -501,7 +507,7 @@ def check_switch(store: Any, node: str, now: datetime) -> Any | None:
     return _switch_of(store.alarms(since), node)
 
 
-def may_start(version: str) -> bool:
+def may_start(version: str, pid: int | None = None) -> bool:
     """The launcher's question before each native start. Raises when the database is away.
 
     It first settles the earlier starts of this node whose process is gone without a word: with
@@ -515,9 +521,8 @@ def may_start(version: str) -> bool:
         )
         return True
     now, node = utcnow(), node_id()
-    _settle(
-        store, store.runs(now - timedelta(hours=crash_window_hours()), MAX_RUNS), now, starting=True
-    )
+    runs = store.runs(now - timedelta(hours=crash_window_hours()), MAX_RUNS)
+    _settle(store, runs, now, starting=pid or os.getpid())
     switch = check_switch(store, node, now)
     if switch is None:
         return True
@@ -554,19 +559,19 @@ def reset(node: str | None = None, by: str = "a reset") -> list[str]:
     return done
 
 
-def _settle(store: Any, runs: list, now: datetime, starting: bool = False) -> None:
+def _settle(store: Any, runs: list, now: datetime, starting: int | None = None) -> None:
     """End the runs whose process is gone.
 
     The process is looked for before the row is read: a worker that stops cleanly signs its
     row off first, so a row that is not signed off then belongs to a crash.
 
     Args:
-        starting: This process is about to become a worker, so an earlier run with its PID is
-            over. In a container that restarts, that is the only proof there is.
+        starting: PID of the process that is about to become a worker. An earlier run with that
+            PID is over. In a container that restarts, that is the only proof there is.
     """
 
     def is_gone(run: Any) -> bool:
-        mine = starting and run.node_id == node_id() and run.pid == os.getpid()
+        mine = run.pid == starting and run.node_id == node_id()
         return mine or _process_exists(run) is False
 
     gone = [r for r in runs if not r.ended_at and is_gone(r)]

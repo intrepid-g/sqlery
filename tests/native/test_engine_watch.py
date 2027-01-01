@@ -417,6 +417,20 @@ def test_pool_under_load_loses_no_job_in_either_switch(project):
     assert project.report()["alarms"] == []
 
 
+def test_libsql_leaves_no_threads_in_the_process_that_becomes_the_engine(project):
+    if project.mode != "django":
+        pytest.skip("the standalone mode has no libSQL")
+    pytest.importorskip("libsql")
+    project.env["NATIVE_DATABASE"] = '{"ENGINE": "sqlery.django_sqlery.libsql_backend"}'
+    worker = project.start(STAND_IN)
+    record = project.started(worker)
+    assert record["pid"] == worker.pid and record["process_start"]
+    project.beating(worker)
+    worker.terminate()
+    assert worker.wait(WAIT) == 0
+    assert "Alarm" not in project.log()
+
+
 def test_native_worker_runs_on_a_database_without_the_migration(project):
     with sqlite3.connect(project.env["NATIVE_DB"], timeout=10) as db:
         db.execute("DROP TABLE sqlery_engine_run")

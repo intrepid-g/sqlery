@@ -9,6 +9,7 @@ returns, and the Python worker runs as always.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -21,7 +22,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 logger = logging.getLogger("sqlery.native")
 
@@ -315,19 +316,18 @@ def _record_start(
         runs without its crashes being counted.
     """
     global _unrecorded
-    from ..core import engine_watch
-
     end = time.monotonic() + (RECORD_SECONDS if reason is None else 0)
     while True:
         try:
             version = engine_version(path) if path else ""
-            with engine_watch.time_limit(5.0):
-                if reason is None and not engine_watch.may_start(version):
-                    reason = engine_watch.SWITCH_REASON
-                run_id = engine_watch.add_start(queues, version, reason)
-            break
+            # Old: may_start() and add_start() here, which left libSQL's threads in this process.
+            ask = functools.partial(_ask, queues, version, reason, os.getpid())
+            answer, run_id, error = _apart(ask) if _threads_stay() else ask()
         except Exception as e:
             error = type(e).__name__
+        if not error:
+            reason = answer
+            break
         if time.monotonic() >= end:
             reason = reason or f"the database did not say whether the engine may run ({error})"
             _unrecorded = (queues, reason)
@@ -336,6 +336,51 @@ def _record_start(
     if reason is not None:
         _raise_alarm()
     return reason, run_id
+
+
+def _ask(
+    queues: list[str], version: str, reason: str | None, pid: int
+) -> tuple[str | None, int | None, str]:
+    """The reason, the id of the record, and the name of the error if the database gave none."""
+    from ..core import engine_watch
+
+    try:
+        with engine_watch.time_limit(5.0):
+            if reason is None and not engine_watch.may_start(version, pid):
+                reason = engine_watch.SWITCH_REASON
+            return reason, engine_watch.add_start(queues, version, reason, pid), ""
+    except Exception as e:
+        return reason, None, type(e).__name__
+
+
+def _threads_stay() -> bool:
+    """libSQL's driver starts threads with its first connection and never ends them, and a
+    process with such threads cannot become the engine. If there are some already, it cannot
+    anyway."""
+    from ..compat import is_django_mode
+    from .driver_errors import LIBSQL
+
+    if not is_django_mode() or len(os.listdir("/proc/self/task")) > 1:
+        return False
+    from django.db import connections
+
+    return any(s.get("ENGINE") == LIBSQL for s in connections.settings.values())
+
+
+def _apart(ask: Callable[[], tuple]) -> tuple:
+    """``ask()`` in a process of its own, which ends with its answer."""
+    answer, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.write(write_end, json.dumps(ask()).encode())
+        finally:
+            os._exit(0)
+    os.close(write_end)
+    with open(answer, "rb") as f:
+        text = f.read()
+    os.waitpid(pid, 0)
+    return tuple(json.loads(text)) if text else (None, None, "the process that asked it ended")
 
 
 def _raise_alarm() -> None:
