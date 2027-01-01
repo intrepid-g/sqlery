@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The check for replaced sqlery code, which the Blood engine makes before it starts, can read the imports of a module on Python 3.15 (#114). Installed releases carry the result of this scan, so it only failed after a change to sqlery's own source.
+
 ## [0.39.3] - 2027-01-01
 
 No new migrations since 0.39.0.
