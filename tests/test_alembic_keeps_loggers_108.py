@@ -8,7 +8,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 
 
-def test_loggers_work_after_a_migration_in_the_same_process(tmp_path, monkeypatch, caplog):
+def test_loggers_work_after_a_migration_in_the_same_process(tmp_path, monkeypatch):
     pytest.importorskip("alembic.config")
     from alembic.config import Config
 
@@ -20,9 +20,14 @@ def test_loggers_work_after_a_migration_in_the_same_process(tmp_path, monkeypatc
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
 
-    command.current(config)
-
-    assert not logger.disabled
-    with caplog.at_level(logging.WARNING, logger=logger.name):
+    # A handler of its own: the configuration replaces the root handler, caplog's too.
+    heard = []
+    handler = logging.Handler()
+    handler.emit = lambda record: heard.append(record.getMessage())
+    logger.addHandler(handler)
+    try:
+        command.current(config)
         logger.warning("still heard")
-    assert "still heard" in caplog.text
+    finally:
+        logger.removeHandler(handler)
+    assert heard == ["still heard"]
