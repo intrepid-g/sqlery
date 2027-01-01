@@ -175,6 +175,8 @@ def test_rows_in_the_way_of_a_partition(cell, table, column):
     if not p.pg:
         pytest.skip("partitions are for PostgreSQL")
     p.do("partitions", fails=None)
+    parts = "SELECT inhrelid::regclass::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE c.relkind = 'r'"
+    before = [{name for (name,) in s.db.execute(parts).fetchall()} for s in p.sides]
     day = (datetime.now(UTC) + timedelta(days=1 if table == "queued_job" else 3)).replace(hour=0, minute=0, second=0, microsecond=0)
     for s in p.sides:
         found = s.db.execute(
@@ -201,6 +203,11 @@ def test_rows_in_the_way_of_a_partition(cell, table, column):
             s.db.execute(f"INSERT INTO sqlery_job_history ({names}) SELECT {values} FROM sqlery_queued_job", [at])
     p.do("partitions")
     p.do("partitions")
+    for s, old in zip(p.sides, before):  # the hours made in place of the day: the next start makes the day again
+        s.db.execute("TRUNCATE sqlery_queued_job, sqlery_job_history, sqlery_job_attempt CASCADE")
+        for (name,) in s.db.execute(parts).fetchall():
+            if name not in old:
+                s.db.execute(f"DROP TABLE {name} CASCADE")
 
 
 # ---- #90: tag limits are counted again under SQLite's write lock ---------------------------------
@@ -299,3 +306,91 @@ def test_a_naive_project_at_work(cell):
     p.task(2, schedule_type="interval", interval=5, interval_unit="minutes", cron_expression="")
     p.do("run_due", queues=["q"])
     p.do("next_run", queues=["q"])
+
+
+# ---- #85, #98: what sqlery 0.38 repaired ---------------------------------------------------------
+
+
+def running(p, id, **row):
+    job = p.job(id, ready=False, created_at=ago(900), **row)
+    p.attempt(id, id=50 + id)
+    return job
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("late", [False, True])
+def test_a_crash_is_retried_if_the_setting_says_so(cell, on, late):
+    p = cell.begin(alive_timeout=30, retry_on_crash=on)
+    running(p, 1, max_retries=2, retry_count=1, retry_backoff=10.0)
+    running(p, 2, max_retries=1, retry_count=1)
+    running(p, 3)
+    child = p.job(4, dependencies=[1], ready=False)
+    p.insert("job_blocked", job_id=4, dependency_id=1, created_at=child["created_at"], blocked_at=ago(9))
+    p.do("zombies", acks_late=late)
+    p.do("zombies", acks_late=late)
+    p.do("zombies", queues=["q"])
+    p.do("repair")
+
+
+@pytest.mark.parametrize("queues", [None, ["q"]])
+def test_a_retried_zombie_of_a_worker_without_a_row(cell, queues):
+    p = cell.begin(alive_timeout=30, retry_on_crash=True)
+    w = p.worker(1, status="dead")
+    p.job(1, ready=False, max_retries=1)
+    p.attempt(1, id=51, worker_id=w)
+    p.do("zombies", queues=queues)
+
+
+def test_only_the_given_attempt_is_released(cell):
+    p = cell.begin()
+    running(p, 1)
+    p.do("release", job_id=1, attempt_id=51, token="other")
+    p.do("release", job_id=1, attempt_id=50, token="t1")
+    p.do("release", job_id=1, attempt_id=51, token="t1")
+    p.do("release", job_id=1, attempt_id=51, token="t1")
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("hook", [False, True])
+def test_a_retry_keeps_ttl_task_and_webhook(cell, staged, hook):
+    p = cell.begin()
+    p.task(7, next_run_at=ago(-9999))
+    more = {"webhook_url": "http://hook/", "webhook_events": ["failure"], "webhook_max_retries": 5} if hook and p.django else {}
+    p.job(1, ready=False, status="failed", termination_reason="retry_pending", finished_at=ago(5), max_retries=2, ttl=500, scheduled_task_id=7, **more)
+    p.do("retry", job_id=1, countdown=3 * 86400 if staged else 5)
+
+
+@pytest.mark.parametrize("zone", [{}, {"use_tz": False, "zone": "America/New_York"}])
+def test_the_ttl_counts_from_when_the_job_may_run(cell, zone):
+    if zone and not cell.django:
+        pytest.skip("Django only")
+    p = cell.begin(**zone)
+    for id, ttl, created, due in ((1, 60, 500, 30), (2, 60, 500, 90), (3, 60, 50, None), (4, 60, 500, None), (5, 0, 500, None), (6, 60, 50, 500)):
+        p.job(id, ttl=ttl, created_at=ago(created), scheduled_at=ago(due) if due else None)
+    for _ in range(5):
+        p.do("claim", **CLAIM)
+
+
+def test_started_entries_end_with_the_attempt(cell):
+    if not cell.django:
+        pytest.skip("Django only")
+    p = cell.begin()
+    for id in (1, 2, 3, 4):
+        p.job(id, ready=False)
+        for kind in ("started", "finished"):
+            p.insert("registry", id=10 * id + (kind == "started"), job_id=id, registry_type=kind, entered_at=ago(70), metadata={})
+    p.attempt(1, id=51, finished_at=ago(40), outcome="abandoned")
+    p.attempt(1, id=52, token="u", finished_at=ago(20), outcome="success")
+    p.attempt(2, id=53, finished_at=ago(40), outcome="abandoned")
+    p.attempt(2, id=54, token="v")
+    p.attempt(3, id=55)
+    p.do("repair")
+    p.do("repair")
+
+
+def test_a_live_row_names_no_worker_that_is_gone(cell):
+    p = cell.begin()
+    running(p, 1, max_retries=1, **({"webhook_url": "http://hook/", "webhook_events": ["failure"]} if p.django else {}))
+    for s in p.sides:  # as on PostgreSQL after the worker's row went: the attempt has no foreign key
+        s.db.execute("UPDATE sqlery_job_attempt SET worker_id = " + ("%s" if p.pg else "?"), ["00000000-0000-0000-0000-000000000009" if p.pg else "0" * 31 + "9"])
+    p.do("failed", job_id=1, error="e", reason="retry_pending", attempt_id=51, token="t1")

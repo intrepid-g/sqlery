@@ -30,6 +30,7 @@ PARENT_LOGGERS = (
     "sqlery.native",
     "sqlery.core.claiming",
     "sqlery.core.cleanup",
+    "sqlery.core.crash",
     "sqlery.core.daemon",
     "sqlery.core.db_resilience",
     "sqlery.core.fork_safety",
@@ -150,6 +151,7 @@ def _jitter() -> float:
 
 def settings(queues: list[str]) -> dict[str, Any]:
     """The ``settings`` object. The table in PROTOCOL.md has exactly these keys."""
+    from ..core.crash import retry_on_crash
     from ..core.db_resilience import reconnect_backoff_settings
     from ..core.pool import load_pool_settings
     from ..core.rotation import config_from_getter
@@ -175,6 +177,7 @@ def settings(queues: list[str]) -> dict[str, Any]:
         "REVOKE_POLL_INTERVAL": _seconds("REVOKE_POLL_INTERVAL", 2.0, none_is_off=True),
         "RETRY_BACKOFF_MAX": _number_or_none("RETRY_BACKOFF_MAX", None),
         "RETRY_JITTER": bool(get_config("RETRY_JITTER", False)),
+        "RETRY_ON_CRASH": retry_on_crash(),
         "RETRY_RECOVERY_INTERVAL": _seconds("RETRY_RECOVERY_INTERVAL", 30, none_is_off=True),
         "ALLOWED_TASK_MODULES": _names("ALLOWED_TASK_MODULES"),
         "TAG_CONCURRENCY_LIMITS": _limits("TAG_CONCURRENCY_LIMITS", int),
@@ -390,7 +393,6 @@ def build(queues: list[str]) -> dict[str, Any]:
     body = {
         "mode": "django" if django else "standalone",
         "node_id": os.environ.get("NODE_ID", socket.gethostname()),
-        "hostname": socket.gethostname(),
         "database": _django_database() if django else _standalone_database(),
         "times": _times(),
         "log_levels": _log_levels(),

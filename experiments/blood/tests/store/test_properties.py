@@ -205,5 +205,5 @@ def test_names_channels_and_the_crash_rule():
     letters = "abzAZ09_- .é€\U0001f600\n'\""
     queues = [{"queue": "".join(r.choice(letters) for _ in range(r.randint(1, 70))) + "x"} for _ in range(2000)]
     compare("channel", queues, lambda c: sanitize_queue_name_to_channel(c["queue"]))
-    rules = [{"late": a, "reject": b, "child": c, "max": m, "abandoned": n} for a in (False, True) for b in (False, True) for c in (False, True) for m in range(4) for n in range(5)]
-    compare("crash", rules, lambda c: zombie_sweep.crash_recovery_action(acks_late=c["late"], reject_on_worker_lost=c["reject"], is_child_crash=c["child"], abandoned_attempts=c["abandoned"], max_crash_requeues=c["max"]) == "requeue")
+    rules = [{"late": a, "reject": b, "child": c, "max": m, "abandoned": n, "retry": t} for a in (False, True) for b in (False, True) for c in (False, True) for m in range(4) for n in range(5) for t in (False, True)]
+    compare("crash", rules, lambda c: zombie_sweep.crash_recovery_action(acks_late=c["late"], reject_on_worker_lost=c["reject"], is_child_crash=c["child"], abandoned_attempts=c["abandoned"], max_crash_requeues=c["max"], retry_on_crash=c["retry"], has_retry_budget=True))

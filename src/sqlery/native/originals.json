@@ -1252,6 +1252,87 @@
   ],
   "logger": "<logging.Logger>"
  },
+ "sqlery.core.crash": {
+  "=analysis": {
+   "source": "029e1c1910892f457ad96b0f401f15cdb764a143851217a7622c2ea5f8fd6be5",
+   "stores": {
+    "": [
+     "crash_action",
+     "create_retry",
+     "logger",
+     "recover_crashed",
+     "retry_on_crash"
+    ]
+   },
+   "imports": {
+    "Any": [
+     "typing",
+     "Any"
+    ],
+    "JobFencingError": [
+     "sqlery.compat",
+     "JobFencingError"
+    ],
+    "_env_bool": [
+     "sqlery.core.liveness",
+     "_env_bool"
+    ],
+    "annotations": [
+     "__future__",
+     "annotations"
+    ],
+    "attempt_kwargs": [
+     "sqlery.core.attempts",
+     "attempt_kwargs"
+    ],
+    "crash_recovery_action": [
+     "sqlery.contract.zombie_sweep",
+     "crash_recovery_action"
+    ],
+    "inspect": [
+     "inspect",
+     null
+    ],
+    "is_retry_pending": [
+     "sqlery.core.retry",
+     "is_retry_pending"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "pending_reason": [
+     "sqlery.core.retry",
+     "pending_reason"
+    ],
+    "resolve_crash_policy": [
+     "sqlery.core.liveness",
+     "resolve_crash_policy"
+    ],
+    "retry_budget_left": [
+     "sqlery.core.retry",
+     "retry_budget_left"
+    ]
+   }
+  },
+  "logger": "<logging.Logger>",
+  "recover_crashed": [
+   [
+    [
+     "",
+     [],
+     {
+      "traceback": "''",
+      "reason": "''",
+      "attempt": "None",
+      "is_child_crash": "False",
+      "may_requeue": "True"
+     },
+     {}
+    ]
+   ]
+  ]
+ },
  "sqlery.core.daemon": {
   "=analysis": {
    "source": "2e975be9f22c8de0605505252e4c0044e1b2f0e340abded309243bf604f55ec1",

@@ -368,9 +368,10 @@ def more_standalone(dialect_name: str, move) -> dict:
     q["any_job.has_retry"] = history_sql.has_retry_child_stmt(job_id)
     q["attempt.abandoned_counts"] = attempt_sql.abandoned_counts_stmt([P("job_ids")])
     running = (
-        select(QueuedJob.id.label("job_id"), QueuedJob.task_path, *(
+        select(QueuedJob.id.label("job_id"), QueuedJob.task_path, QueuedJob.max_retries,
+               QueuedJob.retry_count, JobAttempt.id.label("attempt_id"), *(
             c for c in JobAttempt.__table__.c if c.name in (
-                "worker_id", "worker_pid", "claimed_at")))
+                "token", "worker_id", "worker_pid", "claimed_at")))
         .join(JobAttempt, JobAttempt.job_id == QueuedJob.id)
         .where(JobAttempt.finished_at.is_(None))
         .where(QueuedJob.status == "queued")
@@ -797,6 +798,7 @@ def django_calls(vendor: str) -> dict:
     from sqlery.contract import worker as worker_contract
     from sqlery.core.ready import SLOTS
     from sqlery.django_sqlery import models as m
+    from sqlery.django_sqlery import registries
     from sqlery.django_sqlery.db_compat import atomic_claim_job_queryset as claimable
 
     pg = vendor == "postgresql"
@@ -986,6 +988,7 @@ def django_calls(vendor: str) -> dict:
             m.JobRegistry, job_id=job_id, registry_type=v["registry_type"],
             metadata=v["metadata"],
         )),
+        "registry.close_started": registries.close_started,
         "schedule.next_run": lambda: m.ScheduledTask.objects.filter(
             enabled=True, next_run_at__isnull=False, queue_name__in=[v["queues"]]
         ).aggregate(m=Min("next_run_at")),

@@ -309,6 +309,14 @@ def retries_crashes_forever():
 
 
 @mutant
+def never_retries_crashes():
+    """Fails a crashed job although RETRY_ON_CRASH is on."""
+    from sqlery.core import crash
+
+    crash.retry_on_crash = lambda: False
+
+
+@mutant
 def accepts_stale_result():
     """Stores the result of an attempt that was taken away (neither fence)."""
     from sqlery.core import attempts
@@ -532,7 +540,7 @@ def reads_policy_in_helper():
     import json
     import os
 
-    from sqlery.core import liveness
+    from sqlery.core import crash
 
     def elsewhere(resolve):
         def policy(task_path=None):
@@ -549,7 +557,7 @@ def reads_policy_in_helper():
 
         return policy
 
-    _wrap(liveness, "resolve_crash_policy", elsewhere)
+    _wrap(crash, "resolve_crash_policy", elsewhere)
 
 
 @mutant

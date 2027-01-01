@@ -254,9 +254,8 @@ def test_tag_limits_change_during_a_claim(cell, change):
 
 
 def test_webhook_of_a_claim_that_rolls_back(cell):
-    """The one place where Blood must not do as Python: a defect. Python posts the webhook of an expired
-    job before its claim commits. While a job that cannot be judged makes every claim fail, the expired
-    one stays queued in the database and its receiver is told that it failed, again at every claim."""
+    """While a job that cannot be judged makes every claim fail, an expired one stays queued in the
+    database, so its receiver is not told that it failed. Python did tell it, at every claim, until #85."""
     if not cell.django:
         pytest.skip("standalone mode has no webhooks")
     p = cell.begin()
@@ -265,8 +264,7 @@ def test_webhook_of_a_claim_that_rolls_back(cell):
     for _ in range(3):
         python, blood = (s.send({"op": "claim", "queues": ["q"], "worker_id": ME}) for s in p.sides)
         assert "error" in python["result"] and "error" in blood["result"]
-        assert python["webhooks"] == [[1, "failure"]]
-        assert blood["webhooks"] == []
+        assert python["webhooks"] == blood["webhooks"] == []
         for s in p.sides:
             assert s.db.execute("SELECT status FROM sqlery_queued_job WHERE id = 1").fetchone()[0] == "queued"
     for s in p.sides:

@@ -82,6 +82,10 @@ LEASE = {
     "version": "exact",
 }
 
+#: Who watches over the native engine writes these (#97); today's worker never does. They are tested
+#: in tests/native/test_engine_watch.py. Here only one alarm matters: the engine was not in use.
+WATCH = ("sqlery_engine_run", "sqlery_engine_alarm")
+
 RULES: dict[str, dict[str, str]] = {
     "sqlery_queued_job": JOB,
     "sqlery_job_history": JOB,

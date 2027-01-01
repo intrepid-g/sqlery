@@ -308,6 +308,7 @@ def finished_with_retry(p, id, **row):
 
 def test_retries(cell):
     p = cell.begin()
+    p.task(5, next_run_at=ago(-9999))
     finished_with_retry(p, 1, retry_count=1, retry_backoff=2.5, priority=4, kwargs={"b": 1, "a": [1.0, "\u00e9", None]}, tags=["x", "y"], meta={"k": 1}, timeout_seconds=7, allow_parallel=False, ttl=50, result_ttl=60, failure_ttl=70, on_success_path="a.b", on_failure_path="c.d", job_name="n:retry:1:p2", scheduled_task_id=5)
     finished_with_retry(p, 2, retry_intervals=[5, 7.5], retry_count=4, max_retries=9)
     finished_with_retry(p, 3, retry_intervals=[5, 7.5], termination_reason="retry_pending:timeout", dependencies=[1])

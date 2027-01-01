@@ -21,6 +21,8 @@ priv const DUTY: f64 = 0.5
 priv const FIRST_DUTY: f64 = 0.635
 /// How much later than the child the parent ends a job that is too long (LIMIT-3).
 priv const SAFETY_NET: f64 = 60.0
+/// The logger of `recover_crashed`.
+priv const CRASH: str = "sqlery.core.crash"
 priv const STOP_SECONDS: f64 = 2.0
 
 /// Runs a claimed job to its end; whether it succeeded. An error is the database's: the job then
@@ -38,7 +40,7 @@ pub fn Worker.execute(mut w: Worker, move job: store.Job) -> bool needs { World 
         if !w.need_child() {
             // Stopping, and no child could be had: the job never started, so another worker may take it.
             w.connected()?
-            let _ = store.release_job(mut w.db, r.job.id)?
+            let _ = store.release_job(mut w.db, r.job.id, r.job.attempt.clone())?
             return false
         }
         w.record_child(r.job)
@@ -191,8 +193,17 @@ priv fn Worker.follow(mut w: Worker, mut r: Running) -> Option<bool> needs { Wor
                 let pid = w.child.pid
                 w.log(WARNING, "Job $id timed out after ${seconds}s (parent safety net), killing child PID $pid")
                 w.kill_child()
-                w.fail_job(r, "Job $id exceeded timeout of ${l.text} seconds (parent safety net at ${seconds}s)",
-                    "Parent killed child PID $pid after ${seconds}s", "Could not mark job $id failed after killing its child")
+                // sqlery itself killed it: `acks_late` is about lost workers and does not cover that.
+                try {
+                    w.fail_crashed(r, "Job $id exceeded timeout of ${l.text} seconds (parent safety net at ${seconds}s)",
+                        "Parent killed child PID $pid after ${seconds}s", store.retry_covers_crash(w.db, r.job))?
+                } catch {
+                    e => {
+                        w.noted(e)
+                        w.collect()
+                        w.log_error("Could not mark job $id failed after killing its child", e)
+                    }
+                }
                 return .Some(false)
             }
         }
@@ -539,23 +550,56 @@ priv fn Worker.settle(mut w: Worker, mut r: Running) -> bool needs { World } fai
     }
     // The child was done with the job and discarded its result: another worker has the job (#78).
     if code == 0 && r.reported { return true }
+    // `recover_crashed`. A signal shows as status 1 (B5).
     let (policy, _) = w.policy(r.job.task_path)
-    w.connected()?
-    let abandoned = store.count_abandoned_attempts(mut w.db, id)?
-    if store.crash_recovery_action(policy, true, abandoned) {
-        try {
-            let _ = store.release_job(mut w.db, id)?
-            w.log(WARNING, "Requeued job $id after child crash (exit $code, crash ${abandoned + 1}/${policy.max_crash_requeues})")
-        } catch {
-            e => {
-                w.noted(e)
-                w.log(ERROR, "Failed to requeue crashed job $id: ${e.message}")
-            }
+    let error = "Child process exited with status $code"
+    try {
+        w.connected()?
+        let abandoned = store.count_abandoned_attempts(mut w.db, id)?
+        let action = store.crash_recovery_action(policy, true, abandoned, store.retry_covers_crash(w.db, r.job))
+        if action == .Requeue {
+            if store.release_job(mut w.db, id, r.job.attempt.clone())? { w.log_as(CRASH, WARNING, "Requeued job $id after a crash: $error") }
+            else { w.log_as(CRASH, WARNING, "Crashed job $id was recovered already") }
+        } else { w.fail_crashed(r, error, "Child PID ${r.job.child_pid ?? 0} exited abnormally", action == .Retry)? }
+    } catch {
+        e => {
+            w.noted(e)
+            w.log(ERROR, "Failed to recover crashed job $id: ${e.message}")
         }
-        w.collect()
-        return false
     }
-    // B5: a crash is never retried, and a signal shows as status 1.
-    w.fail_job(r, "Child process exited with status $code", "Child PID ${r.job.child_pid ?? 0} exited abnormally", "Failed to mark crashed job $id")
+    w.collect()
     false
+}
+
+/// Fails a crashed job, and makes its retry if RETRY_ON_CRASH gives it one (#98).
+priv fn Worker.fail_crashed(mut w: Worker, r: Running, error: str, traceback: str, retry: bool) needs { World } fails { db.Error } {
+    let id = r.job.id
+    let reason = if retry { store.pending_reason("") } else { "" }
+    w.connected()?
+    let done = store.mark_job_failed(mut w.db, id, error, traceback, reason, store.Fence { attempt: r.job.attempt.clone() })?
+    w.collect()
+    match done {
+        .Fenced(_) => {
+            w.log_as(CRASH, WARNING, "Crashed job $id was recovered already")
+            return
+        }
+        .Done(row) if w.set.django && (row.webhook_url ?? "") != "" => w.deliver(id, "failure")
+        _ => ()
+    }
+    if retry { w.retry_crashed(id, r.job.task_path) }
+}
+
+/// The retry of a crash that is stored. Never fails: the sweep of lost retries finds the marker.
+pub fn Worker.retry_crashed(mut w: Worker, id: i64, task_path: str) needs { World } {
+    let (_, shape) = w.policy(task_path)
+    try {
+        w.connected()?
+        store.retry_crashed(mut w.db, id, shape)?
+    } catch {
+        e => {
+            w.noted(e)
+            w.log_as(CRASH, ERROR, "Failed to create the retry of crashed job $id: ${e.message}")
+        }
+    }
+    w.collect()
 }

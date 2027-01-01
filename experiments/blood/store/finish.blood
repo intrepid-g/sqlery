@@ -34,6 +34,12 @@ priv fn close_open(mut s: Store, job_id: i64, outcome: str) -> u64 needs { db.Na
     q(mut s, "attempt.close_open", [("job_id", .Int(job_id)), ("now", .Time(db.Timestamp.now())), ("outcome", .Text(outcome.clone()))])?.affected
 }
 
+/// `_abandon`: ends the given attempt, or whichever is open; false if there is none (any more).
+priv fn abandon(mut s: Store, job_id: i64, attempt: Option<Attempt>) -> bool needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let .Some(a) = attempt else { return close_open(mut s, job_id, "abandoned")? >= 1 }
+    q(mut s, "attempt.close", [("attempt_id", .Int(a.id)), ("token", .Text(a.token.clone())), ("now", .Time(db.Timestamp.now())), ("outcome", .Text("abandoned"))])?.affected == 1
+}
+
 /// `_close_attempt`: `.Some` is the text of the `JobFencingError`.
 priv fn close_attempt(mut s: Store, job_id: i64, attempt: Option<Attempt>, outcome: str) -> Option<str> needs { db.Native, std.sys.Clock } fails { db.Error } {
     let .Some(a) = attempt else {
@@ -80,6 +86,20 @@ priv fn attempt_values(a: Attempt, mut params: Vec<(str, db.Value)>) {
     params.push(("worker_id", or_null_uuid(a.worker_id)))
     params.push(("worker_pid", or_null_int(a.worker_pid)))
     params.push(("child_pid", or_null_int(a.child_pid)))
+}
+
+/// What a row that stays in the live table may record of an attempt: it references the worker, whose
+/// row may be gone when recovery comes. Who stores its own job knows that its row is there.
+priv fn for_live_row(mut s: Store, a: Attempt) -> Attempt needs { db.Native } fails { db.Error } {
+    let me: Option<i64> = .Some(s.config.pid)
+    if a.worker_pid == me || a.child_pid == me { return a.clone() }
+    with_known_worker(mut s, a)?
+}
+
+priv fn with_known_worker(mut s: Store, a: Attempt) -> Attempt needs { db.Native } fails { db.Error } {
+    let .Some(id) = a.worker_id else { return a.clone() }
+    if q(mut s, "worker.by_id", [("worker_id", .Uuid(id))])?.len() > 0 { return a.clone() }
+    Attempt { worker_id: .None, ..a.clone() }
 }
 
 // ---- reading a job -----------------------------------------------------------------------------
@@ -229,9 +249,10 @@ priv fn django_failure(mut s: Store, move job: Job, raw_error: str, raw_tracebac
         ("finished_at", .Time(finished)), ("duration_seconds", or_null_float(duration)), ("runs", .Json(runs.clone())),
         ("error", .Text(error.clone())), ("traceback", .Text(traceback.clone())), ("termination_reason", .Text(reason.clone())),
     ]
-    if ran is .Some(a) { attempt_values(a, mut params) }
     let webhook = wants_webhook(job)
     let in_place = retry_pending(reason) || webhook
+    if in_place { if ran is .Some(a) { ran = .Some(for_live_row(mut s, a)?) } }
+    if ran is .Some(a) { attempt_values(a, mut params) }
     {
         begin(mut s)?
         errdefer undo(mut s)
@@ -345,10 +366,10 @@ priv fn standalone_finish(mut s: Store, job_id: i64, outcome: Outcome, fence: Fe
                 pending = retry_pending(reason)
             }
         }
-        if ran is .Some(a) { attempt_values(a, mut params) }
         let versioned = if fence.version is .Some(v) { params.push(("expected_version", .Int(v))); ".versioned" } else { "" }
         let columns = if ran.is_some() { "" } else { ".no_attempt" }
         if close_attempt(mut s, job_id, fence.attempt, status)? is .Some(why) { undo(mut s); return .Fenced(why.clone()) }
+        if ran is .Some(a) { attempt_values(if pending { for_live_row(mut s, a)? } else { a.clone() }, mut params) }
         let applied = if pending {
             q(mut s, "job.fail_in_place$columns$versioned", params)?.affected > 0
         } else {
@@ -462,14 +483,15 @@ priv fn settle_unchanged(mut s: Store, job: Job, status: str) -> bool needs { db
     moved
 }
 
-/// Puts a running job back in the queue; the row never changed. False: it was not running.
-pub fn release_job(mut s: Store, job_id: i64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+/// Puts a running job back in the queue; the row never changed. With `attempt` only that one is given
+/// up, never a later one of another worker (#85). False: it was not running.
+pub fn release_job(mut s: Store, job_id: i64, attempt: Option<Attempt>) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     begin(mut s)?
     errdefer undo(mut s)
     let found = one_job(mut s, if django(s) { "job.queued_by_id" } else { "job.by_id" }, [("job_id", .Int(job_id))])?
     let .Some(job) = found else { undo(mut s); return false }
     // Closing the attempt decides between a requeue, a completion and a recovery.
-    if job.status != "queued" || close_open(mut s, job_id, "abandoned")? < 1 { undo(mut s); return false }
+    if job.status != "queued" || !abandon(mut s, job_id, attempt)? { undo(mut s); return false }
     add_ready(mut s, [job.clone()], false)?
     commit(mut s)?
     true
@@ -499,7 +521,23 @@ pub fn release_unstarted_claims(mut s: Store, worker_id: str, since: db.Timestam
     released
 }
 
-/// Clause ZS-6 of `contract/zombie_sweep.py`: true puts a crashed job back in the queue, false fails it.
-pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool {
-    policy.acks_late && (!child_crash || policy.reject_on_worker_lost) && abandoned < policy.max_crash_requeues
+/// Clause ZS-6 of `contract/zombie_sweep.py`. Where `acks_late` covers the crash it decides alone, else
+/// `retry`: whether `max_retries` covers it ([[retry_covers_crash]]).
+pub fn crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64, retry: bool) -> CrashAction {
+    if policy.acks_late && (policy.reject_on_worker_lost || !child_crash) {
+        return if abandoned < policy.max_crash_requeues { .Requeue } else { .Fail }
+    }
+    if retry { .Retry } else { .Fail }
+}
+
+/// RETRY_ON_CRASH is on and the job has an attempt left.
+pub fn retry_covers_crash(s: Store, job: Job) -> bool { s.config.retry_on_crash && retry_budget_left(job) }
+
+/// `crash.create_retry`: the retry of a crashed job that was failed with the marker. If this fails,
+/// the sweep of lost retries finds the marker.
+pub fn retry_crashed(mut s: Store, job_id: i64, shape: RetryShape) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let .Some(job) = get_job_by_id(mut s, job_id)? else { return }
+    // Finished by somebody else meanwhile, so nothing to retry.
+    if job.status != "failed" || !retry_pending(job.termination_reason) { return }
+    let _ = retry_job(mut s, job, shape)?
 }

@@ -6,7 +6,6 @@
   "body": {
     "mode": "django",
     "node_id": "web-1",
-    "hostname": "web-1.internal",
     "database": {
       "engine": "postgresql",
       "conninfo": "dbname=shop user=shop password='not a real one' host=db sslmode=require client_encoding=UTF8",
@@ -51,6 +50,7 @@
       "REVOKE_POLL_INTERVAL": 2.0,
       "RETRY_BACKOFF_MAX": null,
       "RETRY_JITTER": false,
+      "RETRY_ON_CRASH": false,
       "RETRY_RECOVERY_INTERVAL": 30.0,
       "ALLOWED_TASK_MODULES": [
         "shop"

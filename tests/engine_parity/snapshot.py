@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .databases import Database
-from .rules import RULES
+from .rules import RULES, WATCH
 
 SKEW = 5.0  # seconds a timestamp may lie outside the run (clock of the database container)
 
@@ -354,6 +354,12 @@ def take(db: Database, names: Names) -> dict[str, list[dict]]:
     """Every row of every sqlery table, normalized. Violations are collected in ``names``."""
     raw: dict[str, list[dict]] = {}
     for table in db.tables():
+        if table in WATCH:
+            if table == "sqlery_engine_alarm":
+                sql = f"SELECT details FROM {table} WHERE kind = 'engine_not_used'"
+                for row in db.query(sql):
+                    names.violations.append(f"the engine was not in use: {row['details']}")
+            continue
         if table not in RULES:
             names.violations.append(f"table {table} has no comparison rule")
             continue

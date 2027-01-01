@@ -78,7 +78,7 @@ body             a JSON object in UTF-8, or for type 127 a blob piece
 
 - A body is a JSON **object**. Unknown fields are ignored. A field that is missing where no default is given here is an invalid frame. `null` and "missing" mean the same where a default is given.
 - Integers are written without fraction or exponent and fit `i64`. A number described as *number* may be either; whether it was an integer is kept (`30` is not `30.0`), because error texts show it.
-- Both sides may write any character escaped (`\u0000`, `😀`) or as UTF-8. **No string ever holds a lone surrogate.** In `error` and `traceback` the child has replaced it by `?`, and NUL by U+FFFD, as Python does before it stores a failure (#83). In `output` it refuses to send one, with the exception Python's database drivers raise today, and the job fails with that. NUL is allowed, also in `output`: PostgreSQL then refuses it (`rejected`).
+- Both sides may write any character escaped (`\u0000`, `😀`) or as UTF-8. **No string ever holds a lone surrogate.** In `error` and `traceback` the child has replaced it by `?`, and NUL by U+FFFD, as Python does before it stores a failure (#83). An `output` that holds either is sent as JSON, which escapes them, as Python stores it since #85.
 - **Blobs.** A string whose UTF-8 is longer than 65536 bytes is sent before the frame that uses it, and stands in that frame as `{"$blob": <id>}`. Shorter strings may be sent so as well. It may replace any string value at any depth. User data can never be confused with it: user JSON only travels inside strings. A `blob` body is `u32` big-endian id, `u8` last (0 or 1), then 0 to 1048576 bytes. Pieces of one blob are in order; pieces may split a UTF-8 character; the joined bytes must be UTF-8. An id is used by one string and one frame, then forgotten. The sender numbers from 1, per direction and per channel. Blobs of one frame may be interleaved only with each other: nothing but blobs comes between the first piece and the frame that uses them.
 - **Limits.** JSON body: 16 MiB (16777216). Blob body: 1048581. One joined blob: 1 GiB (1073741824), which is also PostgreSQL's limit for a value. A length above the limit is an error as soon as the header is read; do not allocate for it. A sender whose string is over 1 GiB must not send it: the child treats it as data the database refused.
 - **Errors.** An unknown type, a type sent in the wrong direction, a length over the limit, a body that is not a JSON object, a missing field, an unknown blob id or an unused blob all end the channel. The reader stops reading and closes it. What follows is the crash case of that channel (section 8).
@@ -294,7 +294,6 @@ rejected: job -> body -> outcome(ok) -> stored(rejected) -> outcome(not ok) -> s
 |---|---|---|
 | `mode` | `django` or `standalone` | |
 | `node_id` | string | `NODE_ID` or the host name |
-| `hostname` | string | the host name whatever `NODE_ID` says (B7) |
 | `database` | object | below |
 | `times` | object | below |
 | `log_levels` | object | logger name to effective level, for every logger the parent uses |
@@ -343,6 +342,7 @@ It holds the database password. It exists only on the socket: never in arguments
 | `REVOKE_POLL_INTERVAL` | number, 0 off | C | 2.0 |
 | `RETRY_BACKOFF_MAX` | number or null | C | null |
 | `RETRY_JITTER` | bool | C | false |
+| `RETRY_ON_CRASH` | bool | C | false |
 | `RETRY_RECOVERY_INTERVAL` | number, 0 off | C | 30.0 |
 | `ALLOWED_TASK_MODULES` | list of string or null | C | null. For the start-up warning (START-7); the check itself is the child's |
 | `TAG_CONCURRENCY_LIMITS` | list of `[string, int]` | C | `[]`. In the order of the dict |

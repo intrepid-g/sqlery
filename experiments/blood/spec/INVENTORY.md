@@ -9,8 +9,8 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | Id | Behavior | Where |
 |---|---|---|
 | START-1 | The process is `python -m sqlery.core.worker_runner`. With `DJANGO_SETTINGS_MODULE` it calls `django.setup()`. Mode detection: `SQLERY_FORCE_STANDALONE=1` wins, then Django if it is imported and its settings are configured, else standalone. In S, `SQLERY_DATABASE_URL` triggers `initialize(..., enable_daemon=False)`, which also creates or upgrades the schema on every start (idempotent, under a PG advisory lock). | `core/worker_runner.py:14-44`, `compat/__init__.py:1149-1171`, `compat/__init__.py:1315-1394`, `fastapi_sqlery/database.py:451-483` |
-| START-2 | Queues: `SQLERY_WORKER_QUEUES` (JSON list), else `WORKER_QUEUES`, else `["default"]`. In S, `initialize()` has already reset `WORKER_QUEUES` to `["default"]` **(B8)**. | `core/worker_runner.py:47-78` |
-| START-3 | Identity: `node_id` = `NODE_ID` or the host name; `worker_id` = `worker_<node>_<pid>`. The S worker *row* takes the host name and ignores `NODE_ID` **(B7)**. | `core/worker.py:848-930`, `fastapi_sqlery/backend.py:1437-1479` |
+| START-2 | Queues: `SQLERY_WORKER_QUEUES` (JSON list), else `WORKER_QUEUES`, else `["default"]`. `initialize()` keeps a value set before it (B8, fixed). | `core/worker_runner.py:47-78` |
+| START-3 | Identity: `node_id` = `NODE_ID` or the host name; `worker_id` = `worker_<node>_<pid>`. The worker row says the same in both modes (B7, fixed). | `core/worker.py:848-930`, `fastapi_sqlery/backend.py:1437-1479` |
 | START-4 | Refuses to start (exception, exit 1) when the attempt, ready/blocked or history tables are missing. S creates them first, so it never refuses. | `core/attempts.py:197-207`, `core/ready.py:60-70`, `core/history.py:82-88` |
 | START-5 | Deletes a leftover registration with its own id, then writes an `idle` row (this registers it). | `core/worker.py:932-1218`, `django_sqlery/backend.py:896-906` |
 | START-6 | Tries to take the scheduler lease of each of its queues, TTL = 3 x poll interval. Failure is logged and retried by the tick. | `core/worker.py:932-1218` |
@@ -87,10 +87,10 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | BODY-9 | `bind=True` passes a `TaskContext` (`request`, `retry()`) first. | `core/execution.py:162-207`, `core/retry.py:101-134` |
 | BODY-10 | No size limit on arguments, results or errors other than the database's. Frame lengths are 32 bits. | `core/pool.py:387-390` |
 | LIMIT-1 | `timeout_seconds`: SIGALRM in the child raises `TimeoutError("Job <id> exceeded timeout of <n> seconds")`. It is an ordinary failure and may be retried. | `core/worker.py:330-505` |
-| LIMIT-2 | Parent safety net at timeout + 60 s: TERM to the group, KILL after 5 s, job failed with `... (parent safety net at <n>s)`. Never retried **(B5)**. | `core/worker.py:1350-1617` |
+| LIMIT-2 | Parent safety net at timeout + 60 s: TERM to the group, KILL after 5 s, job failed with `... (parent safety net at <n>s)`. Retried only with `RETRY_ON_CRASH` (#98); `acks_late` does not cover it. | `core/worker.py:1350-1617` |
 | LIMIT-3 | `soft_time_limit` raises `SoftTimeLimitExceeded`; the rest of the job's own timeout still applies. | `core/execution.py:117-142` |
 | LIMIT-4 | Without a timeout of its own a job gets `DEFAULT_TIMEOUT_SECONDS` (600). | `core/worker.py:330-505` |
-| LIMIT-5 | A soft limit on such a job replaces the default alarm: afterwards only LIMIT-2 is left **(B6)**. | `core/execution.py:117-142` |
+| LIMIT-5 | A soft limit on such a job keeps the default hard limit (B6, fixed). | `core/execution.py:117-142` |
 
 ## 5. Completion
 
@@ -105,7 +105,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | DONE-7 | `runs` (JSON list) gets one record per attempt: times, duration, status, error, worker. | `django_sqlery/models.py:1325-1347`, `core/models.py:261-276` |
 | DONE-8 | If the connection is lost while storing, the child hands the outcome to the parent, which stores it with reconnects. Callbacks are then not run. | `core/worker.py:516-551`, `core/worker.py:1646-1671` |
 | HOOK-1 | `on_success_path(job, connection, result)` runs in the child after the commit. | `core/execution.py:71-75` |
-| HOOK-2 | `on_failure_path(job, connection, exc_type, exc, tb)` runs in the child before the retry is created. The three are always `None` here **(B2)**. | `core/execution.py:78-106`, `core/worker.py:473` |
+| HOOK-2 | `on_failure_path(job, connection, exc_type, exc, tb)` runs in the child before the retry is created. The three describe the exception (B2, fixed). | `core/execution.py:78-106`, `core/worker.py:473` |
 | HOOK-3 | A callback that raises or cannot be imported is logged and changes nothing. | `core/execution.py:60-68` |
 | HOOK-4 | Signals `task_prerun`, `task_success` / `task_failure`, `task_postrun`, `task_retry`, in the child. | `core/execution.py:162-207`, `core/signals.py:34-75` |
 | HOOK-5 | D webhooks: sent by the child after the commit, HMAC with `WEBHOOK_SECRET`, `WEBHOOK_TIMEOUT` 10 s, private addresses refused. A job with a pending webhook stays in the live table until it is settled. | `django_sqlery/webhooks.py:205-260`, `django_sqlery/models.py:1146-1149` |
@@ -117,7 +117,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | RETRY-1 | Delay = `retry_backoff` x 2^`retry_count` seconds. | `core/worker.py:128-150` |
 | RETRY-2 | `retry_intervals` win outright; the last one repeats. No cap, no jitter. | `core/worker.py:128-150` |
 | RETRY-3 | When the budget is spent the last failure is final (`failed`); each earlier one is `archived`. | `core/worker.py:619-625`, `django_sqlery/backend.py:1320-1342` |
-| RETRY-4 | A retry is a **new job** with `parent_job_id`, `retry_count` + 1 and the name `<base>:retry:<n>`. It carries queue, priority, tags, dependencies, meta, callbacks, timeouts, `result_ttl`, `failure_ttl`; not `ttl`, webhook fields or `scheduled_task_id` **(B10)**. | `core/worker.py:627-698`, `core/retry.py:208-252` |
+| RETRY-4 | A retry is a **new job** with `parent_job_id`, `retry_count` + 1 and the name `<base>:retry:<n>`. It carries queue, priority, tags, dependencies, meta, callbacks, timeouts, `result_ttl`, `failure_ttl`; also `ttl`, `scheduled_task_id` and, in D, the webhook fields (B10, fixed). | `core/worker.py:627-698`, `core/retry.py:208-252` |
 | RETRY-5 | `autoretry_for` / `dont_autoretry_for` on the task decide by exception class. | `core/retry.py:172-187` |
 | RETRY-6 | `raise Retry(countdown=...)` and `self.retry()` choose the delay but still need budget. | `core/retry.py:190-192`, `core/retry.py:76-97` |
 | RETRY-7 | `RETRY_BACKOFF_MAX` caps the exponential delay; `RETRY_JITTER` replaces it by a random value from 0 to it. | `core/worker.py:128-150`, `core/retry.py:195-205` |
@@ -128,7 +128,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 
 | Id | Behavior | Where |
 |---|---|---|
-| CRASH-1 | The child ends without a report: the parent fails the job, `Child process exited with status <n>` (a signal counts as 1). Not retried, whatever `max_retries` says **(B5)**. | `core/worker.py:1350-1617` |
+| CRASH-1 | The child ends without a report: the parent fails the job, `Child process exited with status <n>` (a signal counts as 1). Retried within `max_retries` only with `RETRY_ON_CRASH` (#98), off by default. | `core/worker.py:1350-1617` |
 | CRASH-2 | With `acks_late` and `reject_on_worker_lost` it is released instead and runs again. Policy: decorator > `SQLERY_*` environment > settings. The **parent imports the task module** to read it. | `core/liveness.py:71-119`, `contract/zombie_sweep.py:130-151` |
 | CRASH-3 | At most `max_crash_requeues` (3) abandoned attempts, then it fails. | `contract/zombie_sweep.py:130-151` |
 | CRASH-4 | `sys.exit()` in a task is a crash, even with status 0. | `core/worker.py:1741-1767` |
@@ -169,7 +169,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | SCHED-6 | Missed runs are not replayed; the next one is in the future. Tasks changed by others are noticed within `SCHEDULER_RECHECK_INTERVAL` (10 s). | `core/scheduler.py:257-304`, `core/worker.py:2154-2199` |
 | SCHED-7 | Jitter: `SCHEDULER_JITTER_SECONDS` (D), `scheduler_jitter_seconds` (S). | `core/scheduler.py:243-255` |
 | MAINT-1 | The leader, right after winning and then every `PARTITION_MAINTENANCE_INTERVAL_MINUTES` (5): fails or requeues jobs whose worker is gone (PID, row, status, beat older than 3 x the alive timeout). It never goes by the job that the worker row names (ZS-4 is left out, as a worker may run several jobs). Only the daemon does, and only if the row was written at or after the claim (ZS-4a, #102, **B18**). | `core/maintenance.py:54-73`, `core/daemon.py:883-964`, `contract/zombie_sweep.py` |
-| MAINT-2 | Marks worker rows `dead` when they were silent for `WORKER_ALIVE_TIMEOUT` or their local process is gone (blind in D with `NODE_ID`, **B7**). | `core/worker_pool.py:219-290` |
+| MAINT-2 | Marks worker rows `dead` when they were silent for `WORKER_ALIVE_TIMEOUT` or their local process is gone. | `core/worker_pool.py:219-290` |
 | MAINT-3 | PostgreSQL: creates partitions ahead, drops those past retention, after calling `SQLERY_PARTITION_ARCHIVE_HOOK` (Python). | `core/maintenance.py:30-51`, `core/history.py:460-482`, `core/history.py:485-518` |
 | READY-1 | One entry per claimable queued job; every enqueue, requeue, cancel and finish keeps it so. | `core/ready_sql.py:75-98`, `django_sqlery/ready.py:97-116` |
 | READY-2 | One blocked row per open dependency, instead of an entry. | `django_sqlery/ready.py:208-230` |
@@ -196,7 +196,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | DAEMON-1 | Every `DAEMON_CHECK_INTERVAL` (10 s): own row `daemon_<node>`, leases, SIGUSR1 to local workers, scheduler, sweeps. | `core/daemon.py:433-876` |
 | DAEMON-2 | Starts workers up to the configured number as `python -m sqlery.core.worker_runner`; a native engine must be selectable here. | `core/worker_pool.py:100-188`, `core/worker_pool.py:336-386` |
 | DAEMON-3 | Moves staged `sqlery_scheduled_job` rows into the queue 30 s ahead, under an advisory lock. **Only the daemon does this**: a worker alone never runs a job scheduled beyond `SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS`. | `core/scheduler.py:548-752` |
-| DAEMON-4 | Retention cleanup every 6 h; dead worker rows purged after 120 s (D; in S the purge fails quietly, **B12**). | `core/daemon.py:1114-1156`, `core/cleanup.py` |
+| DAEMON-4 | Retention cleanup every 6 h; dead worker rows purged after 120 s (B12, fixed). | `core/daemon.py:1114-1156`, `core/cleanup.py` |
 | DAEMON-5 | Finds and repairs irregular workers; kills job children whose worker is gone. | `core/worker_pool.py:666-772` |
 
 `MIX-1` is not a behavior of one engine but a requirement: workers of both engines share one database and every rule above holds between them.
@@ -225,7 +225,7 @@ Other executors that write the same tables and are **not** this engine: `django_
 | `worker` | parent: start, beats, stop | `status`, `last_heartbeat`, `current_job_id`, `jobs_processed`, `total_busy_seconds` (D), `queues`, `pid`, `node_id` |
 | | D: claim / D: child at completion | `busy` + `current_job_id` / `idle` (no beat) |
 | | leader: dead-worker sweep | `status='dead'` |
-| `registry` | D only: claim | a `started` row with `metadata`; this worker never closes it **(B14)** |
+| `registry` | D only: claim | a `started` row with `metadata`; the leader's ready queue sweep sets `exited_at` once the attempt has ended (B14, fixed) |
 | `daemon_lease` | parent | insert or take over, `expires_at`, delete |
 | `tag_lock` | D claim of a limited tag; `set_tag_concurrency_limit()` | `tag`; `concurrency_limit` |
 | `result_cache` | child | upsert by `cache_key` |
@@ -247,7 +247,7 @@ PostgreSQL sequences the engine draws from: job id, attempt id, ready generation
 | Dependents of a job that will be retried | failed at once (B3) | wait |
 | Schema | migrations by the user; refuses to start | created and upgraded at every start |
 | `scheduled_at` staging threshold | 1 day | 7 days |
-| Callback `job.id` without `job_name` | text of a (created_at, id) tuple (B13) | the id |
+| Callback `job.id` without `job_name` | the id (B13, fixed) | the id |
 
 | Topic | PostgreSQL | SQLite / libSQL |
 |---|---|---|

@@ -455,6 +455,28 @@ def poison_pill(run: Run):
     run.note("executions", len(run.events("start", "poison")))
 
 
+@scenario("CRASH-1", "CRASH-2", "RETRY-3", config={"RETRY_ON_CRASH": True}, time_tol=4)
+def crashes_retried(run: Run):
+    """RETRY_ON_CRASH: max_retries covers a crash, unless acks_late does (#98)."""
+    run.job("exit3", "hard_exit", max_retries=1, retry_backoff=1.0, ttl=600, tags=["a"])
+    run.job("sigkill", "kill_self", max_retries=1, retry_count=1)
+    run.job("once", "hard_exit")
+    run.job("poison", "poison", max_retries=1)
+    run.job("dependent", "ok", after=["exit3"])
+    run.worker()
+    run.wait_done(timeout=40)
+    run.note("executions", {k: len(run.events("start", k)) for k in run.jobs})
+
+
+@scenario("TTL-1", "RETRY-3", time_tol=4)
+def ttl_of_delayed_job(run: Run):
+    """The ttl counts from when a job may run, not from when it was made (#85)."""
+    run.job("delayed", "ok", delay=8, ttl=6)
+    run.worker()
+    run.wait_done(timeout=30)
+    run.note("status", run.row("delayed")["status"])
+
+
 @scenario("REVOKE-1", "READY-1")
 def revoke_queued(run: Run):
     run.job("cancelled", "ok")
@@ -849,8 +871,9 @@ def ready_rotation(run: Run):
 # callback the completion is committed, the child is still busy (success callback)
 
 
-# Standalone rows carry the host name, not NODE_ID (bug B7), so the sweep cannot see that the
-# process is gone and goes by silence: 3 x WORKER_ALIVE_TIMEOUT.
+# Standalone rows carried the host name, not NODE_ID, until #85 (bug B7): a sweep could not see that
+# the process was gone and went by silence, 3 x WORKER_ALIVE_TIMEOUT. Still waited for, so that
+# older versions compare too.
 SILENCE = {"standalone": {"WORKER_ALIVE_TIMEOUT": 1}}
 
 
@@ -955,6 +978,24 @@ def acks_late_worker_loss(run: Run):
     run.worker("w2")
     run.wait_done()
     _survivor_took_over(run)
+
+
+@scenario("CRASH-6", "MAINT-1", multi=True, time_tol=4,
+          config={"RETRY_ON_CRASH": True, "WORKER_ALIVE_TIMEOUT": 1})  # fmt: skip
+def worker_loss_retried(run: Run):
+    """RETRY_ON_CRASH: the job of a dead worker is retried by another one (#98)."""
+    run.job("hit", "gated", max_retries=1, retry_backoff=1.0)
+    first = run.worker("w1")
+    run.wait_event("start", "hit")
+    child = run.child_of("hit")
+    first.kill()
+    kill(child)
+    run.open_gate("body")
+    _until_silent(run)
+    run.worker("w2")
+    run.wait_done(timeout=40)
+    _survivor_took_over(run)
+    run.note("bodies started", len(run.events("start", "hit")))
 
 
 @scenario(

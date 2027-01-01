@@ -38,6 +38,7 @@ EXPECT: dict[str, tuple[str, ...]] = {
     "fails_jobs_just_claimed": ("sweep_after_claim",),
     "fails_zombies_always": ("acks_late_worker_loss",),
     "retries_crashes_forever": ("child_crashes",),
+    "never_retries_crashes": ("crashes_retried",),
     "accepts_stale_result": ("stale_completion_is_rejected",),
     "no_alarm": ("hard_timeout",),
     "truncates_output": ("large_payloads",),

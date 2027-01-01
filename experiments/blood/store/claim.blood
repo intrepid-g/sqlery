@@ -271,7 +271,7 @@ priv fn django_scan(mut s: Store, queues: [str], worker_id: str) -> Option<Job> 
             if worker is .Some(id) {
                 let _ = q(mut s, "worker.claimed", [("status", .Text("busy")), ("current_job_id", .Int(job.id)), ("last_heartbeat", .Time(db.Timestamp.now())), ("worker_id", .Uuid(id))])?
             }
-            // B14: nothing in this worker closes the entry again.
+            // The leader's sweep closes the entry (`close_started`, #85).
             let started = iso(s, job.started_at ?? job.created_at, true)
             let _ = q(mut s, "registry.add", [
                 ("job_id", .Int(job.id)), ("registry_type", .Text("started")), ("entered_at", .Time(db.Timestamp.now())),
@@ -283,12 +283,21 @@ priv fn django_scan(mut s: Store, queues: [str], worker_id: str) -> Option<Job> 
     .None
 }
 
+/// `ttl_passed`: whether the job has waited longer than its ttl. The wait starts when it may first run,
+/// else a retry with a backoff longer than its ttl would expire before it is due (#85).
+priv fn ttl_passed(job: Job, now: db.Timestamp) -> bool {
+    let ttl = job.ttl ?? 0
+    let start = job.created_at.us
+    if job.scheduled_at is .Some(t) { if t.us > start { start = t.us } }
+    ttl != 0 && (now.us - start).to_f64() / 1_000_000.0 > ttl.to_f64()
+}
+
 /// `expire_ttl_jobs`: fails the waiting jobs whose ttl is over.
 priv fn expire_waiting(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     let now = db.Timestamp.now()
     let rows = q(mut s, "job.waiting_with_ttl", [])?
     let expired: Vec<Job> = []
-    for j in move jobs_of(rows, s.times, .Live)? { if later(j.created_at, (j.ttl ?? 0).to_f64()).us < now.us { expired.push(j) } }
+    for j in move jobs_of(rows, s.times, .Live)? { if ttl_passed(j, now) { expired.push(j) } }
     for j in move expired {
         let id = j.id
         let ttl = j.ttl ?? 0
@@ -523,9 +532,8 @@ priv fn standalone_scan(mut s: Store, queues: [str], worker_id: str, mut blocked
         let over: Option<str> = .None
         let reason = "expired"
         let wait = false
-        let ttl = job.ttl ?? 0
-        if ttl != 0 && (now.us - job.created_at.us).to_f64() / 1_000_000.0 > ttl.to_f64() {
-            over = .Some("Job expired after ${ttl}s in queue (ttl)")
+        if ttl_passed(job, now) {
+            over = .Some("Job expired after ${job.ttl ?? 0}s in queue (ttl)")
         } else {
             match judge(mut s, job)? {
                 .Met => {}

@@ -32,7 +32,7 @@ Every database operation of the native worker, as functions of namespace `store`
 
 `take_webhooks` returns, in the order Python sends them, the jobs with a `webhook_url` that the *store* failed: expired by ttl, failed because a dependency failed, failed as a zombie. Send the host `webhook` for each.
 
-- Call it after `claim_job`, `mark_job_success`, `mark_job_failed`, `settle_webhook`, `recover_zombie`, `maintain_ready_queue`, and after the outermost `leave`. An entry appears only once its transaction has committed and is dropped if that rolls back. Python posts before the claim has committed; see "Webhooks" at the end.
+- Call it after `claim_job`, `mark_job_success`, `mark_job_failed`, `settle_webhook`, `recover_zombie`, `maintain_ready_queue`, and after the outermost `leave`. An entry appears only once its transaction has committed and is dropped if that rolls back. Python does the same since #85; see "Webhooks" at the end.
 - The job given to `mark_job_success` or `mark_job_failed` is **not** in it: its living child delivers, or else the supervisor asks the host.
 - An event missing from `webhook_events` is still returned: the delivery then sends nothing, but it is what moves the job from the live table to history.
 - Never in it, because Python sends none: ancestors (`cascade_ancestor_status`), `mark_job_archived`, `settle_retry_pending`, strays settled by `maintain_ready_queue`, and everything in standalone mode, which has no webhooks.
@@ -52,7 +52,7 @@ Every database operation of the native worker, as functions of namespace `store`
 | Function | Notes |
 |---|---|
 | `claim_job(mut s, queues: [str], worker_id: str) -> Option<Job>` | All rules. The job comes back as running, with `attempt`. In standalone mode send a `busy` beat next |
-| `can_execute_job(mut s, job: Job) -> bool` | QLOCK-4: ask after the claim; if false call `release_job(job.id)`, beat `idle` and wait, as the worker loop does |
+| `can_execute_job(mut s, job: Job) -> bool` | QLOCK-4: ask after the claim; if false call `release_job(job.id, job.attempt)`, beat `idle` and wait, as the worker loop does |
 | `update_job_child_pid(mut s, job: Job, child_pid: i64)` | before the `job` frame (POOL-5) |
 | `has_claimable_ready(mut s, queues: [str]) -> bool` | LOOP-4 |
 | `next_due_delay(mut s, queues: [str]) -> Option<f64>` | WAKE-2, seconds |
@@ -67,9 +67,10 @@ Every database operation of the native worker, as functions of namespace `store`
 | `settle_webhook(mut s, job_id: i64) -> bool` | Django: once the delivery of a job with `webhook_url` is resolved |
 | `get_job_by_id(mut s, job_id: i64) -> Option<Job>` | live, then history |
 | `is_job_revoke_requested(mut s, job_id: i64) -> bool` | REVOKE-2 |
-| `release_job(mut s, job_id: i64) -> bool` | CRASH-2: run a crashed job again |
+| `release_job(mut s, job_id: i64, attempt: Option<Attempt>) -> bool` | CRASH-2: run a crashed job again; gives up only that attempt |
 | `count_abandoned_attempts(mut s, job_id: i64) -> i64` | for `crash_recovery_action` |
-| `crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64) -> bool` | pure; true is requeue |
+| `crash_recovery_action(policy: CrashPolicy, child_crash: bool, abandoned: i64, retry: bool) -> CrashAction` | pure; `retry` is [[retry_covers_crash]] |
+| `retry_crashed(mut s, job_id: i64, shape: RetryShape)` | the retry of a crashed job that was failed with the marker |
 
 ## Retries: retry.blood
 
@@ -99,7 +100,7 @@ Every database operation of the native worker, as functions of namespace `store`
 |---|---|
 | `maintain_ready_queue(mut s, queues: [str], after_job_id: i64) -> Repair` | READY-3, READY-5. The interval is the caller's |
 | `find_zombies(mut s, queues: [str]) -> Vec<Zombie>` | MAINT-1. For each ask the host for the policy, then |
-| `recover_zombie(mut s, zombie: Zombie, policy: CrashPolicy) -> bool` | requeues or fails it |
+| `recover_zombie(mut s, zombie: Zombie, policy: CrashPolicy) -> Recovery` | requeues or fails it; after `.RetryDue` call `retry_crashed`, then `zombie_failed` |
 | `rotation_tick(mut s, mut r: Rotator)` | READY-4; `Rotator.new()` once per process; never fails, `needs` as above |
 | `friendly(id: std.Uuid) -> str` | pure; the name people know a worker by |
 | `partition_tick(mut s, archive: bool) -> Option<Partitions>` | MAINT-3; `.None` when nothing is partitioned. Never inside `enter`. With `archive` true, history partitions are only detached: call the hook for each name in `archive`, then |
@@ -148,7 +149,7 @@ Every database operation of the native worker, as functions of namespace `store`
 
 What a user or another worker can observe:
 
-- **Webhooks of a claim that rolls back.** Django mode posts the webhook of a job that expired, or whose dependency failed, before the claim's transaction commits. If the claim then fails, the job is still queued although its receiver was told that it failed, and the next claim posts again. Blood posts once, after the commit. This is a defect of Python and is not copied. How often: one wrong post for each claim that fails after such a job, so never while claims succeed. It needs an error later in the same claim: a lost connection, a killed worker, a timeout, or a job that cannot be judged (a dependency id that is no number), and with that one at every poll until it is removed. The price of posting after the commit: if the worker dies between the two, the webhook is not sent and stays `pending` for `retry_failed_webhooks`, as with every job that fails while it runs.
+- Webhooks of a claim that rolls back: both post after the commit (Python since #85). If the worker dies between the two, the webhook is not sent and stays `pending` for `retry_failed_webhooks`, as with every job that fails while it runs.
 - Several *texts* among the missing dependencies of one job are named in an order that is random in Python too: it salts the hash of a string in every process.
 
 What is done differently with the same outcome:

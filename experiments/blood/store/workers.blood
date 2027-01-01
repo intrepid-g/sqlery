@@ -153,7 +153,7 @@ priv fn django_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Native,
         let _ = q(mut s, "$name$busy", params)?
         return
     }
-    let node = s.config.hostname.clone()
+    let node = s.config.node_id.clone()
     let pid = s.config.pid
     if worker_id == "daemon" || worker_id.starts_with("daemon_") {
         node = if worker_id.len() > 7 { worker_id[7..worker_id.len()].clone() } else { "" }
@@ -196,9 +196,9 @@ priv fn standalone_beat(mut s: Store, worker_id: str, beat: Beat) needs { db.Nat
         let matched = q(mut s, name, params)?.affected
         if matched != 1 { fail wrong("UPDATE statement on table 'sqlery_worker' expected to update 1 row(s); $matched were matched.") }
     } else {
-        let host = s.config.hostname.clone()
+        let node = s.config.node_id.clone()
         let pid = if worker_id.starts_with("daemon_") { 0 } else { s.config.pid }
-        insert_worker(mut s, key, host, pid, beat)?
+        insert_worker(mut s, key, node, pid, beat)?
     }
     commit(mut s)?
 }
@@ -223,8 +223,7 @@ pub fn cleanup_dead_workers(mut s: Store, started: [i64], watched_since: Option<
     let now = db.Timestamp.now()
     let cleaned: i64 = 0
     for w in workers {
-        // B7: the sweep knows its node by the host name, whatever NODE_ID says.
-        let here = w.node_id == s.config.hostname
+        let here = w.node_id == s.config.node_id
         let exists: Option<bool> = if here { .Some(db.process_exists(w.pid)) } else { .None }
         let .Some(reason) = reap_verdict(s, w, now, exists, watched_since, here && listed(started, w.pid)) else { continue }
         let id = w.id.text()

@@ -122,7 +122,7 @@ priv fn compute(request: db.Json) -> db.Json needs { std.sys.Random } {
             "missing" => .Text(store.left_over(listed(c, "all"), listed(c, "gone")))
             "friendly" => .Text(if (try std.Uuid.parse(get(c, "id"))) is .Ok(id) { store.friendly(id) } else { "" })
             "channel" => .Text(store.listen_channel(get(c, "queue")))
-            "crash" => .Bool(store.crash_recovery_action(store.CrashPolicy { acks_late: flag(c, "late"), reject_on_worker_lost: flag(c, "reject"), max_crash_requeues: number(c, "max", 0) }, flag(c, "child"), number(c, "abandoned", 0)))
+            "crash" => .Text(match store.crash_recovery_action(store.CrashPolicy { acks_late: flag(c, "late"), reject_on_worker_lost: flag(c, "reject"), max_crash_requeues: number(c, "max", 0) }, flag(c, "child"), number(c, "abandoned", 0), flag(c, "retry")) { .Requeue => "requeue", .Retry => "retry", .Fail => "fail" })
             _ => {
                 let job = blank()
                 job.retry_count = number(c, "count", 0)
@@ -177,10 +177,10 @@ priv fn config(request: db.Json) -> store.Config {
         integration: if get(request, "mode") == "django" { .Django } else { .Standalone },
         live_interval: text_or(request, "live_interval", "1 hour"), live_grace: text_or(request, "live_grace", "1 hour"),
         transaction_mode: if get(request, "transaction_mode") == "EXCLUSIVE" { .Exclusive } else { .Default },
-        unicode: number(request, "unicode", 16), node_id: get(request, "node_id"), hostname: get(request, "hostname"), pid: number(request, "pid", 1),
+        unicode: number(request, "unicode", 16), node_id: get(request, "node_id"), pid: number(request, "pid", 1),
         alive_timeout: real(request, "alive_timeout", 30.0), tag_concurrency: limits, tag_rates: rates,
         default_timeout: real(request, "default_timeout", 600.0), rotation: flag(request, "rotation"),
-        retry_backoff_max: maybe_real(request, "retry_backoff_max"), retry_jitter: flag(request, "retry_jitter"),
+        retry_backoff_max: maybe_real(request, "retry_backoff_max"), retry_jitter: flag(request, "retry_jitter"), retry_on_crash: flag(request, "retry_on_crash"),
         scheduler_jitter: real(request, "scheduler_jitter", 0.0), pg_notify: flag(request, "pg_notify"), staging_days: real(request, "staging_days", 1.0),
         rotation_interval: real(request, "rotation_interval", 60.0), rotation_batch: number(request, "rotation_batch", 1000),
         alive_timeout_is_int: !(request.field("alive_timeout") is .Some(.Float(_))),
@@ -248,7 +248,7 @@ priv fn call(mut s: store.Store, request: db.Json, mut held: Option<store.Job>) 
         "get_job" => return or_job(store.get_job_by_id(mut s, id)?)
         "revoked" => return .Bool(store.is_job_revoke_requested(mut s, id)?)
         "abandoned" => return db.Json.int(store.count_abandoned_attempts(mut s, id)?)
-        "release" => return .Bool(store.release_job(mut s, id)?)
+        "release" => return .Bool(store.release_job(mut s, id, fence(request, held).attempt)?)
         "delete_worker" => return db.Json.int(store.delete_worker_registration(mut s, who)?)
         "beat" => store.update_worker_heartbeat(mut s, who, store.Beat {
             status: get(request, "status"), current_job_id: maybe_number(request, "current_job_id"),
@@ -280,7 +280,14 @@ priv fn call(mut s: store.Store, request: db.Json, mut held: Option<store.Job>) 
         "zombies" => {
             let policy = store.CrashPolicy { acks_late: flag(request, "acks_late"), reject_on_worker_lost: false, max_crash_requeues: number(request, "max_requeues", 3) }
             let n: i64 = 0
-            for z in store.find_zombies(mut s, queues)? { if store.recover_zombie(mut s, z, policy)? { n += 1 } }
+            for z in store.find_zombies(mut s, queues)? { 
+                let done = store.recover_zombie(mut s, z, policy)?
+                if done == .RetryDue {
+                    store.retry_crashed(mut s, z.job_id, shape_of(request))?
+                    store.zombie_failed(mut s, z)
+                }
+                if done != .Left { n += 1 }
+            }
             return db.Json.int(n)
         }
         "rotate" => {

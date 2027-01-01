@@ -402,13 +402,13 @@ priv fn query_text(name: str, target: Target) -> str {
             _ => ""
         }
         "job.running_owners" => match target {
-            .StandalonePostgres => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued`::VARCHAR ORDER BY sqlery_job_attempt.id"#
-            .StandaloneSqlite => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued` ORDER BY sqlery_job_attempt.id"#
+            .StandalonePostgres => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_queued_job.max_retries, sqlery_queued_job.retry_count, sqlery_job_attempt.id AS attempt_id, sqlery_job_attempt.token, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued`::VARCHAR ORDER BY sqlery_job_attempt.id"#
+            .StandaloneSqlite => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_queued_job.max_retries, sqlery_queued_job.retry_count, sqlery_job_attempt.id AS attempt_id, sqlery_job_attempt.token, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued` ORDER BY sqlery_job_attempt.id"#
             _ => ""
         }
         "job.running_owners.in_queues" => match target {
-            .StandalonePostgres => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued`::VARCHAR AND sqlery_queued_job.queue_name IN (`queues[]::VARCHAR`) ORDER BY sqlery_job_attempt.id"#
-            .StandaloneSqlite => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued` AND sqlery_queued_job.queue_name IN (`queues[]`) ORDER BY sqlery_job_attempt.id"#
+            .StandalonePostgres => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_queued_job.max_retries, sqlery_queued_job.retry_count, sqlery_job_attempt.id AS attempt_id, sqlery_job_attempt.token, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued`::VARCHAR AND sqlery_queued_job.queue_name IN (`queues[]::VARCHAR`) ORDER BY sqlery_job_attempt.id"#
+            .StandaloneSqlite => r#"SELECT sqlery_queued_job.id AS job_id, sqlery_queued_job.task_path, sqlery_queued_job.max_retries, sqlery_queued_job.retry_count, sqlery_job_attempt.id AS attempt_id, sqlery_job_attempt.token, sqlery_job_attempt.worker_id, sqlery_job_attempt.worker_pid, sqlery_job_attempt.claimed_at FROM sqlery_queued_job JOIN sqlery_job_attempt ON sqlery_job_attempt.job_id = sqlery_queued_job.id WHERE sqlery_job_attempt.finished_at IS NULL AND sqlery_queued_job.status = `=queued` AND sqlery_queued_job.queue_name IN (`queues[]`) ORDER BY sqlery_job_attempt.id"#
             _ => ""
         }
         "job.stray_terminal" => match target {
@@ -667,6 +667,10 @@ priv fn query_text(name: str, target: Target) -> str {
         }
         "registry.add" => match target {
             .DjangoPostgres | .DjangoSqlite => r#"INSERT INTO "sqlery_registry" ("job_id", "registry_type", "entered_at", "exited_at", "metadata") VALUES (`job_id`, `registry_type`, `entered_at`, NULL, `metadata`) RETURNING "sqlery_registry"."id""#
+            _ => ""
+        }
+        "registry.close_started" => match target {
+            .DjangoPostgres | .DjangoSqlite => r#"UPDATE "sqlery_registry" SET "exited_at" = (SELECT "U0"."finished_at" AS "finished_at" FROM "sqlery_job_attempt" "U0" WHERE "U0"."job_id" = ("sqlery_registry"."job_id") ORDER BY "U0"."id" DESC LIMIT 1) WHERE "sqlery_registry"."id" IN (SELECT "V0"."id" AS "id" FROM "sqlery_registry" "V0" WHERE ("V0"."exited_at" IS NULL AND "V0"."registry_type" = 'started' AND EXISTS(SELECT 1 AS "a" FROM "sqlery_job_attempt" "U0" WHERE "U0"."job_id" = ("V0"."job_id") LIMIT 1) AND NOT EXISTS(SELECT 1 AS "a" FROM "sqlery_job_attempt" "U0" WHERE ("U0"."job_id" = ("V0"."job_id") AND "U0"."finished_at" IS NULL) LIMIT 1)) ORDER BY 1 ASC LIMIT 5000)"#
             _ => ""
         }
         "rotation.advance" => match target {

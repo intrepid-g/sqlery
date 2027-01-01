@@ -245,10 +245,10 @@ def test_a_refusal_by_the_projects_own_driver_reads_as_the_orms(rig):
     assert "\nsqlite3.DataError: string or blob too big" in body["traceback"]
 
 
-def test_lone_surrogate_is_a_failure_before_it_is_sent(rig):
-    child = rig.spawn()
-    outcome = run(rig, child, rig.claim("surrogate"))
-    assert not outcome["ok"] and "surrogates not allowed" in outcome["error"]
+def test_a_result_that_no_database_takes_is_sent_as_json(rig):
+    """#85: nothing is lost. Before, a lone surrogate failed the job."""
+    outcome = run(rig, rig.spawn(), rig.claim("surrogate"))
+    assert outcome["ok"] and outcome["output"] == '"a\\ud800b"'
 
 
 def test_an_error_text_that_no_database_takes_is_sent_as_it_is_stored(rig):

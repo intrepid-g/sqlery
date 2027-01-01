@@ -140,7 +140,6 @@ pub fn read_settings(body: db.Json, pid: i32) -> (Settings, store.Config) needs 
     let config = store.Config {
         integration: if django { .Django } else { .Standalone }
         node_id: node_id.clone()
-        hostname: text_of(body, "hostname")?
         pid: pid.to_i64()
         alive_timeout: alive.value
         alive_timeout_is_int: !alive.text.contains(".")
@@ -152,6 +151,7 @@ pub fn read_settings(body: db.Json, pid: i32) -> (Settings, store.Config) needs 
         default_timeout: if maybe(s, "DEFAULT_TIMEOUT_SECONDS_LOCK")? is .Some(t) { t.value } else { 0.0 }
         retry_backoff_max: if maybe(s, "RETRY_BACKOFF_MAX")? is .Some(n) { .Some(n.value) } else { .None }
         retry_jitter: flag_of(s, "RETRY_JITTER")?
+        retry_on_crash: flag_of(s, "RETRY_ON_CRASH")?
         scheduler_jitter: number_of(s, "SCHEDULER_JITTER_SECONDS")?.value
         sweep_timeout: number_of(s, "READY_QUEUE_SWEEP_TIMEOUT")?.value
         settle_grace: number_of(s, "HISTORY_SETTLE_GRACE_SECONDS")?.value

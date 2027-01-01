@@ -49,6 +49,7 @@ _SHARED = (
     "sqlery.core.attempts",
     "sqlery.core.claiming",
     "sqlery.core.cleanup",
+    "sqlery.core.crash",
     "sqlery.core.daemon",
     "sqlery.core.db_resilience",
     "sqlery.core.fork_safety",

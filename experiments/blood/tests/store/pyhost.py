@@ -29,6 +29,7 @@ SETTINGS = {
     "SQLERY_SCHEDULED_JOB_THRESHOLD_DAYS": opening.get("staging_days", 1.0),
     "SQLERY_PG_NOTIFY": opening.get("pg_notify", False),
     "RETRY_BACKOFF_MAX": opening.get("retry_backoff_max"),
+    "RETRY_ON_CRASH": opening.get("retry_on_crash", False),
     "SCHEDULER_JITTER_SECONDS" if DJANGO else "scheduler_jitter_seconds": opening.get("scheduler_jitter", 0),
     **{"SQLERY_" + k.upper(): opening[old] for k, old in [("live_partition_interval", "live_interval"), ("live_partition_grace", "live_grace")] if old in opening},
     **opening.get("settings", {}),
@@ -181,9 +182,12 @@ def repair(r):
 
 
 def zombies(r):
-    from sqlery.core import daemon
+    from types import SimpleNamespace
 
-    daemon.liveness.resolve_crash_policy = lambda path: (r.get("acks_late", False), False, r.get("max_requeues", 3))
+    from sqlery.core import crash, daemon, retry
+
+    retry._load_task = lambda job: SimpleNamespace(retry_backoff_max=r.get("backoff_max"), retry_jitter=r.get("jitter"))
+    crash.resolve_crash_policy = daemon.liveness.resolve_crash_policy = lambda path: (r.get("acks_late", False), False, r.get("max_requeues", 3))
     count = daemon.DaemonManager._fail_zombie_running_jobs(backend, queue_names=r.get("queues"), concurrent_workers=True)
     Log.lines[:] = [x for x in Log.lines if not x[2].startswith("Cleaned up")]  # the caller's line
     return count
@@ -250,7 +254,7 @@ def call(r):
     elif op == "abandoned":
         return backend.count_abandoned_attempts(job_id)
     elif op == "release":
-        return backend.release_job(job_id)
+        return backend.release_job(job_id, attempt=fence(r).get("attempt"))
     elif op == "delete_worker":
         return backend.delete_worker_registration(who)
     elif op == "beat":

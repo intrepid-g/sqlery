@@ -11,8 +11,6 @@ pub struct Config {
     pub integration: Integration
     /// `NODE_ID` or the host name.
     pub node_id: str
-    /// The host name, whatever `NODE_ID` says; the standalone worker row and the dead-worker sweep use it (B7).
-    pub hostname: str
     /// The process id attempts and worker rows carry.
     pub pid: i64
     /// The major version of `unicodedata.unidata_version` of the host's Python, 15 for CPython 3.13: which
@@ -35,6 +33,8 @@ pub struct Config {
     pub default_timeout: f64 = 600.0
     /// [RETRY_BACKOFF_MAX]; `.None` or 0 is no cap.
     pub retry_backoff_max: Option<f64> = .None
+    /// [RETRY_ON_CRASH]: `max_retries` covers a crash too (#98).
+    pub retry_on_crash: bool = false
     /// [RETRY_JITTER]
     pub retry_jitter: bool = false
     /// [SCHEDULER_JITTER_SECONDS] or [scheduler_jitter_seconds]
@@ -199,6 +199,24 @@ pub struct Zombie {
     pub task_path: str
     pub reason: str
     pub abandoned_attempts: i64
+    /// The attempt that was looked at: recovery ends this one, never a later one of another worker (#85).
+    pub attempt: Attempt
+    /// `max_retries` allows another attempt.
+    pub has_budget: bool
+}
+
+/// What becomes of a crashed job (clause ZS-6).
+@derive(Copy, Eq, Show)
+pub enum CrashAction { Requeue, Retry, Fail }
+
+/// What [[recover_zombie]] did.
+@derive(Copy, Eq, Show)
+pub enum Recovery {
+    /// It finished or was taken care of since the look, or the database refused, which the log says.
+    Left
+    Recovered
+    /// It is marked failed and owed a retry: send its webhook, then [[retry_crashed]] and [[zombie_failed]].
+    RetryDue
 }
 
 /// `(acks_late, reject_on_worker_lost, max_crash_requeues)` of a task, resolved by the host.

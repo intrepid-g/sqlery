@@ -98,7 +98,7 @@ class Side:
 
     def connect(self):
         if self.engine == "postgres":
-            return psycopg.connect(self.where, autocommit=True, options="-c timezone=UTC")
+            return psycopg.connect(self.where, autocommit=True, options="-c timezone=UTC", prepare_threshold=None)
         return sqlite3.connect(self.where, timeout=20, isolation_level=None, check_same_thread=False)
 
     def tables(self):
@@ -212,6 +212,8 @@ class Pair:
             for s in self.sides:
                 s.start(options)
             self.options = options
+            if self.pg:
+                self.level_partitions()
         for s in self.sides:
             s.made = {}
             for t in s.tables():
@@ -221,6 +223,15 @@ class Pair:
             if not self.pg and s.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
                 s.db.execute("DELETE FROM sqlite_sequence")
         return self
+
+    def level_partitions(self):
+        """Python's start makes partitions, among them, after midnight, the one of yesterday that both
+        sides had dropped. The probe makes none: in production the launcher does it for both."""
+        sql = "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE c.relkind = 'r'"
+        have = [{name for (name,) in s.db.execute(sql).fetchall()} for s in self.sides]
+        for s, mine in zip(self.sides, have):
+            for name in mine - set.intersection(*have):
+                s.db.execute(f"DROP TABLE {name} CASCADE")
 
     def insert(self, table, **row):
         for s in self.sides:

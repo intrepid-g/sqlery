@@ -50,9 +50,27 @@ priv fn repair(mut s: Store, queues: [str], after_job_id: i64) -> Repair needs {
         out.cursor = id
     }
     if out.restored > 0 && !django(s) { note(mut s, .Warning, STANDALONE, "Restored ${out.restored} queued job(s) that had no ready entry") }
+    if django(s) { close_started_quietly(mut s) }
     out.rechecked = page.len().to_i64()
     if out.rechecked < LIMIT { out.cursor = 0 }
     out
+}
+
+/// `registries.close_started`: a claim adds a `started` entry, and the end of the job costs no statement
+/// for it; here the entries whose attempt has ended get their end (#85).
+priv fn close_started_quietly(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } {
+    let depth = s.depth
+    if (try close_started(mut s)) is .Err(e) {
+        while s.depth > depth { undo(mut s) }
+        note(mut s, .Warning, "sqlery.django_sqlery.backend", "Closing ended 'started' registry entries failed\n${e.message}")
+    }
+}
+
+priv fn close_started(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    let _ = q(mut s, "registry.close_started", [])?
+    commit(mut s)?
 }
 
 /// `settle_finished`: moves final rows stranded in the live table into history. Never fails.
@@ -99,6 +117,7 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
     let ids: Vec<i64> = []
     let paths: Vec<str> = []
     let attempts: Vec<Attempt> = []
+    let budgets: Vec<bool> = []
     if django(s) {
         let jobs = jobs_of(q(mut s, "job.running$some", params)?, s.times, .Live)?
         if jobs.len() == 0 { return [] }
@@ -111,19 +130,25 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
             // The newest attempt of a job counts; one without any has finished since.
             let last: Option<Attempt> = .None
             for a in open { if a.job_id == j.id { last = .Some(a.clone()) } }
-            if last is .Some(a) { ids.push(j.id); paths.push(j.task_path.clone()); attempts.push(a.clone()) }
+            if last is .Some(a) { ids.push(j.id); paths.push(j.task_path.clone()); attempts.push(a.clone()); budgets.push(retry_budget_left(j)) }
         }
     } else {
         let rows = q(mut s, "job.running_owners$some", params)?
         for i in 0..rows.len() {
             let id = int_of(rows, i, "job_id")?
             let a = Attempt {
-                id: 0, token: "", job_id: id, claimed_at: time_of(rows, i, "claimed_at", s.times)?, worker_id: maybe_uuid(rows, i, "worker_id")?,
+                id: int_of(rows, i, "attempt_id")?, token: text_of(rows, i, "token")?, job_id: id, claimed_at: time_of(rows, i, "claimed_at", s.times)?, worker_id: maybe_uuid(rows, i, "worker_id")?,
                 worker_pid: maybe_int(rows, i, "worker_pid")?, child_pid: .None,
             }
             let known = false
             for k in 0..ids.len() { if ids[k] == id { attempts[k] = a.clone(); known = true } }
-            if !known { ids.push(id); paths.push(text_of(rows, i, "task_path")?); attempts.push(a) }
+            if !known {
+                ids.push(id)
+                paths.push(text_of(rows, i, "task_path")?)
+                attempts.push(a)
+                let most = maybe_int(rows, i, "max_retries")? ?? 0
+                budgets.push(most > 0 && (maybe_int(rows, i, "retry_count")? ?? 0) < most)
+            }
         }
         if ids.len() == 0 { return [] }
     }
@@ -147,7 +172,7 @@ pub fn find_zombies(mut s: Store, queues: [str]) -> Vec<Zombie> needs { db.Nativ
         let .Some(reason) = zombie_verdict(s, a, owner, now) else { continue }
         let abandoned: i64 = 0
         for i in 0..counts.len() { if counts.int(i, 0)? == ids[k] { abandoned = counts.int(i, 1)? } }
-        out.push(Zombie { job_id: ids[k], task_path: paths[k].clone(), reason, abandoned_attempts: abandoned })
+        out.push(Zombie { job_id: ids[k], task_path: paths[k].clone(), reason, abandoned_attempts: abandoned, attempt: a, has_budget: budgets[k] })
     }
     out
 }
@@ -173,42 +198,51 @@ priv fn zombie_verdict(s: Store, a: Attempt, owner: Option<WorkerRow>, now: db.T
     .None
 }
 
-/// Requeues or fails a zombie. False: it finished or was taken care of since the look, or the
-/// database refused, which the log says.
-pub fn recover_zombie(mut s: Store, zombie: Zombie, policy: CrashPolicy) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+/// The line of a zombie that was failed.
+pub fn zombie_failed(mut s: Store, zombie: Zombie) { note(mut s, .Info, "sqlery.core.daemon", "Failed zombie running job #${zombie.job_id}: ${zombie.reason}") }
+
+/// Requeues or fails a zombie.
+pub fn recover_zombie(mut s: Store, zombie: Zombie, policy: CrashPolicy) -> Recovery needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
     let id = zombie.job_id
     let depth = s.depth
-    if crash_recovery_action(policy, false, zombie.abandoned_attempts) {
-        match move (try release_job(mut s, id)) {
+    let action = crash_recovery_action(policy, false, zombie.abandoned_attempts, s.config.retry_on_crash && zombie.has_budget)
+    if action == .Requeue {
+        match move (try release_job(mut s, id, .Some(zombie.attempt.clone()))) {
             .Ok(true) => {
-                note(mut s, .Info, "sqlery.core.daemon", "Requeued zombie running job #$id (crash ${zombie.abandoned_attempts + 1}/${policy.max_crash_requeues}): ${zombie.reason}")
-                true
+                note(mut s, .Info, "sqlery.core.daemon", "Requeued zombie running job #$id (crash ${zombie.abandoned_attempts + 1}): ${zombie.reason}")
+                .Recovered
             }
-            .Ok(false) => false
+            .Ok(false) => .Left
             .Err(e) => {
                 while s.depth > depth { undo(mut s) }
                 note(mut s, .Error, "sqlery.core.daemon", "Failed to requeue zombie job #$id: ${e.message}")
-                false
+                .Left
             }
         }
     } else {
-        match move (try fail_zombie(mut s, id, zombie.reason)) {
+        let retry = action == .Retry
+        match move (try fail_zombie(mut s, zombie, retry)) {
             .Ok(true) => {
-                note(mut s, .Info, "sqlery.core.daemon", "Failed zombie running job #$id: ${zombie.reason}")
-                true
+                if retry { return .RetryDue }
+                zombie_failed(mut s, zombie)
+                .Recovered
             }
-            .Ok(false) => false
+            .Ok(false) => .Left
             .Err(e) => {
                 while s.depth > depth { undo(mut s) }
                 note(mut s, .Error, "sqlery.core.daemon", "Failed to mark zombie job #$id: ${e.message}")
-                false
+                .Left
             }
         }
     }
 }
 
 /// `fail_zombie_job`: closing the open attempt decides between this, a completion and a requeue.
-priv fn fail_zombie(mut s: Store, job_id: i64, reason: str) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+/// With `retry` the caller creates its retry next, so the failure is not final yet.
+priv fn fail_zombie(mut s: Store, zombie: Zombie, retry: bool) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let (job_id, reason) = (zombie.job_id, zombie.reason.clone())
+    let seen: Option<Attempt> = .Some(zombie.attempt.clone())
+    let why = if retry { pending_reason("zombie_job") } else { "zombie_job" }
     if django(s) {
         let .Some(found) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { return false }
         if found.status != "queued" { return false }
@@ -217,8 +251,8 @@ priv fn fail_zombie(mut s: Store, job_id: i64, reason: str) -> bool needs { db.N
         show_running(mut job, attempt)
         begin(mut s)?
         errdefer undo(mut s)
-        if close_open(mut s, job_id, "abandoned")? < 1 { commit(mut s)?; return false }
-        if django_failure(mut s, move job, reason, "", "zombie_job", .None, Waiting { idle_only: false, deliver: true })? is .Fenced(why) { fail wrong(why.clone()) }
+        if !abandon(mut s, job_id, seen)? { commit(mut s)?; return false }
+        if django_failure(mut s, move job, reason, "", why, .None, Waiting { idle_only: false, deliver: true })? is .Fenced(text) { fail wrong(text.clone()) }
         commit(mut s)?
         return true
     }
@@ -229,15 +263,23 @@ priv fn fail_zombie(mut s: Store, job_id: i64, reason: str) -> bool needs { db.N
         let .Some(job) = one_job(mut s, "job.by_id", [("job_id", .Int(job_id))])? else { undo(mut s); return false }
         if job.status != "queued" { undo(mut s); return false }
         let .Some(a) = open_attempt(mut s, job_id)? else { undo(mut s); return false }
-        if close_open(mut s, job_id, "abandoned")? < 1 { undo(mut s); return false }
+        if !abandon(mut s, job_id, seen)? { undo(mut s); return false }
         parent = job.parent_job_id
         let finished = db.Timestamp.now()
         let duration: Option<f64> = .Some(seconds(a.claimed_at, finished))
-        let done = finish_in(mut s, job_id, moving(".zombie", "zombie"), [
+        let params: Vec<(str, db.Value)> = [
             ("job_id", .Int(job_id)), ("created_at", .Time(job.created_at)), ("status", .Text("failed")), ("finished_at", .Time(finished)),
-            ("duration_seconds", or_null_float(duration)), ("error", .Text(reason.clone())), ("traceback", .Text("")), ("termination_reason", .Text("zombie_job")),
+            ("duration_seconds", or_null_float(duration)), ("error", .Text(reason.clone())), ("traceback", .Text("")), ("termination_reason", .Text(why.clone())),
             ("runs", .Json(record_run(s, job, .Some(a.claimed_at), false, finished, "failed", duration, "", reason))),
-        ], "failed")?
+        ]
+        if retry {
+            // It stays in the live table until its retry exists, and nobody who waits for it is told yet.
+            attempt_values(with_known_worker(mut s, a)?, mut params)
+            let _ = q(mut s, "job.fail_in_place", params)?
+            commit(mut s)?
+            return true
+        }
+        let done = finish_in(mut s, job_id, moving(".zombie", "zombie"), params, "failed")?
         if !done { undo(mut s); return false }
         commit(mut s)?
     }

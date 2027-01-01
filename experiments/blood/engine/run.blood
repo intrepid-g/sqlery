@@ -142,7 +142,7 @@ priv fn Worker.pass(mut w: Worker) needs { World } fails { db.Error } {
     w.hot = false
     if !store.can_execute_job(mut w.db, job)? {
         w.log(INFO, "Worker ${w.worker_id}: Job ${job.id} blocked by running job (allow_parallel=${if job.allow_parallel { "True" } else { "False" }}) - releasing")
-        let _ = store.release_job(mut w.db, job.id)?
+        let _ = store.release_job(mut w.db, job.id, job.attempt.clone())?
         w.claim_since = .None
         w.collect()
         w.beat("idle", .None)
@@ -550,8 +550,14 @@ priv fn Worker.sweep_zombies(mut w: Worker) -> i64 needs { World } fails { db.Er
     for z in found {
         let (policy, _) = w.policy(z.task_path)
         w.connected()?
-        if store.recover_zombie(mut w.db, z, policy)? { count += 1 }
-        w.collect()
+        let done = store.recover_zombie(mut w.db, z, policy)?
+        w.collect() // its webhook goes out before the retry exists
+        if done == .RetryDue {
+            w.retry_crashed(z.job_id, z.task_path)
+            store.zombie_failed(mut w.db, z)
+            w.collect()
+        }
+        if done != .Left { count += 1 }
     }
     if count > 0 { w.log_as("sqlery.core.daemon", INFO, "Cleaned up $count zombie running jobs") }
     count

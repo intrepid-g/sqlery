@@ -62,6 +62,11 @@ priv struct Spec {
     priv on_failure_path: str = ""
     priv result_ttl: Option<i64> = .None
     priv failure_ttl: Option<i64> = .None
+    priv ttl: Option<i64> = .None
+    /// Django only; `.None` leaves the default of the column.
+    priv webhook_url: Option<str> = .None
+    priv webhook_events: Option<str> = .None
+    priv webhook_max_retries: Option<i64> = .None
 }
 
 /// Stored JSON as Python writes it again after reading it; JSON `null` is `None`.
@@ -144,9 +149,9 @@ priv fn new_job(spec: Spec) -> Job needs { std.sys.Clock, std.sys.Random } fails
         id, created_at, task_path: spec.task_path.clone(), kwargs: .Some(spec.kwargs.clone()), queue_name: spec.queue_name.clone(), priority: spec.priority,
         status: "queued", version: 0, parent_job_id: spec.parent_job_id, retry_count: spec.retry_count, max_retries: spec.max_retries,
         retry_backoff: spec.retry_backoff, allow_parallel: spec.allow_parallel, timeout_seconds: spec.timeout_seconds, tags: .Some(spec.tags.clone()),
-        dependencies: .Some(spec.dependencies.clone()), webhook_url: .None, webhook_events: .Some("[]"), webhook_status: .None, webhook_retries: .Some(0),
-        webhook_max_retries: .Some(3), runs: .Some("[]"), meta: spec.meta.clone(), job_name: spec.job_name.clone(), retry_intervals: spec.retry_intervals.clone(),
-        on_success_path: spec.on_success_path.clone(), on_failure_path: spec.on_failure_path.clone(), ttl: .None, result_ttl: spec.result_ttl,
+        dependencies: .Some(spec.dependencies.clone()), webhook_url: spec.webhook_url.clone(), webhook_events: .Some(spec.webhook_events.clone() ?? "[]"), webhook_status: .None, webhook_retries: .Some(0),
+        webhook_max_retries: .Some(spec.webhook_max_retries ?? 3), runs: .Some("[]"), meta: spec.meta.clone(), job_name: spec.job_name.clone(), retry_intervals: spec.retry_intervals.clone(),
+        on_success_path: spec.on_success_path.clone(), on_failure_path: spec.on_failure_path.clone(), ttl: spec.ttl, result_ttl: spec.result_ttl,
         failure_ttl: spec.failure_ttl, scheduled_task_id: spec.scheduled_task_id, worker_id: .None, worker_pid: .None, child_pid: .None,
         scheduled_at: spec.scheduled_at, started_at: .None, finished_at: .None, duration_seconds: .None, output: "", error: "", traceback: "",
         termination_reason: "", place: .Live, attempt: .None,
@@ -172,7 +177,7 @@ priv fn insert_job(mut s: Store, j: Job) needs { db.Native } fails { db.Error } 
         ("ttl", or_null_int(j.ttl)), ("result_ttl", or_null_int(j.result_ttl)), ("failure_ttl", or_null_int(j.failure_ttl)), ("version", .Int(0)),
         ("runs", or_null_json(j.runs)), ("scheduled_task_id", or_null_int(j.scheduled_task_id)), ("worker_id", .Null), ("created_at", .Time(j.created_at)),
         ("scheduled_at", or_null_time(j.scheduled_at)), ("started_at", .Null), ("finished_at", .Null), ("duration_seconds", .Null), ("output", .Text("")),
-        ("error", .Text("")), ("traceback", .Text("")), ("termination_reason", .Text("")), ("webhook_url", .Null), ("webhook_events", .Json("[]")), ("webhook_max_retries", .Int(3)),
+        ("error", .Text("")), ("traceback", .Text("")), ("termination_reason", .Text("")), ("webhook_url", or_null_text(j.webhook_url)), ("webhook_events", .Json(j.webhook_events.clone() ?? "[]")), ("webhook_max_retries", .Int(j.webhook_max_retries ?? 3)),
     ]
     let _ = q(mut s, if django(s) && j.allow_parallel { "job.insert.parallel" } else { "job.insert" }, params)?
 }
@@ -257,17 +262,18 @@ priv fn json_of(x: Option<str>) -> db.Json { if x is .Some(t) { (try db.Json.loa
 
 /// A job due far ahead waits in `sqlery_scheduled_job`, where it pins no partition.
 priv fn stage(mut s: Store, spec: Spec, due: db.Timestamp) -> Made needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
-    let payload = db.Json.Object([
-        entry("kwargs", json_of(.Some(spec.kwargs.clone()))),
-        entry("job_spec", .Object([
+    let fields: Vec<db.Entry> = [
             entry("retry_backoff", .Float(spec.retry_backoff)), entry("allow_parallel", .Bool(spec.allow_parallel)), entry("timeout_seconds", json_int(spec.timeout_seconds)),
             entry("retry_count", db.Json.int(spec.retry_count)), entry("scheduled_task_id", json_int(spec.scheduled_task_id)),
             entry("job_name", if spec.job_name is .Some(n) { .Text(n.clone()) } else { .Null }), entry("retry_intervals", json_of(spec.retry_intervals.clone())),
             entry("meta", json_of(spec.meta.clone())), entry("dependencies", json_of(.Some(spec.dependencies.clone()))), entry("on_success_path", .Text(spec.on_success_path.clone())),
-            entry("on_failure_path", .Text(spec.on_failure_path.clone())), entry("ttl", .Null), entry("result_ttl", json_int(spec.result_ttl)),
+            entry("on_failure_path", .Text(spec.on_failure_path.clone())), entry("ttl", json_int(spec.ttl)), entry("result_ttl", json_int(spec.result_ttl)),
             entry("failure_ttl", json_int(spec.failure_ttl)), entry("parent_job_id", json_int(spec.parent_job_id)), entry("tags", json_of(.Some(spec.tags.clone()))),
-        ])),
-    ])
+    ]
+    if spec.webhook_url is .Some(url) { fields.push(entry("webhook_url", .Text(url.clone()))) }
+    if spec.webhook_events is .Some(_) { fields.push(entry("webhook_events", json_of(spec.webhook_events.clone()))) }
+    if spec.webhook_max_retries is .Some(n) { fields.push(entry("webhook_max_retries", db.Json.int(n))) }
+    let payload = db.Json.Object([entry("kwargs", json_of(.Some(spec.kwargs.clone()))), entry("job_spec", .Object(fields))])
     let id = new_job_id()?
     let created_at = db.Timestamp.now()
     begin_alone(mut s)?
@@ -290,7 +296,6 @@ pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.N
     let delay = retry_delay(s.config, job, shape)
     let next = job.retry_count + 1
     let due = later_within(db.Timestamp.now(), delay)?
-    // B10: the ttl is lost.
     let spec = Spec {
         task_path: job.task_path.clone(), kwargs: dict_json(job.kwargs),
         queue_name: job.queue_name.clone(), priority: job.priority, scheduled_at: .Some(due),
@@ -298,7 +303,8 @@ pub fn retry_job(mut s: Store, job: Job, shape: RetryShape) -> Made needs { db.N
         max_retries: job.max_retries, retry_backoff: job.retry_backoff, allow_parallel: job.allow_parallel, timeout_seconds: job.timeout_seconds,
         retry_count: next, parent_job_id: .Some(job.id), retry_intervals: again_json(job.retry_intervals), dependencies: list_json(job.dependencies)?,
         tags: list_json(job.tags)?, meta: again_json(job.meta), on_success_path: job.on_success_path.clone(), on_failure_path: job.on_failure_path.clone(),
-        result_ttl: job.result_ttl, failure_ttl: job.failure_ttl,
+        result_ttl: job.result_ttl, failure_ttl: job.failure_ttl, ttl: job.ttl, scheduled_task_id: job.scheduled_task_id,
+        webhook_url: job.webhook_url.clone(), webhook_events: again_json(job.webhook_events), webhook_max_retries: job.webhook_max_retries,
     }
     let made = create_job(mut s, spec)?
     settle_retried(mut s, job.id)

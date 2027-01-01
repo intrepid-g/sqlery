@@ -42,7 +42,6 @@ FRAMES: dict[int, tuple[str, dict[str, tuple[type, ...]]]] = {
         {
             "mode": (str,),
             "node_id": (str,),
-            "hostname": (str,),
             "database": (dict,),
             "times": (dict,),
             "log_levels": (dict,),
