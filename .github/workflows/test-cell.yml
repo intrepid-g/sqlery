@@ -1,0 +1,116 @@
+name: Test cell
+
+# One cell of the matrix in test.yml: one Python, one Django, one PostgreSQL.
+# What each step runs is in tests/ci.sh, which also runs on any other machine.
+on:
+  workflow_call:
+    inputs:
+      python:
+        type: string
+        required: true
+      django:
+        type: string
+        required: true
+      postgres:
+        type: string
+        required: true
+      experimental:  # may fail without failing the workflow
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # bash -eo pipefail: `pytest | tee` must fail when pytest fails
+
+jobs:
+  test:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30  # GitHub's default is six hours
+    continue-on-error: ${{ inputs.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: unit
+            steps: unit
+          - part: native
+            steps: native
+          - part: postgres
+            steps: chaos claiming postgres standalone
+
+    services:
+      postgres:
+        image: postgres:${{ inputs.postgres }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sqlery_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 5432:5432
+
+    env:
+      EXPECT_PYTHON: ${{ inputs.python }}
+      EXPECT_DJANGO: ${{ inputs.django }}
+      EXPECT_POSTGRES: ${{ inputs.postgres }}
+      EXPECT_DOCKER: "0"
+      CACHE: pytest-${{ matrix.part }}-py${{ inputs.python }}-dj${{ inputs.django }}-pg${{ inputs.postgres }}-
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-uv publishes no major tags since v8: pin the exact release. uv itself is pinned too.
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python }}
+          allow-prereleases: true
+
+      - name: Install dependencies
+        run: |
+          uv venv
+          uv pip install -e ".[dev]"
+          uv pip install "django==${{ inputs.django }}.*"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Check the environment
+        run: tests/ci.sh check
+
+      # The newest entry of this branch, or else of main.
+      - name: Get the failures of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: .pytest_cache
+          key: ${{ env.CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ env.CACHE }}
+
+      - name: Run the tests, failed last time first
+        run: tests/ci.sh run ${{ matrix.steps }}
+
+      - name: Keep the failures for the next run
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .pytest_cache
+          key: ${{ env.CACHE }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload coverage HTML
+        if: always() && matrix.part == 'unit'
+        uses: actions/upload-artifact@v7
+        with:
+          # one name per cell: upload-artifact v4+ rejects a duplicate name
+          name: coverage-html-py${{ inputs.python }}-dj${{ inputs.django }}-pg${{ inputs.postgres }}
+          path: htmlcov/
+          if-no-files-found: ignore
+          retention-days: 14

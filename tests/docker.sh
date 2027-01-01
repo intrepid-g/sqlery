@@ -70,6 +70,10 @@ django_pg=("${with_pg[@]}" -e "DATABASE_URL=$SERVER/sqlery_test")
 echo "Python $PYTHON, Django $DJANGO, PostgreSQL $POSTGRES. Logs: $LOGS"
 project="sqlery-tests-$$-build"
 compose build --quiet test || exit 1
+# The right Python, Django and PostgreSQL, before any part runs for minutes.
+compose run --rm -T -e EXPECT_DOCKER=1 -e "EXPECT_PYTHON=$PYTHON" -e "EXPECT_DJANGO=$DJANGO" \
+    -e "EXPECT_POSTGRES=$POSTGRES" "${with_pg[@]}" test python tests/preflight.py </dev/null || exit 1
+stop
 project=""
 
 for part in "${parts[@]}"; do

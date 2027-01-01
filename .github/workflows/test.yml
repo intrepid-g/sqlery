@@ -1,214 +1,136 @@
 name: Tests
 
-# CI matrix (plan 03-07, TEST-11):
-#   - Default rails (unit/chaos/coverage on the `test` job, plus the
-#     `standalone-no-django` job): run all tests EXCEPT `-m postgres`.
-#   - Postgres rail (the "Run @pytest.mark.postgres suite" step):
-#     runs ONLY `-m postgres` against the postgres:15 service container.
-#   - Together these cover the full mode × backend grid.
+# 1. preflight: is the environment right, and which tests will run? Takes a minute or two.
+# 2. canary: one cell of the matrix. A mistake that breaks every cell stops here.
+# 3. matrix: the other cells.
+# Tests that failed in the last run of a cell run first. tests/ci.sh has the test selections.
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the old one. Runs of main all finish.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash  # bash -eo pipefail: `pytest | tee` must fail when pytest fails
 
 jobs:
-  test:
-    # Old: runs-on: ubuntu-latest  (the image moves under us; pinned in #37)
+  preflight:
     runs-on: ubuntu-24.04
-    # 3.15 is a pre-release: it may fail without failing the workflow.
-    continue-on-error: ${{ matrix.experimental == true }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Old: python-version: ['3.13']; django-version: ['5.2', '6.1']
-        python-version: ['3.13', '3.14']
-        django-version: ['5.2', '6.0', '6.1']  # Supported floor, then every Django 6.x we claim.
-        postgres: ['15']
-        include:
-          # Newest Python and Django also run against the newest PostgreSQL.
-          - python-version: '3.14'
-            django-version: '6.1'
-            postgres: '18'
-          - python-version: '3.15'
-            django-version: '6.1'
-            postgres: '15'
-            experimental: true
-
+    timeout-minutes: 10
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: postgres:15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: sqlery_test
         options: >-
           --health-cmd pg_isready
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
         ports:
           - 5432:5432
-
+    env:  # the canary's cell
+      EXPECT_PYTHON: "3.13"
+      EXPECT_DJANGO: "6.1"
+      EXPECT_POSTGRES: "15"
+      EXPECT_DOCKER: "0"
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.9"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          uv venv
+          uv pip install -e ".[dev]" "django==6.1.*"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Check the environment
+        run: tests/ci.sh check
+      - name: Get the unit failures of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: .pytest_cache
+          key: pytest-unit-py3.13-dj6.1-pg15-${{ github.run_id }}-${{ github.run_attempt }}-list
+          restore-keys: pytest-unit-py3.13-dj6.1-pg15-
+      - name: Get the native failures of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: .pytest_cache
+          key: pytest-native-py3.13-dj6.1-pg15-${{ github.run_id }}-${{ github.run_attempt }}-list
+          restore-keys: pytest-native-py3.13-dj6.1-pg15-
+      - name: Get the PostgreSQL failures of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: .pytest_cache
+          key: pytest-postgres-py3.13-dj6.1-pg15-${{ github.run_id }}-${{ github.run_attempt }}-list
+          restore-keys: pytest-postgres-py3.13-dj6.1-pg15-
+      - name: List the tests, failed last time first
+        run: |
+          tests/ci.sh list unit native chaos claiming postgres standalone | tee tests.txt
+          {
+            echo "### Tests to run"
+            echo '```'
+            grep -E '^== |tests collected|^run-last-failure' tests.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-    # setup-uv publishes no major tags since v8: pin the exact release. uv itself is pinned too.
-    - name: Install uv
-      uses: astral-sh/setup-uv@v10.4.0
-      with:
-        version: "0.13.9"
+  canary:
+    needs: preflight
+    uses: ./.github/workflows/test-cell.yml
+    with:
+      python: "3.13"
+      django: "6.1"
+      postgres: "15"
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v7
-      with:
-        python-version: ${{ matrix.python-version }}
-        allow-prereleases: true
-
-    - name: Install dependencies
-      run: |
-        uv venv
-        uv pip install -e ".[dev]"
-        uv pip install "django==${{ matrix.django-version }}.*"
-
-    - name: Run unit tests
-      env:
-        PYTHONPATH: .
-      run: |
-        uv run pytest tests/ -v --ignore=tests/chaos/ -x -m "not postgres"
-
-    - name: Run chaos/property tests
-      env:
-        PYTHONPATH: .
-      run: |
-        # Old: ... -m "not postgres" || echo "Chaos tests completed (some may be skipped)"
-        # (the `|| echo` made this step pass whatever happened; #37)
-        uv run pytest tests/chaos/ -v --timeout=60 -m "not postgres"
-
-    - name: Run tests with PostgreSQL
-      env:
-        PYTHONPATH: .
-        SQLERY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sqlery_test
-      run: |
-        # Old: ... --timeout=30 || echo "PostgreSQL-specific tests completed"
-        # (the `|| echo` hid every failure; without SQLERY_TEST_PG_URL the PG cells skipped; #37)
-        uv run pytest tests/test_atomic_claiming.py tests/test_atomic_scheduler.py -v -rs --timeout=30 | tee pg_out.txt
-        if grep -E "^SKIPPED.*(SQLERY_TEST_PG_URL not set|requires SQLERY_TEST_PG_URL|needs PostgreSQL|is not PostgreSQL in this run)" pg_out.txt; then echo "FAIL: PG tests skipped on the PG rail"; exit 1; fi
-
-    - name: Run @pytest.mark.postgres suite
-      env:
-        PYTHONPATH: .
-        SQLERY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sqlery_test
-      # Plan 03-07: the exit-code-5 tolerance is removed. PG rail must
-      # collect > 0 tests; an empty collection now fails the job.
-      # Phase 11 (PARITY-05): this step has no path filter, so -m postgres
-      # also collects the new parity cells under the DJANGO backend —
-      # tests/test_parity_scheduler.py (Django x Postgres failover/E2E) plus
-      # the PG cells in tests/test_atomic_scheduler.py and
-      # tests/test_core_standalone.py. It therefore enforces the
-      # Django x Postgres parity cells of the matrix.
-      # Issue #23: this step previously had NO --timeout, unlike every other
-      # pytest invocation in this workflow (see the chaos/atomic-claiming
-      # steps above). A hanging cell (e.g. a daemon E2E cell that forks a
-      # real detached worker subprocess) would run until GitHub's own job
-      # cancellation force-kills the whole process tree — bypassing the
-      # in-process finally-block cleanup that reaps tracked child processes
-      # (worker_pool.py/daemon.py) — which is what surfaced as "operation was
-      # canceled" plus orphaned uv/pytest/python3 processes. A pytest-level
-      # timeout raises a catchable exception inside the hanging test instead,
-      # so that cleanup runs and the failure reports cleanly.
-      run: |
-        uv run pytest -m postgres -v -rs --tb=short --timeout=90 | tee pg_out.txt
-        # A postgres-marked test that skipped for a missing/wrong database is a silent hole (#37).
-        if grep -E "^SKIPPED.*(SQLERY_TEST_PG_URL not set|requires SQLERY_TEST_PG_URL|needs PostgreSQL|is not PostgreSQL in this run)" pg_out.txt; then echo "FAIL: PG tests skipped on the PG rail"; exit 1; fi
-
-    # Phase 11 (PARITY-05): the standalone x Postgres parity cells are NOT
-    # exercised by the step above (pytest-django resolves the Django backend)
-    # nor by the standalone-no-django job (import-only, never runs pytest).
-    # SQLERY_FORCE_STANDALONE=1 forces compat to resolve the standalone
-    # backend even though Django is installed in [dev], matching the
-    # tests/integration/conftest.py::_run_no_django convention. This closes
-    # the silently-skipped standalone x Postgres cell. No `|| echo` escape —
-    # a failing cell fails the build (first-class gate). A --collect-only
-    # pre-check rejects an empty collection (exit 5) so a missing/skipped
-    # standalone PG cell fails the job too.
-    #
-    # CR-01 (11-REVIEW): the previous selection ran the WHOLE of three files
-    # under -m postgres with SQLERY_FORCE_STANDALONE=1. Two of those files
-    # contain DJANGO-mode PG cells (test_parity_scheduler.py::TestParityFailover,
-    # test_atomic_scheduler.py::TestCronSemanticsHardeningPostgres) that resolve
-    # get_backend() -> SQLAlchemyBackend WITHOUT ever calling initialize(), so
-    # they raise RuntimeError("Database not initialized") on the live PG rail and
-    # ERROR the build for the wrong reason. The Django x Postgres cells are
-    # already covered by the unforced "Run @pytest.mark.postgres suite" step
-    # above. We now scope this step to the GENUINELY-standalone PG cells via the
-    # dedicated `standalone_pg` marker (registered in pyproject.toml), so
-    # `-m "postgres and standalone_pg"` collects ONLY the standalone-backend
-    # cells. The --collect-only precheck (WR-03) therefore guarantees the
-    # standalone cells specifically are collected: an empty/exit-5 collection
-    # now means a real missing standalone cell, not just any postgres cell.
-    - name: Run standalone-mode parity suite with PostgreSQL
-      env:
-        PYTHONPATH: .
-        SQLERY_FORCE_STANDALONE: "1"
-        SQLERY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sqlery_test
-      run: |
-        # Old (CR-01: also selected Django-ORM PG cells that resolve an
-        # uninitialized SQLAlchemy backend and ERROR; the --co precheck could
-        # pass on those Django cells alone, masking a missing standalone cell):
-        # uv run pytest -m postgres --co -q \
-        #   tests/test_parity_scheduler.py \
-        #   tests/test_core_standalone.py \
-        #   tests/test_atomic_scheduler.py
-        # uv run pytest -m postgres -v --tb=short \
-        #   tests/test_parity_scheduler.py \
-        #   tests/test_core_standalone.py \
-        #   tests/test_atomic_scheduler.py
-        # New: scope to the standalone-backend PG cells only (WR-03 precheck now
-        # asserts the standalone cells specifically are collected).
-        uv run pytest -m "postgres and standalone_pg" --co -q \
-          tests/test_parity_scheduler.py \
-          tests/test_core_standalone.py \
-          tests/chaos/test_lease_zombie.py
-        # Issue #23: add --timeout so a hang here fails cleanly through pytest's
-        # own catchable timeout instead of the job needing external cancellation
-        # (see the matching comment on the "Run @pytest.mark.postgres suite" step).
-        uv run pytest -m "postgres and standalone_pg" -v -rs --tb=short --timeout=90 \
-          tests/test_parity_scheduler.py \
-          tests/test_core_standalone.py \
-          tests/chaos/test_lease_zombie.py | tee pg_out.txt
-        if grep -E "^SKIPPED.*(SQLERY_TEST_PG_URL not set|requires SQLERY_TEST_PG_URL|needs PostgreSQL|is not PostgreSQL in this run)" pg_out.txt; then echo "FAIL: PG tests skipped on the PG rail"; exit 1; fi
-
-    - name: Run tests with coverage
-      env:
-        PYTHONPATH: .
-      run: |
-        uv run pytest tests/ -m "not postgres" \
-          --ignore=tests/chaos/ \
-          --cov=src/sqlery \
-          --cov-report=term-missing \
-          --cov-report=html \
-          --cov-fail-under=13
-
-    - name: Upload coverage HTML
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        # one name per cell: upload-artifact v4+ rejects a duplicate name
-        name: coverage-html-py${{ matrix.python-version }}-dj${{ matrix.django-version }}-pg${{ matrix.postgres }}
-        path: htmlcov/
-        retention-days: 14
+  matrix:
+    needs: canary
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+        django: ["5.2", "6.0", "6.1"]  # Supported floor, then every Django 6.x we claim.
+        postgres: ["15"]
+        experimental: [false]
+        exclude:  # the canary
+          - python: "3.13"
+            django: "6.1"
+        include:
+          # Newest Python and Django also run against the newest PostgreSQL.
+          - python: "3.14"
+            django: "6.1"
+            postgres: "18"
+            experimental: false
+          # 3.15 is a pre-release: it may fail without failing the workflow.
+          - python: "3.15"
+            django: "6.1"
+            postgres: "15"
+            experimental: true
+    uses: ./.github/workflows/test-cell.yml
+    with:
+      python: ${{ matrix.python }}
+      django: ${{ matrix.django }}
+      postgres: ${{ matrix.postgres }}
+      experimental: ${{ matrix.experimental }}
 
   libsql:
     # EXPERIMENTAL libsql backend: real enqueue and worker run on a libsql file.
+    needs: preflight
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       matrix:
         django-version: ['5.2', '6.0', '6.1']
@@ -232,6 +154,7 @@ jobs:
     # Regression guard for UNIF-04/05/06: verifies `sqlery.core` and all its
     # submodules import in a fresh venv where `django` is NOT installed.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v7
