@@ -262,10 +262,29 @@ def test_crash_that_kills_the_host_too_is_found_by_the_next_look(project):
 # --- engine silent ---
 
 
+def freeze(project, process) -> None:
+    """Stop ``process``, but not while it holds the write lock of the SQLite file."""
+
+    def stopped():
+        process.send_signal(signal.SIGSTOP)
+        db = sqlite3.connect(project.env["NATIVE_DB"], timeout=2, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ROLLBACK")
+            return True
+        except sqlite3.OperationalError:
+            process.send_signal(signal.SIGCONT)
+            return False
+        finally:
+            db.close()
+
+    eventually(stopped)
+
+
 def test_stopped_process_raises_the_silent_alarm_and_a_live_one_does_not(project):
     frozen, live = project.start(STAND_IN), project.start(STAND_IN)
     project.beating(frozen), project.beating(live)
-    frozen.send_signal(signal.SIGSTOP)
+    freeze(project, frozen)
     with sqlite3.connect(project.env["NATIVE_DB"], timeout=10) as db:
         db.execute("UPDATE sqlery_worker SET last_heartbeat = ?", (ago(minutes=5),))
         db.execute("UPDATE sqlery_engine_run SET started_at = ?", (ago(minutes=9),))
