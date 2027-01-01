@@ -5,7 +5,6 @@ This backend wraps Django ORM operations to implement the DatabaseBackend interf
 
 import logging
 import os
-import socket
 import threading
 import time
 import uuid
@@ -22,9 +21,11 @@ from sqlery.contract import database as db_contract
 from sqlery.core.db_resilience import retry_on_db_error
 
 from sqlery.core import history as history_core
+from sqlery.core.retry import pending_reason
 from sqlery.core.attempts import (
     OUTCOME_ABANDONED,
     OUTCOME_SUCCESS,
+    AttemptHandle,
     AttemptInfo,
 )
 
@@ -38,7 +39,7 @@ from .db_compat import (
     write_atomic,
 )
 # Old: from .models import DaemonLease, QueuedJob, ScheduledTask, JobRegistry, TagLock, Worker
-from . import history, lean, ready
+from . import history, lean, ready, registries
 from .models import (
     ConcurrentModificationError,
     DaemonLease,
@@ -55,7 +56,13 @@ from .models import (
     ScheduledJob,
 )
 from .settings import get_setting
-from sqlery.core.claiming import claim_next_job_with_queue_priority
+from sqlery.core.claiming import (
+    QUEUE_LOCK_PREFIX,
+    claim_next_job_with_queue_priority,
+    get_node_id,
+    queue_locked,
+    ttl_passed,
+)
 # Partition maintenance helpers — guarded against psycopg absence (standalone/SQLite installs)
 try:
     from sqlery.core import partitioning as _partitioning
@@ -512,6 +519,7 @@ class DjangoBackend(DatabaseBackend):
 
         Locks go ready entry first, then job row (the order every claim uses). An entry that
         another claimer holds means the job is being claimed: return None instead of waiting.
+        None too for a job that must wait for another one of its queue (``allow_parallel=False``).
         """
         with write_atomic():
             if not is_sqlite():
@@ -520,6 +528,12 @@ class DjangoBackend(DatabaseBackend):
                     return None  # the entry exists but is locked: someone else is claiming it
             current = lean.first("job.waiting_by_id", self.QueuedJob, job_id=job_id)
             if current is None:
+                return None
+            # The queue's lock (clause QL-2), as in every other claim (#85).
+            if not current.allow_parallel and (
+                self.acquire_tag_locks([QUEUE_LOCK_PREFIX + current.queue_name]) is False
+                or queue_locked(current, self.queue_lock_holders)
+            ):
                 return None
             ready.remove([job_id])
             # The job row is only read (and locked), never written: the attempt is the claim.
@@ -835,7 +849,6 @@ class DjangoBackend(DatabaseBackend):
         total_busy_seconds: float | None = None,
     ):
         """Update or create worker heartbeat."""
-        # import socket  # moved to top-level
         # import uuid  # moved to top-level
 
         # Check if worker_id is a UUID (from cleanup_dead_workers)
@@ -876,7 +889,7 @@ class DjangoBackend(DatabaseBackend):
             node_id = "_".join(parts[1:-1])  # Middle parts are node_id
         else:
             # Fallback for unknown format - use current process
-            node_id = socket.gethostname()
+            node_id = get_node_id()
             pid = os.getpid()
 
         defaults = {
@@ -1170,10 +1183,8 @@ class DjangoBackend(DatabaseBackend):
         """Get jobs in a specific registry."""
         # Old: .select_related("job") and filter(job__queue_name=queue_name)
         # JobRegistry.job FK demoted to job_id (D4, Phase 15); select_related and FK traversal removed.
-        query = self.JobRegistry.objects.filter(
-            registry_type=registry_type,
-            exited_at__isnull=True,
-        )
+        # Old: exited_at__isnull=True alone, which for 'started' was every job ever run (#85)
+        query = registries.active_entries(registry_type)
 
         if queue_name:
             # Old: query = query.filter(job__queue_name=queue_name)
@@ -1490,7 +1501,11 @@ class DjangoBackend(DatabaseBackend):
 
         jobs = list(query)
         job_ids = [j.id for j in jobs]
-        attempts = self.get_open_attempts(job_ids)
+        # Old: self.get_open_attempts(job_ids), whose view has no token (#85)
+        attempts = {
+            a.job_id: a
+            for a in lean.objects("attempt.open_of_jobs.ordered", JobAttempt, job_ids=job_ids)
+        } if job_ids else {}
         abandoned_counts: dict[int, int] = {}
         if job_ids:
             from django.db.models import Count
@@ -1527,32 +1542,53 @@ class DjangoBackend(DatabaseBackend):
                     has_worker=worker is not None,
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
+                    attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                    max_retries=job.max_retries or 0,
+                    retry_count=job.retry_count or 0,
                 )
             )
         return records
 
-    def fail_zombie_job(self, job_id: int, reason: str) -> bool:
+    @staticmethod
+    def _abandon(job_id: int, attempt) -> bool:
+        """Abandon the given open attempt, or whichever is open if None; False if there is none
+        (any more)."""
+        if attempt is None:
+            closed = JobAttempt.close_open(job_id, OUTCOME_ABANDONED)
+            return db_contract.closed_the_attempt(closed)
+        try:
+            JobAttempt.close(attempt, OUTCOME_ABANDONED)
+        except JobFencingError:
+            return False
+        return True
+
+    def fail_zombie_job(
+        self, job_id: int, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Mark a running job failed with termination_reason='zombie_job'.
 
         The open attempt is abandoned in the same transaction as the failure (a late completion
         from the dead worker is rejected). A job that is not running (it finished, or was
-        requeued, since the sweep looked) is left alone and False is returned.
+        requeued, since the sweep looked) is left alone and False is returned. With ``attempt``
+        only that attempt is recovered: if it has ended, the job belongs to another worker.
+        ``will_retry``: the caller creates its retry next, so the failure is not final yet.
         """
         job = self.QueuedJob.objects.filter(id=job_id).first()
         # Old: job.status != "queued"  (clause DB-2)
         if job is None or not db_contract.can_be_running(job.status):
             return False
-        attempt = job.open_attempt()
-        if attempt is None:
+        running = job.open_attempt()
+        if running is None:
             return False  # not running
-        job.show_running(attempt)
+        job.show_running(running)
         with write_atomic():
             # Closing the open attempt is the arbiter between recovery, a completion and a
             # requeue (each closes it exactly once): lose that race and there is nothing to do.
             # Old: close_open(...) < 1  (clause DB-3)
-            if not db_contract.closed_the_attempt(JobAttempt.close_open(job_id, OUTCOME_ABANDONED)):
+            if not self._abandon(job_id, attempt):
                 return False
-            job.mark_failed(error=reason, termination_reason="zombie_job")
+            why = pending_reason("zombie_job") if will_retry else "zombie_job"
+            job.mark_failed(error=reason, termination_reason=why)
         return True
 
     def has_running_jobs_in_queue(self, queue_name: str, exclude_job_id: int | None = None) -> bool:
@@ -1668,7 +1704,8 @@ class DjangoBackend(DatabaseBackend):
         expired = []
         # A running job never expires (it is a queued row with an open attempt).
         for job in lean.objects("job.waiting_with_ttl", self.QueuedJob):
-            if job.created_at + timedelta(seconds=job.ttl) < now:
+            # Old: job.created_at + timedelta(seconds=job.ttl) < now  (#85)
+            if ttl_passed(job, now):
                 expired.append(job)
         return expired
 
@@ -1854,6 +1891,10 @@ class DjangoBackend(DatabaseBackend):
         settled = history.settle_finished(limit)
         result = ready.maintain(queue_names, limit, after_job_id)
         result["settled"] = settled
+        try:
+            registries.close_started()
+        except Exception:
+            logger.warning("Closing ended 'started' registry entries failed", exc_info=True)
         return result
 
     def history_table_exists(self) -> bool:
@@ -1878,12 +1919,13 @@ class DjangoBackend(DatabaseBackend):
         except self.ScheduledTask.DoesNotExist:
             return None
 
-    def release_job(self, job_id: int) -> bool:
+    def release_job(self, job_id: int, attempt=None) -> bool:
         """Release a claimed job back to the queue: abandon its open attempt and put its
         ready entry back, in one transaction. The job row is not written (it never changed).
 
         A job that is not running is left alone (nothing to release), so a repeated release
-        queues the job once. Returns True iff an open attempt was released.
+        queues the job once. With ``attempt`` only that attempt is released, never a later one
+        of another worker (#85). Returns True iff an open attempt was released.
         """
         with write_atomic():
             job = lean.first("job.queued_by_id", self.QueuedJob, job_id=job_id)
@@ -1891,7 +1933,7 @@ class DjangoBackend(DatabaseBackend):
                 return False
             # Closing the open attempt is the arbiter between a requeue, a completion and a
             # recovery (each closes it exactly once).
-            if JobAttempt.close_open(job_id, OUTCOME_ABANDONED) < 1:
+            if not self._abandon(job_id, attempt):
                 return False
             ready.add([job])
             return True

@@ -12,7 +12,7 @@ from datetime import timedelta
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import models, router
+from django.db import models, router, transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -1143,9 +1143,18 @@ class QueuedJob(models.Model):
 
         # Send webhook notification if configured
         if self._awaits_webhook("success"):
-            from .webhooks import send_webhook_with_retry
+            self._send_webhook("success")
 
-            send_webhook_with_retry(self, event="success")
+    def _send_webhook(self, event: str) -> None:
+        """Notify once the outcome is committed: at once, or after the caller's transaction.
+
+        A claim expires jobs inside its own transaction. The webhook used to be sent from
+        there, with the locks held, and once more after a rollback (#85). A delivery that
+        raises is logged; the outcome is recorded by then.
+        """
+        from .webhooks import send_webhook_with_retry
+
+        transaction.on_commit(lambda: send_webhook_with_retry(self, event=event), robust=True)
 
     def _awaits_webhook(self, event: str) -> bool:
         """True if a webhook delivery for ``event`` still has to be attempted: the job then
@@ -1224,6 +1233,12 @@ class QueuedJob(models.Model):
             **columns,
         }
         in_place = _is_retry_marker(termination_reason) or self._awaits_webhook("failure")
+        # Recovery may come after the worker's row was deleted, and the live row references it.
+        worker_id = columns.get("worker_id")
+        own = os.getpid() in (columns.get("worker_pid"), columns.get("child_pid"))
+        if in_place and worker_id and not own:
+            if lean.first("worker.by_id", Worker, worker_id=worker_id) is None:
+                values["worker_id"] = None
 
         with write_atomic():
             if was_queued:
@@ -1282,9 +1297,7 @@ class QueuedJob(models.Model):
 
         # Send webhook notification if configured
         if self._awaits_webhook("failure"):
-            from .webhooks import send_webhook_with_retry
-
-            send_webhook_with_retry(self, event="failure")
+            self._send_webhook("failure")
 
     def force_stop(self) -> bool:
         """Mark this job as failed (displaced) and clear its worker assignment.

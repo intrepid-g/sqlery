@@ -330,7 +330,7 @@ If you see `ImportError: Cannot import module tasks`:
 
 If jobs stay in 'running' status:
 
-1. **Worker crashed**: Restart worker, it will claim stale jobs
+1. **Worker crashed**: Restart the worker. It marks the job as failed, or runs it again if you set `RETRY_ON_CRASH` or `TASK_ACKS_LATE`
 2. **Job timeout**: Set reasonable `timeout` in decorator
 3. **Check for infinite loops**: Ensure task functions complete
 

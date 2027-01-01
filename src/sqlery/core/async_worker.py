@@ -30,7 +30,6 @@ import asyncio
 import logging
 import os
 import signal
-import socket
 import time
 import traceback as tb_module
 from datetime import datetime, timezone
@@ -42,6 +41,7 @@ from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT, HEARTBEAT_INTERVAL_DEF
 from sqlery.core.liveness import check_liveness_config
 
 from .attempts import MISSING_TABLE_MESSAGE, AttemptTableMissingError, attempt_kwargs, attempt_of
+from .claiming import get_node_id
 from .history import MISSING_TABLE_MESSAGE as HISTORY_MISSING_TABLE_MESSAGE
 from .history import HistoryTableMissingError
 from .ready import MISSING_TABLE_MESSAGE as READY_MISSING_TABLE_MESSAGE
@@ -119,8 +119,24 @@ class _SyncLivenessAdapter:
     def get_running_jobs_for_liveness(self, queue_names: list[str] | None = None) -> list:
         return self._call(self._backend.aget_running_jobs_for_liveness(queue_names))
 
-    def fail_zombie_job(self, job_id: Any, reason: str) -> bool:
-        return self._call(self._backend.afail_zombie_job(job_id, reason))
+    def fail_zombie_job(
+        self, job_id: Any, reason: str, attempt: Any = None, will_retry: bool = False
+    ) -> bool:
+        fenced = attempt_kwargs(attempt, self._backend.afail_zombie_job)
+        if will_retry:
+            fenced["will_retry"] = True
+        return self._call(self._backend.afail_zombie_job(job_id, reason, **fenced))
+
+    def retry_crashed_job(self, job_id: Any) -> None:
+        """Queue the retry of a job that ``fail_zombie_job(will_retry=True)`` failed (#98)."""
+        self._call(self._retry(job_id))
+
+    async def _retry(self, job_id: Any) -> None:
+        # Never raises: recover_lost_retries finds the marker if this fails.
+        try:
+            await self._backend.arequeue_retry(await self._backend.aget_job(job_id))
+        except Exception as e:
+            logger.error(f"Failed to create the retry of crashed job {job_id}: {e}")
 
 
 class _SkipJobsBackend:
@@ -139,8 +155,22 @@ class _SkipJobsBackend:
         skip = set(self._skip_ids())
         return [r for r in records if r.job_id not in skip]
 
-    def fail_zombie_job(self, job_id: Any, reason: str) -> bool:
-        return self._backend.fail_zombie_job(job_id, reason)
+    def fail_zombie_job(
+        self, job_id: Any, reason: str, attempt: Any = None, will_retry: bool = False
+    ) -> bool:
+        fenced = attempt_kwargs(attempt, self._backend.fail_zombie_job)
+        if will_retry:
+            fenced["will_retry"] = True
+        return self._backend.fail_zombie_job(job_id, reason, **fenced)
+
+    def retry_crashed_job(self, job_id: Any) -> None:
+        """Queue the retry of a job that ``fail_zombie_job(will_retry=True)`` failed (#98)."""
+        if hasattr(self._backend, "retry_crashed_job"):
+            self._backend.retry_crashed_job(job_id)
+        else:
+            from .crash import create_retry
+
+            create_retry(self._backend, job_id)
 
 
 class AsyncWorker:
@@ -442,18 +472,9 @@ class AsyncWorker:
             func = import_task(job.task_path)
             args, kwargs = _deserialize_kwargs(getattr(job, "kwargs", {}))
         except Exception as e:
-            tb = tb_module.format_exc()
-            try:
-                await self.backend.amark_failed(
-                    job_id,
-                    error=str(e),
-                    traceback=tb,
-                    **self._attempt_kwargs(job_id, "amark_failed"),
-                )
-            except JobFencingError as fence_err:
-                logger.warning(f"Job {job_id} failed to load but was superseded: {fence_err}")
-            finally:
-                self._attempts.pop(job_id, None)
+            # Old: amark_failed alone, which left a job with retries unfinished: its retry was
+            # never created and its dependents were not re-checked (#85)
+            await self._on_job_failed(job, error=str(e), traceback=tb_module.format_exc())
             return
 
         from .execution import ainvoke_task
@@ -743,7 +764,7 @@ class AsyncWorker:
             await self.backend.aregister_worker(
                 self.worker_id,
                 {
-                    "node_id": socket.gethostname(),
+                    "node_id": get_node_id(),  # Old: socket.gethostname() (#85)
                     "pid": os.getpid(),
                     "status": "idle",
                     "queues": list(self.queues),

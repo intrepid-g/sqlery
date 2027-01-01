@@ -422,8 +422,9 @@ class TestStaleJobCleanup:
         job.refresh_from_db()
         assert job.status == "running"
 
-    def test_cleanup_triggers_retry_if_configured(self):
-        """Test that cleaned up stale jobs retry if max_retries is set."""
+    def test_cleanup_triggers_retry_if_configured(self, monkeypatch):
+        """Test that cleaned up stale jobs retry if RETRY_ON_CRASH and max_retries are set."""
+        monkeypatch.setenv("SQLERY_RETRY_ON_CRASH", "1")  # retried without it before #98
         from datetime import timedelta
         executor = TaskExecutor()
 

@@ -135,7 +135,7 @@ worker = Worker(
     queues=['default'],  # Queue names to process
     backend=backend
 )
-worker.work()  # Runs forever
+worker.run()  # Runs until SIGTERM / SIGINT
 ```
 
 ### Multiple Queues
@@ -151,34 +151,24 @@ worker = Worker(
 
 **Order matters**: Worker processes queues in order, giving priority to earlier queues.
 
-### Burst Mode
+### A Fixed Number of Jobs
 
-Process all available jobs then exit:
+Process some jobs, then exit:
 
 ```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    burst=True  # Exit when queue is empty
-)
-worker.work()
+worker = Worker(queues=['default'], backend=backend)
+worker.run(max_jobs=100)
 ```
-
-**Use cases**:
-- Cron jobs
-- One-time processing
-- Testing
 
 ### Poll Interval
 
 Control how often worker checks for new jobs:
 
 ```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    poll_interval=5.0  # Check every 5 seconds (default: 1.0)
-)
+# Django: a key of settings.DJANGO_SQL_JOBS. Standalone: set_config, before the worker starts.
+from sqlery.compat import set_config
+
+set_config('WORKER_POLL_INTERVAL', 1)  # Check every second (default: 5)
 ```
 
 **Trade-offs**:
@@ -189,35 +179,41 @@ worker = Worker(
 
 Customize worker identification:
 
-```python
-worker = Worker(
-    queues=['default'],
-    backend=backend,
-    worker_id='worker-prod-1'  # Custom ID
-)
+```bash
+export NODE_ID=prod-1  # the worker is then named worker_prod-1_<pid>
 ```
 
-**Default**: Auto-generated from hostname, PID, and timestamp.
+**Default**: the hostname. See `NODE_ID` in [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md).
 
 ### Async Worker
 
-Same options, async context:
+Runs `async` jobs in one event loop, up to `concurrency` at once:
 
 ```python
 import asyncio
-from sqlery import AsyncWorker
+from sqlery.compat import initialize
+from sqlery.core.async_worker import AsyncWorker
+from sqlery.fastapi_sqlery.async_backend import SQLAlchemyAsyncBackend
+from sqlery.fastapi_sqlery.database import get_async_engine
+
+DATABASE_URL = 'sqlite:///jobs.db'
 
 async def main():
+    initialize(database_url=DATABASE_URL)  # creates the tables
+    get_async_engine(DATABASE_URL)
     worker = AsyncWorker(
+        SQLAlchemyAsyncBackend(),
         queues=['default'],
-        backend=backend,
-        burst=False,
-        poll_interval=1.0
+        poll_interval=1.0,
+        concurrency=10,
     )
-    await worker.work()
+    await worker.run()  # Until SIGTERM / SIGINT; run(max_jobs=100) stops after 100 jobs
 
 asyncio.run(main())
 ```
+
+In Django mode pass `DjangoAsyncBackend()` (`sqlery.django_sqlery.async_backend`) instead; the two
+database calls are not needed.
 
 ### Worker Pool: prefork or fork-per-job
 
@@ -407,6 +403,39 @@ def flaky_task():
 - `retry_backoff`: Backoff multiplier (default: 1.0)
 
 **Backoff calculation**: `delay = retry_backoff ^ retry_count`
+
+#### Crashes are not retried by default
+
+`max_retries` covers a job that raised an exception or ran into its timeout. It does not cover a
+job whose process died (out of memory, `kill -9`, `os._exit()`, a lost machine): nobody knows how
+far that job got, so running it again could, for example, send a payment twice. The job fails.
+Two settings change that:
+
+| Setting | A crashed job is | Limit |
+| --- | --- | --- |
+| `RETRY_ON_CRASH` (default `False`) | retried like a failed one: a new job after the backoff | `max_retries` |
+| `TASK_ACKS_LATE` (default `False`), or `@job(acks_late=True)` | put back in the queue at once, as the same job. If only the job's child process died, this also needs `TASK_REJECT_ON_WORKER_LOST` / `reject_on_worker_lost=True` | `MAX_CRASH_REQUEUES` (default `3`) |
+
+```python
+DJANGO_SQL_JOBS = {
+    "RETRY_ON_CRASH": True,   # standalone: SQLERY_RETRY_ON_CRASH=true (the variable wins in Django too)
+}
+```
+
+- The rule is the same wherever a crash is noticed: both worker pools, `AsyncWorker`, `run_jobs`,
+  the daemon and the clean-up of stale jobs. A job that Lambda or an HTTP trigger ran has no worker
+  that could notice; one of these finds it later.
+- With both settings on, `acks_late` decides alone about the crashes it covers: the job is requeued
+  up to `MAX_CRASH_REQUEUES` times and then fails for good. `RETRY_ON_CRASH` decides about the
+  others. One crash never costs both a requeue and a retry.
+- `autoretry_for` is about exceptions and does not apply to a crash.
+- If sqlery itself had to kill a job that ran too long and did not react to its timeout,
+  `RETRY_ON_CRASH` applies and `acks_late` does not. A job killed by a revoke is not run again.
+- A worker that dies while it is still claiming a job has not taken it: the job stays queued,
+  whatever these settings say. Once the claim is stored, a crash counts as one even if the job's
+  code had not started, because that cannot be told apart afterwards.
+
+Only make crashes retry for jobs that may run twice.
 
 ### Allow Parallel
 
@@ -674,7 +703,7 @@ print(f"Stats: {stats}")
 ### Memory Issues
 
 **Solutions**:
-- Use burst mode for worker restarts
+- Set `WORKER_MAX_TASKS_PER_CHILD` or `WORKER_MAX_MEMORY_PER_CHILD` to recycle worker processes
 - Monitor task memory usage
 - Set reasonable timeouts
 - Clean up old jobs regularly

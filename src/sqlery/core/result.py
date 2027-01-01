@@ -14,6 +14,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .utils import storable_result
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -58,8 +60,8 @@ class TaskFailedError(Exception):
 def serialize_result(result: Any) -> str:
     """Encode a task return value for the ``output`` column.
 
-    ``None`` -> ``""``; strings are stored verbatim (unchanged from before); everything
-    else is JSON (``default=str`` so odd types degrade instead of failing the job). Also
+    ``None`` -> ``""``; strings are stored verbatim (as JSON if they hold characters that a
+    database refuses); everything else is JSON (``default=str`` so odd types degrade instead of failing the job). Also
     fixes falsy results (``0``, ``False``, ``[]``) being dropped by ``result or ""``.
     """
     if result is None:
@@ -68,11 +70,11 @@ def serialize_result(result: Any) -> str:
         # Leave it for mark_success's reject_unawaited_coroutine guard to catch.
         return result  # type: ignore[return-value]
     if isinstance(result, str):
-        return result
+        return storable_result(result)  # Old: return result (#85)
     try:
         return json.dumps(result, default=str)
     except (TypeError, ValueError):
-        return str(result)
+        return storable_result(str(result))
 
 
 def deserialize_result(output: Any) -> Any:

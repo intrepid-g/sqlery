@@ -55,8 +55,9 @@ from sqlery.core.models import (
     ScheduledTask,
     Worker,
 )
+from sqlery.core.retry import pending_reason
 from sqlery.core.sqltypes import UTCDateTime
-from sqlery.core.utils import reject_unawaited_coroutine, storable_text
+from sqlery.core.utils import reject_unawaited_coroutine, storable_result, storable_text
 
 from . import attempt_sql, history_sql
 from .backend import SQLAlchemyBackend
@@ -375,11 +376,16 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     has_worker=worker is not None,
                     task_path=job.task_path,
                     abandoned_attempts=abandoned_counts.get(job.id, 0),
+                    attempt=AttemptHandle(attempt.id, attempt.token, job.id),
+                    max_retries=job.max_retries or 0,
+                    retry_count=job.retry_count or 0,
                 )
             )
         return records
 
-    async def afail_zombie_job(self, job_id, reason: str) -> bool:
+    async def afail_zombie_job(
+        self, job_id, reason: str, attempt=None, will_retry: bool = False
+    ) -> bool:
         """Async twin of ``SQLAlchemyBackend.fail_zombie_job`` (still-running jobs only)."""
         factory = get_async_session_factory()
         async with factory() as session:
@@ -398,6 +404,8 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             # Abandon the open attempt in the same transaction as the failure.
             closed = await session.execute(
                 attempt_sql.close_unfenced_stmt(job_id, OUTCOME_ABANDONED, _utcnow())
+                if attempt is None  # else only the attempt that the sweep looked at (#85)
+                else attempt_sql.close_exact_stmt(attempt, OUTCOME_ABANDONED, _utcnow())
             )
             if closed.rowcount < 1:
                 await session.rollback()
@@ -406,6 +414,11 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
             # write is the move into history.
             session.expunge(job)
             attempt_sql.overlay_running(job, attempts[job_id])
+            if will_retry:
+                job.mark_failed(error=reason, termination_reason=pending_reason("zombie_job"))
+                await session.execute(attempt_sql.fail_in_place_stmt(job, attempts[job_id]))
+                await session.commit()
+                return True
             job.mark_failed(error=reason, termination_reason="zombie_job")
             parent = job.parent_job_id
             moved = await self._afinish_in(
@@ -462,7 +475,7 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
         # (raw statements), so it needs its own guard against unawaited coroutines.
         reject_unawaited_coroutine(result)
         now = _utcnow()
-        output = "" if result is None else str(result)
+        output = "" if result is None else storable_result(str(result))
         factory = get_async_session_factory()
         async with factory() as session:
             await self._afinish(
@@ -493,6 +506,8 @@ class SQLAlchemyAsyncBackend(AsyncDatabaseBackend):
                     "finished_at": now,
                     "error": storable_text(error) or "",
                     "traceback": storable_text(traceback) or "",
+                    # Until the retry exists: else a sweep takes the failure for final (#85)
+                    **({"termination_reason": pending_reason()} if will_retry else {}),
                 },
                 in_place=will_retry,
             )

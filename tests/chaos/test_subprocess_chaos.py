@@ -20,12 +20,18 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from tests.chaos.conftest import (
     enqueue,
     managed_workers,
+    wait_for_last_attempt,
     wait_for_status,
 )
 from tests.pg_url import sqlalchemy_pg_url
 
-# Module-level timeout: per-test cap (T-03-11).
-pytestmark = pytest.mark.timeout(60)
+# Module-level timeout: per-test cap (T-03-11). Generous: a Hypothesis test starts its workers
+# anew for every example, and a loaded machine must not decide the outcome.
+# Old: pytest.mark.timeout(60)  (enough while every test skipped at its first example, #85)
+pytestmark = pytest.mark.timeout(600)
+
+# How long one job may take to finish. A test never waits that long unless it fails.
+PATIENCE = 90.0
 
 
 CHAOS_SETTINGS = settings(
@@ -70,17 +76,11 @@ class TestTimeoutBehavior:
             max_retries=0,
         )
         with managed_workers(1, chaos_db_url):
-            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=25.0)
-        # The worker MAY not implement subprocess-level timeout in standalone mode
-        # against this code path. Accept either: (a) marked failed/success-terminal
-        # within the window, or (b) skip with a precise reason — never silently pass.
-        if final is None:
-            pytest.skip(
-                "Worker did not reach terminal state for timeout job within 25s — "
-                "timeout semantics for standalone subprocess workers are "
-                "covered by integration tests, not chaos."
-            )
-        assert final.status in TERMINAL
+            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=PATIENCE)
+        # Old: a skip when the worker did not get there, which hid that it was never found (#85)
+        assert final is not None, "the job never finished"
+        assert final.status == "failed"
+        assert "exceeded timeout of 2 seconds" in final.error
 
 
 # ---------------------------------------------------------------------------
@@ -101,13 +101,9 @@ class TestCrashRecovery:
             max_retries=0,
         )
         with managed_workers(1, chaos_db_url):
-            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=25.0)
-        if final is None:
-            pytest.skip(
-                "Worker subprocess did not converge on terminal state — "
-                "crash-recovery path requires daemon-level zombie detection."
-            )
-        assert final.status in TERMINAL
+            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the job never finished"
+        assert (final.status, final.error) == ("failed", "Child process exited with status 137")
 
 
 # ---------------------------------------------------------------------------
@@ -130,17 +126,10 @@ class TestSIGKILLRecovery:
             max_retries=0,
         )
         with managed_workers(1, chaos_db_url):
-            final = wait_for_status(
-                chaos_db_url, job.id, TERMINAL | {"running"}, timeout=20.0
-            )
-        if final is None:
-            pytest.skip(
-                "Worker never observed the SIGKILL job — "
-                "daemon zombie sweep required for terminal transition."
-            )
-        # Either failed (zombie-detected) or still running (waiting on sweep)
-        # — both are acceptable here; full zombie path is in test_lease_zombie.
-        assert final.status in TERMINAL | {"running"}
+            # The parent sees its child die: no sweep is needed.
+            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the job never finished"
+        assert final.status == "failed"
 
 
 # ---------------------------------------------------------------------------
@@ -164,13 +153,11 @@ class TestRetryExponentialBackoff:
             retry_backoff=0.1,
         )
         with managed_workers(1, chaos_db_url):
-            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=30.0)
-        if final is None:
-            pytest.skip("flaky-task did not converge in window — retry timing fragile in CI")
-        # Either the retries succeeded (success) or were exhausted (failed).
-        assert final.status in TERMINAL
-        # retry_count should be >= 0 and bounded by max_retries.
-        assert getattr(final, "retry_count", 0) <= fail_count
+            final = wait_for_last_attempt(chaos_db_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the last attempt never finished"
+        # It fails fail_count times and has as many retries, so the last one succeeds.
+        assert (final.status, final.retry_count) == ("success", fail_count)
+        assert state.read_text() == str(fail_count + 1)
 
 
 # ---------------------------------------------------------------------------
@@ -193,19 +180,16 @@ class TestConcurrentClaimRace:
             max_retries=0,
         )
         with managed_workers(3, chaos_db_url):
-            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=30.0)
-        if final is None:
-            pytest.skip("workers did not converge — race-condition coverage best-effort")
-        # If executed, exactly one worker should have touched the counter file.
-        if os.path.exists(counter):
-            size = os.path.getsize(counter)
-            # ported from test_worker_chaos.py::test_multiple_workers_same_job_race_condition
-            # (legacy API used multiprocessing.Process; we use real subprocesses).
-            assert size <= 1, (
-                f"job executed more than once: counter size = {size} "
-                f"(double-claim race detected)"
-            )
-        assert final.status in TERMINAL
+            final = wait_for_status(chaos_db_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the job never finished"
+        assert final.status == "success"
+        # Exactly one worker should have touched the counter file.
+        # ported from test_worker_chaos.py::test_multiple_workers_same_job_race_condition
+        # (legacy API used multiprocessing.Process; we use real subprocesses).
+        size = os.path.getsize(counter)
+        assert size == 1, (
+            f"job executed more than once: counter size = {size} (double-claim race detected)"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -245,13 +229,10 @@ class TestTimeoutBehaviorPostgres:
             max_retries=0,
         )
         with managed_workers(1, chaos_pg_url):
-            final = wait_for_status(chaos_pg_url, job.id, TERMINAL, timeout=25.0)
-        if final is None:
-            pytest.skip(
-                "Worker did not reach terminal state for timeout job within 25s "
-                "on PG — covered by integration tests."
-            )
-        assert final.status in TERMINAL
+            final = wait_for_status(chaos_pg_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the job never finished"
+        assert final.status == "failed"
+        assert "exceeded timeout of 2 seconds" in final.error
 
 
 @pytest.mark.postgres
@@ -271,13 +252,11 @@ class TestConcurrentClaimRacePostgres:
             max_retries=0,
         )
         with managed_workers(3, chaos_pg_url):
-            final = wait_for_status(chaos_pg_url, job.id, TERMINAL, timeout=30.0)
-        if final is None:
-            pytest.skip("workers did not converge on PG — race-condition coverage best-effort")
-        if os.path.exists(counter):
-            size = os.path.getsize(counter)
-            assert size <= 1, (
-                f"job executed more than once on PG: counter size = {size} "
-                f"(SELECT FOR UPDATE SKIP LOCKED contract violated)"
-            )
-        assert final.status in TERMINAL
+            final = wait_for_status(chaos_pg_url, job.id, TERMINAL, timeout=PATIENCE)
+        assert final is not None, "the job never finished"
+        assert final.status == "success"
+        size = os.path.getsize(counter)
+        assert size == 1, (
+            f"job executed more than once on PG: counter size = {size} "
+            f"(SELECT FOR UPDATE SKIP LOCKED contract violated)"
+        )

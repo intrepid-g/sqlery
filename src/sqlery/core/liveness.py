@@ -12,6 +12,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from sqlery.contract.config import misconfiguration
 from sqlery.contract.dead_worker_reaper import probe_found_process
@@ -36,6 +37,8 @@ class RunningJobLiveness:
         worker_last_heartbeat: Worker's last heartbeat (tz-aware UTC) or None.
         worker_friendly_name: Human-friendly worker name for logging, or None.
         has_worker: True if a worker row is assigned to this job.
+        attempt: AttemptHandle of the open attempt that was looked at: recovery acts on this
+            one only, never on a later attempt of the same job (#85).
     """
 
     job_id: int
@@ -49,6 +52,9 @@ class RunningJobLiveness:
     has_worker: bool
     task_path: str | None = None
     abandoned_attempts: int = 0
+    attempt: Any = None
+    max_retries: int = 0
+    retry_count: int = 0
 
 
 def _env_bool(name: str) -> bool | None:

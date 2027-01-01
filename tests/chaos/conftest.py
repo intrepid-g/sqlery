@@ -228,33 +228,67 @@ def enqueue(db_url: str, task_path: str, **kwargs):
         _db._engine = None
 
 
-def wait_for_status(db_url: str, job_id: int, statuses: set[str], timeout: float = 30.0):
-    """Poll the job row until its status is in ``statuses`` or timeout elapses.
+def _poll(db_url: str, look, timeout: float):
+    """Call ``look(session)`` until it returns something, or None once ``timeout`` elapses."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    from sqlmodel import Session
 
-    Returns the final job row (or None on timeout). Uses a short-lived engine
-    per poll so we never share a connection with the workers.
-    """
-    from sqlery.fastapi_sqlery import database as _db
-    from sqlmodel import Session, select
-    from sqlery.core.models import QueuedJob
-
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        _db._engine = None
-        _db.init_database(db_url)
-        try:
-            with Session(_db.get_engine()) as session:
-                job = session.exec(select(QueuedJob).where(QueuedJob.id == job_id)).first()
-                if job and job.status in statuses:
-                    return job
-        finally:
-            try:
-                _db.get_engine().dispose()
-            except RuntimeError:
-                pass
-            _db._engine = None
-        time.sleep(0.25)
+    # The engine is this test's own: no connection is shared with the workers.
+    engine = create_engine(db_url, poolclass=NullPool)
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            with Session(engine, expire_on_commit=False) as session:
+                found = look(session)
+            if found is not None:
+                return found
+            time.sleep(0.25)
+    finally:
+        engine.dispose()
     return None
+
+
+def wait_for_status(db_url: str, job_id: int, statuses: set[str], timeout: float = 30.0):
+    """Poll the job, live or finished, until its status is in ``statuses``.
+
+    Returns the final job row (or None on timeout). ``JobAll`` is the live table and the
+    history together: a job leaves the live table when it finishes, so the old look-up there
+    (``select(QueuedJob)``) never found one and every caller skipped (#85).
+    """
+    from sqlmodel import select
+
+    from sqlery.core.models import JobAll
+
+    def look(session):
+        job = session.exec(select(JobAll).where(JobAll.id == job_id)).first()
+        return job if job is not None and job.status in statuses else None
+
+    return _poll(db_url, look, timeout)
+
+
+def wait_for_last_attempt(db_url: str, job_id: int, statuses: set[str], timeout: float = 30.0):
+    """Like ``wait_for_status``, for the last job of the retry chain that starts at ``job_id``.
+
+    An attempt that is retried ends as ``archived``; the outcome is on the retry.
+    """
+    from sqlmodel import select
+
+    from sqlery.core.models import JobAll
+    from sqlery.core.retry import is_retry_pending
+
+    def look(session):
+        job = session.exec(select(JobAll).where(JobAll.id == job_id)).first()
+        while job is not None:
+            retry = session.exec(select(JobAll).where(JobAll.parent_job_id == job.id)).first()
+            if retry is None:
+                break
+            job = retry
+        if job is None or job.status not in statuses or is_retry_pending(job.termination_reason):
+            return None
+        return job
+
+    return _poll(db_url, look, timeout)
 
 
 # ---------------------------------------------------------------------------
