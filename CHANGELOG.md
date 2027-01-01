@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.39.2] - 2027-01-01
+
+No change to the library itself since 0.39.1, and no new migrations.
+
+### Changed
+
+- **CI finds mistakes sooner.** It first checks the environment (Python, Django, PostgreSQL, inside Docker or not) and lists every test. Then one cell of the matrix runs, and the others only if it passes. Tests that failed in the last run go first.
+- A hanging test stops after two minutes (five for the slowest one) and a job after 30. A new push to a pull request stops its old run.
+- The tests run once per cell, with coverage, instead of twice. `tests/ci.sh` runs the same steps on any machine.
+
 ## [0.39.1] - 2027-01-01
 
 No new migrations since 0.39.0. First published as `v0.39.1-blood`, with the same code. Release versions no longer carry a `-python` or `-blood` suffix: the wheels of a release have both engines.
