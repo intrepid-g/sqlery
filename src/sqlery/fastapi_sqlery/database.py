@@ -4,6 +4,8 @@ Provides SQLAlchemy session management and database initialization.
 Also provides async engine + AsyncSession factory for the async backend (ASYN-03).
 """
 
+import logging
+import sqlite3
 from contextlib import contextmanager
 from datetime import date, timedelta
 
@@ -18,6 +20,8 @@ from ..core import ready as _ready
 # partition DDL builders, never via this constant. Commented out (not deleted) per
 # project convention; remove in a future cleanup pass.
 # from ..tables import QUEUED_JOB
+
+logger = logging.getLogger(__name__)
 
 # Global engine instance
 _engine = None
@@ -426,6 +430,7 @@ def init_database(database_url: str, create_schema: bool = True, **kwargs):
             connect_args={'check_same_thread': False},
             echo=kwargs.get('echo', False),
         )
+        event.listen(_engine, "connect", _use_wal)
     else:
         # Create engine with connection pooling (PostgreSQL and other dialects)
         _engine = create_engine(
@@ -449,6 +454,21 @@ def init_database(database_url: str, create_schema: bool = True, **kwargs):
             _bootstrap_schema(database_url)
     else:
         _bootstrap_schema(database_url)
+
+
+def _use_wal(dbapi_conn, _connection_record) -> None:
+    """Writers and readers of a SQLite file do not block each other, as in Django mode. Without
+    it four workers on one file could starve each other until "database is locked"."""
+    from ..compat import get_config  # Inline to avoid circular import: compat -> backend -> compat
+
+    if not get_config("SQLITE_WAL_MODE", True):
+        return
+    try:
+        dbapi_conn.execute("PRAGMA journal_mode=WAL").close()
+    except sqlite3.OperationalError as e:
+        # A read-only file, or another process uses it: the mode is in the file, so that one
+        # or the next connection sets it.
+        logger.debug("SQLite stays in its journal mode: %s", e)
 
 
 def _bootstrap_schema(database_url: str) -> None:
