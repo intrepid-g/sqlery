@@ -424,7 +424,7 @@ def test_alembic_adds_what_the_models_say(server, tmp_path, monkeypatch):
         }
 
     root = Path(__file__).resolve().parent.parent
-    config = Config(str(root / "alembic.ini"))
+    config = Config()  # not alembic.ini: its logging setup silences the loggers of later tests
     config.set_main_option("script_location", str(root / "alembic"))
     monkeypatch.setenv("SQLERY_DATABASE_URL", url)
     try:
