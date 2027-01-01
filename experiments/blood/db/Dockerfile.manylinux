@@ -1,5 +1,6 @@
 # The same libraries and compiler on manylinux_2_28, for a binary that can ship inside a wheel.
-FROM quay.io/pypa/manylinux_2_28_x86_64
+ARG ARCH=x86_64
+FROM quay.io/pypa/manylinux_2_28_${ARCH}
 RUN dnf -q -y install clang lld make bison flex perl bzip2 >/dev/null
 COPY native /src/native
 RUN CC=clang /src/native/build.sh /tmp/build /usr/local && rm -rf /tmp/build

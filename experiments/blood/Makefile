@@ -27,13 +27,15 @@ test: probe
 # servers it may make databases on; without them only SQLite and libSQL are tested. Slow.
 test-store: store-probe
 	PYTHONPATH=$(CURDIR)/../../src $(PYTHON) -m pytest -c tests/pytest.ini tests/store
-# The native worker. BLOOD_CPU=generic: it must run on any x86-64, not only on the one that built it.
+# The native worker. BLOOD_CPU=generic: it must run on any machine of its kind, not only on the one that built it.
+# x86_64 or aarch64, always the machine that builds.
+ARCH       := $(shell uname -m)
 ENGINE_OUT ?= engine/sqlery-engine
 GENERIC     = docker run --rm --user $$(id -u):$$(id -g) -e HOME=/home/ubuntu -e BLOOD_CPU=generic -v $(CURDIR):/w
 engine:
 	$(GENERIC) -v sqlery-blood-cache:/home/ubuntu/.cache $(IMAGE) blood build engine.main -o $(ENGINE_OUT)
 manylinux-image:
-	docker build -t $(IMAGE)-manylinux -f db/Dockerfile.manylinux db
+	docker build -t $(IMAGE)-manylinux --build-arg ARCH=$(ARCH) -f db/Dockerfile.manylinux db
 engine-manylinux:
 	$(GENERIC) -v sqlery-blood-manylinux:/home/ubuntu/.cache $(IMAGE)-manylinux blood build engine.main -o $(ENGINE_OUT)-manylinux
 # The wheel to publish: sqlery with the engine inside. Needs engine-manylinux and uv. WHEEL_OUT must be empty.
@@ -42,5 +44,5 @@ wheel:
 	mkdir -p ../../src/sqlery/native/bin
 	install -m 755 $(ENGINE_OUT)-manylinux ../../src/sqlery/native/bin/sqlery-engine
 	uv build --wheel -o $(WHEEL_OUT) ../..
-	uvx wheel tags --remove --python-tag py3 --abi-tag none --platform-tag manylinux_2_28_x86_64 $(WHEEL_OUT)/*.whl
+	uvx wheel tags --remove --python-tag py3 --abi-tag none --platform-tag manylinux_2_28_$(ARCH) $(WHEEL_OUT)/*.whl
 	rm -r ../../src/sqlery/native/bin

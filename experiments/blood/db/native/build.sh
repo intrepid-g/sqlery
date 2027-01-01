@@ -24,7 +24,7 @@ while read -r sum url; do
 done < "$here/sources.txt"
 
 # OpenSSL. /etc/ssl is where Debian, Ubuntu, Alpine and (as a link) Fedora and RHEL keep the CAs.
-(cd openssl-3.5.10 && ./Configure linux-x86_64 --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl \
+(cd openssl-3.5.10 && ./Configure "linux-$(uname -m)" --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl \
     no-shared no-apps no-docs no-tests && make -s -j"$jobs" && make -s install_dev) > openssl.log 2>&1
 
 # Kerberos, with the KEYRING ticket cache but without the LGPL libkeyutils.

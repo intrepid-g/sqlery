@@ -1,0 +1,49 @@
+name: Blood wheel
+
+# Builds the wheel with the Blood engine on a machine of each kind and runs real jobs with it.
+# The wheels are artifacts of the run; publishing them stays a manual step of a release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ blood-wheel ]
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        run: pipx install uv
+      - name: Build the images
+        working-directory: experiments/blood
+        run: |
+          curl -fsSL -o install.sh https://blood-lang.org/install.sh
+          echo "aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e  install.sh" | sha256sum -c -
+          chmod a+rX install.sh
+          docker build -t sqlery-blood .
+          make manylinux-image
+          docker volume create sqlery-blood-manylinux
+          docker run --rm --user 0 -v sqlery-blood-manylinux:/c sqlery-blood-db-manylinux chmod 777 /c
+          chmod -R a+rwX .
+      - name: Build the engine and the wheel
+        working-directory: experiments/blood
+        run: |
+          make engine-manylinux
+          make wheel
+          ls -l dist
+      - name: Run jobs with the wheel on Debian 12
+        run: |
+          docker run --rm --init -v "$PWD/experiments/blood/dist:/dist:ro" -v "$PWD/experiments/blood/smoke:/t:ro" \
+            python:3.13-slim-bookworm bash /t/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.runner }}
+          path: experiments/blood/dist/*.whl
