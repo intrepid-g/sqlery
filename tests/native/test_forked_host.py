@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from ast import literal_eval
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -233,7 +234,7 @@ def test_a_webhook_is_delivered(project, task):
             "webhook_events": ["success", "failure"],
         }
         ctl(project.env, "enqueue", job=fields)
-        with sqlite3.connect(project.env["NATIVE_DB"], timeout=10) as db:
+        with closing(sqlite3.connect(project.env["NATIVE_DB"], timeout=10)) as db:
             query = "SELECT status, webhook_status, webhook_retries FROM sqlery_job_history"
             row = eventually(lambda: db.execute(query).fetchone())
     finally:

@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 from sqlery.native import wire
@@ -192,7 +193,8 @@ class Rig:
     def jobs(self) -> list[tuple]:
         """``(status, retry_count, output, error)`` of every job, by age."""
         columns = "status, retry_count, output, error, id"
-        with sqlite3.connect(self.env["NATIVE_DB"], timeout=10) as db:
+        # Closed at once: callers poll this, and select() takes no descriptor above 1023.
+        with closing(sqlite3.connect(self.env["NATIVE_DB"], timeout=10)) as db:
             rows = [
                 row
                 for table in ("sqlery_queued_job", "sqlery_job_history")
