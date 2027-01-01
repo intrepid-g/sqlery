@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [0.39.1-blood] - 2027-01-01
+## [0.39.1] - 2027-01-01
 
-No new migrations since 0.39.0.
+No new migrations since 0.39.0. First published as `v0.39.1-blood`, with the same code. Release versions no longer carry a `-python` or `-blood` suffix: the wheels of a release have both engines.
 
 ### Fixed
 
