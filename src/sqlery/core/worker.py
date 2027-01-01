@@ -995,7 +995,7 @@ class WorkerProcess:
         # import sys  # moved to top-level
         from ..native.launch import note_direct_start
 
-        note_direct_start()
+        note_direct_start(self.queues)
 
         # SEC-04 (W3): production-shaped + unset = one WARNING per worker run.
         # Pinned to first line BEFORE the fork loop so it fires exactly once

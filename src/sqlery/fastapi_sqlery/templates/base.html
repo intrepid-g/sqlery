@@ -93,6 +93,9 @@
 
     <!-- Page Content -->
     <main class="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
+        <!-- Alarms of the native worker engine; empty without any (#97) -->
+        <section id="engine-alarms" data-url="{{ request.scope.get('root_path', '') }}/api/engine"
+             data-reset-url="{{ request.scope.get('root_path', '') }}/api/engine/reset"></section>
         {% block content %}{% endblock %}
     </main>
 
@@ -105,6 +108,7 @@
         </div>
     </footer>
 
+    <script src="{{ request.scope.get('root_path', '') }}/engine-alarms.js"></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 </html>

@@ -19,7 +19,8 @@ from sqlery.contract import dead_worker_reaper, zombie_sweep
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
 
 from ..compat import get_backend, get_config, is_django_mode
-from . import liveness
+from ..native.launch import ENGINE_NATIVE, engine_name
+from . import engine_watch, liveness
 from .launcher import START_FORK, WorkerLauncher, load_start_method
 from .log_config import is_debug_mode
 
@@ -200,7 +201,18 @@ class WorkerPoolManager:
                 still_alive.append(proc)
             else:
                 logger.debug(f"Reaped worker process PID {proc.pid} (exit code {ret})")
+                self._note_end(proc.pid, ret)
         self._child_processes = still_alive
+
+    @staticmethod
+    def _note_end(pid: int, code: int | None, hung: bool = False) -> None:
+        """Tell the alarms of the native engine how a worker ended (#97)."""
+        if engine_name() != ENGINE_NATIVE or (code in (None, -1) and not hung):
+            return  # -1: the launcher that would have known the status is gone
+        try:
+            engine_watch.note_end(pid, code, hung)
+        except Exception as e:
+            logger.warning(f"Could not record the end of worker {pid}: {type(e).__name__}")
 
     def started_pids(self) -> set[int]:
         """PIDs of the workers this pool started that are still running.
@@ -402,6 +414,10 @@ class WorkerPoolManager:
         stopped = 0
         sig = signal.SIGKILL if force else signal.SIGTERM
         signaled_pids: set[int] = set()
+        if force or engine_name() == ENGINE_NATIVE:  # SIGKILL looks like a crash
+            rows = [w if isinstance(w, dict) else vars(w) for w in workers]
+            here = [r.get('pid') for r in rows if r.get('node_id') == self.node_id]
+            engine_watch.note_told({*here, *(proc.pid for proc in self._child_processes)})
 
         for worker in workers:
             # Only stop workers on this node
@@ -755,6 +771,7 @@ class WorkerPoolManager:
                 )
                 # The job child runs in its own process group, so killing the worker alone
                 # left it running while the zombie sweep retried its job (#48).
+                self._note_end(pid, None, hung=True)
                 child_killed = self._kill_job_child(worker_id, current_job_id)
                 killed = self._kill_worker_process(pid)
                 if killed:

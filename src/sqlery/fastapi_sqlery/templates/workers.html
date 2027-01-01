@@ -15,6 +15,7 @@
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Node</th>
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">PID</th>
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Engine</th>
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Queues</th>
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Jobs Processed</th>
                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Last Heartbeat</th>
@@ -34,6 +35,7 @@
                             {{ worker.status }}
                         </span>
                     </td>
+                    <td class="px-6 py-4 text-sm text-gray-500"{% if worker.pid %} data-engine-of="{{ worker.id }}"{% endif %}>-</td>
                     <td class="px-6 py-4 text-sm text-gray-500">{{ worker.queues|join(', ') }}</td>
                     <td class="px-6 py-4 text-sm text-gray-500">{{ worker.jobs_processed }}</td>
                     <td class="px-6 py-4 text-sm text-gray-500">

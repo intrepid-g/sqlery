@@ -114,6 +114,7 @@ CALLED = {
     "sqlery.core.canvas": "the project's code",
     "sqlery.core.checkpoint": "the child",
     "sqlery.core.cli": "commands",
+    "sqlery.core.engine_watch": "launcher, host, daemon and dashboard; the engine has no part in it",
     "sqlery.core.execution": "the child",
     "sqlery.core.job_queue": "enqueues from the project's code",
     "sqlery.core.launcher": "the daemon",
@@ -132,6 +133,7 @@ CALLED = {
     "sqlery.django_sqlery._executor_impl": "nobody but old imports",
     "sqlery.django_sqlery.apps": "django.setup() has run it",
     "sqlery.django_sqlery.decorators": "the project's code",
+    "sqlery.django_sqlery.engine_store": "as sqlery.core.engine_watch",
     "sqlery.django_sqlery.friendly_name": "admin",
     "sqlery.django_sqlery.webhooks": "the child, or the host for the parent",
     "sqlery.fastapi_sqlery": "names of the public API",
@@ -139,6 +141,7 @@ CALLED = {
     "sqlery.fastapi_sqlery.async_backend": "the project's code",
     "sqlery.fastapi_sqlery.auth": "dashboard",
     "sqlery.fastapi_sqlery.cli": "commands",
+    "sqlery.fastapi_sqlery.engine_store": "as sqlery.core.engine_watch",
     "sqlery.fastapi_sqlery.triggers": "enqueues from the project's code",
 }
 

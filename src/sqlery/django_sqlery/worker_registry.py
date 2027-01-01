@@ -10,6 +10,7 @@ from sqlery.django_sqlery import timezone
 
 from .models import QueuedJob, Worker
 from .settings import get_setting
+from sqlery.core import engine_watch
 from sqlery.core.claiming import get_node_id
 
 
@@ -168,6 +169,7 @@ def kill_worker(worker_id, force=False):
     # Check if process exists
     try:
         if force:
+            engine_watch.note_told([worker.pid], worker.node_id)
             os.kill(worker.pid, signal.SIGKILL)
         else:
             os.kill(worker.pid, signal.SIGTERM)

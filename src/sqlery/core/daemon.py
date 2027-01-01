@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..compat import get_backend, get_config, is_django_mode
 from . import history as history_core
-from . import liveness
+from . import engine_watch, liveness
 from sqlery.contract import dead_worker_reaper, zombie_sweep
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT
 from .cleanup import CleanupManager
@@ -608,6 +608,10 @@ class DaemonManager:
                     if newly_claimed:
                         owned_queues |= newly_claimed
                         logger.info(f"Acquired scheduler leases for: {sorted(newly_claimed)}")
+
+                # Alarms of the native engine (#97). Before anything marks a gone worker dead:
+                # afterwards a crash looks like a worker that has signed off.
+                engine_watch.daemon_cycle(worker_pool)
 
                 # Ask each live local worker to beat (SIGUSR1) and mark gone PIDs dead.
                 # Workers write their own beats; a failure here means the database is out

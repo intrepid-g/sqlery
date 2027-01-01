@@ -9,6 +9,7 @@ returns, and the Python worker runs as always.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import logging
@@ -47,6 +48,8 @@ _SET_BY_START = frozenset(
         "WORKER_ENGINE",
         "WORKER_START_METHOD",
         "WORKER_PRELOAD_MODULES",
+        "NATIVE_ENGINE_CRASH_LIMIT",
+        "NATIVE_ENGINE_CRASH_WINDOW_HOURS",
     }
 )
 
@@ -60,7 +63,11 @@ _HANDLED_ANYWAY = {signal.SIGINT, signal.SIGTERM, signal.SIGUSR1} | (
     {signal.SIGSEGV, signal.SIGFPE, signal.SIGABRT, signal.SIGBUS, signal.SIGILL} | {32, 33}
 )
 
+#: How long a start waits for the database, which has to know about it.
+RECORD_SECONDS = 10.0
+
 _decided = False  # whether this process has already said which engine it uses
+_unrecorded: tuple | None = None  # a start in Python that the database does not know yet
 
 
 def engine_name() -> str:
@@ -280,13 +287,82 @@ def run_native_engine(
     given = environment or {}
     path, reason = _binary()
     reason = reason or _why_python(queues, max_jobs, given)
+    reason, run_id = _record_start(path, queues, reason)
     if reason is None:
         logger.info(f"Worker engine: native, {path}")
         reason = _become_engine(path, queues, configured_logging, given)
         if reason is HOST_DONE:
             return reason
+        _record_failed_start(run_id, reason)
     logger.warning(f"Worker engine: python, because the native engine cannot run here: {reason}")
     return reason
+
+
+def engine_version(path: str) -> str:
+    """Names the binary: a fixed engine has another name, so the switch lets it start (#97)."""
+    from .. import __version__
+
+    with open(path, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()[:12]
+    return f"{__version__ if path == str(PACKAGED_BINARY) else 'custom'} ({digest})"
+
+
+def _record_start(
+    path: str | None, queues: list[str], reason: str | None
+) -> tuple[str | None, int | None]:
+    """Write the start down for the alarms, and ask whether the engine is switched off here.
+
+    Returns:
+        Why the Python worker must run, or None, and the id of the record. Without an answer
+        of the database it is the Python worker, which is known to work: the native engine never
+        runs without its crashes being counted.
+    """
+    global _unrecorded
+    from ..core import engine_watch
+
+    end = time.monotonic() + (RECORD_SECONDS if reason is None else 0)
+    while True:
+        try:
+            version = engine_version(path) if path else ""
+            with engine_watch.time_limit(5.0):
+                if reason is None and not engine_watch.may_start(version):
+                    reason = engine_watch.SWITCH_REASON
+                run_id = engine_watch.add_start(queues, version, reason)
+            break
+        except Exception as e:
+            error = type(e).__name__
+        if time.monotonic() >= end:
+            reason = reason or f"the database did not say whether the engine may run ({error})"
+            _unrecorded = (queues, reason)
+            return reason, None
+        time.sleep(0.5)
+    if reason is not None:
+        _raise_alarm()
+    return reason, run_id
+
+
+def _raise_alarm() -> None:
+    """Open the alarm of a start in Python now: there may be no daemon to do it."""
+    from ..core import engine_watch
+
+    try:
+        with engine_watch.time_limit(5.0):
+            engine_watch.Watch().look(only_events=True)
+    except Exception as e:
+        logger.warning(f"Could not raise the alarm of this start: {type(e).__name__}")
+
+
+def _record_failed_start(run_id: int | None, reason: str) -> None:
+    from ..core import engine_watch
+
+    if run_id is None:
+        return
+    try:
+        engine_watch.stay_in_python(run_id, reason)
+    except Exception as e:
+        logger.warning(f"Could not record why the engine did not start: {type(e).__name__}")
+        return
+    _raise_alarm()
 
 
 @contextmanager
@@ -304,10 +380,14 @@ def given_variables(given: dict[str, str]) -> Iterator[None]:
                 os.environ[name] = value
 
 
-def note_direct_start() -> None:
+def note_direct_start(queues: list[str] | None = None) -> None:
     """``WorkerProcess.run`` called by the user's own code: say that this stays in Python."""
-    global _decided
+    global _decided, _unrecorded
     if _decided:
+        if _unrecorded is not None:
+            (queues, reason), _unrecorded = _unrecorded, None
+            _record_start(None, queues, reason)
+            _unrecorded = None  # one more try, not one per run
         return
     _decided = True
     try:
@@ -315,7 +395,10 @@ def note_direct_start() -> None:
     except Exception:
         return
     if native:
+        reason = "this worker is started from code in a process that has other work"
         logger.warning(
-            "Worker engine: python, because the native engine cannot run here: this worker is "
-            "started from code in a process that has other work; use a worker command"
+            f"Worker engine: python, because the native engine cannot run here: {reason}; "
+            f"use a worker command"
         )
+        _record_start(None, queues or [], reason)
+        _unrecorded = None
