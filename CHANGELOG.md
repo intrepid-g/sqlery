@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Alembic migrations that run inside a process no longer switch off its loggers (#108).
+
 ## [0.39.0-blood] - 2027-01-01
 
 **This release has migrations** (Django `0045`, Alembic `0026`: tables for the engine's starts and alarms). Run them before you start the new workers.
