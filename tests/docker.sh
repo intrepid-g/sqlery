@@ -29,7 +29,9 @@ trap stop EXIT
 trap 'exit 130' INT TERM
 
 shard() {  # the test files of shard $1 of SHARDS (without chaos when $2 is given), one per line
-    find tests -name 'test_*.py' ${2:+-not -path 'tests/chaos/*'} | LC_ALL=C sort |
+    # engine_parity is opt-in, but pytest runs an ignored file when it is named.
+    find tests -name 'test_*.py' -not -path 'tests/engine_parity/*' \
+        ${2:+-not -path 'tests/chaos/*'} | LC_ALL=C sort |
         awk -v n="$SHARDS" -v i="$1" 'NR % n == i - 1'
 }
 
