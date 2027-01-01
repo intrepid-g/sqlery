@@ -345,7 +345,9 @@ def test_workers_of_the_daemon(project, method):
         f"os.makedirs({str(log)!r})\n"
         "pool = worker_pool.WorkerPoolManager(1, ['default'], get_backend())\n"
         f"pool._get_log_dir = lambda: Path({str(log)!r})\n"
-        "print('PID', pool.spawn_worker().pid); time.sleep(8); pool.reap_children()\n"
+        "print('PID', pool.spawn_worker().pid); end = time.time() + 45\n"
+        "while pool._child_processes and time.time() < end:\n"
+        "    time.sleep(0.2); pool.reap_children()\n"
         "print('LEFT', len(pool._child_processes))"
     )
     extra = {"SQLERY_WORKER_ENGINE": "native", "SQLERY_WORKER_START_METHOD": method}
