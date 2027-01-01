@@ -39,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Known issues
 
-- Blood engine on SQLite: when several workers start together on a busy database file, some can exit at start ("database is locked"). Seen once, on a loaded machine; the cause is not confirmed.
+- Blood engine on SQLite: when several workers start together on a busy database file, some can exit at start ("database is locked") (#113).
 
 ## [0.38.0rc1-blood] - 2026-12-31
 

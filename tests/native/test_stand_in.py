@@ -68,7 +68,8 @@ def test_jobs_survive_the_host_and_then_the_parent(worker):
 
 
 def test_stop(worker):
-    (host,) = eventually(lambda: children(worker.pid))
+    # The launcher may have a short-lived process beside the host for a moment.
+    (host,) = eventually(lambda: len(found := children(worker.pid)) == 1 and found)
     ctl(worker.env, "enqueue", job={"task_path": "native_tasks.add", "kwargs": {"a": 1, "b": 1}})
     (child,) = eventually(lambda: children(host))
     worker.send_signal(signal.SIGTERM)
