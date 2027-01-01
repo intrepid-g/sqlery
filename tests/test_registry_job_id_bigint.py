@@ -64,6 +64,7 @@ def test_add_job_to_registry_accepts_a_standalone_job_id(monkeypatch):
     job = _make_job(backend)
     assert job.id > 2**31 - 1  # standalone ids are ~4.6e17
     backend.add_job_to_registry(job.id, "started")
+    assert backend.cancel_job(job.id)  # a shared database: the next test must not claim it
 
 
 @pytest.mark.postgres

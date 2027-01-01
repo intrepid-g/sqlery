@@ -43,7 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Known issues
 
-- Blood engine on SQLite: when several workers start together on a busy database file, some can exit at start ("database is locked") (#113).
+- Standalone mode on SQLite, both engines: several workers that write to one file at once can fail with "database is locked". A worker can exit at its start, or a finished job can be saved as failed (#113). PostgreSQL and Django mode are not affected. The next fix release will use WAL mode, as Django mode does.
 
 ## [0.38.0rc1-blood] - 2026-12-31
 
