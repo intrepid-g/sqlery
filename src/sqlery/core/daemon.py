@@ -28,7 +28,7 @@ try:
     from . import partitioning as _partitioning
 except ImportError:
     _partitioning = None  # psycopg not installed; partition maintenance unavailable
-from .log_config import is_debug_mode
+from .log_config import is_debug_mode, log_in_signal_handler
 # Old: from .scheduler import Scheduler
 from .scheduler import Scheduler, promote_due_scheduled_jobs
 from .worker_pool import WorkerPoolManager
@@ -587,8 +587,8 @@ class DaemonManager:
         # Set up signal handlers
         def signal_handler(signum, frame):
             nonlocal shutdown_requested
-            logger.info(f"Received signal {signum}, shutting down...")
-            shutdown_requested = True
+            shutdown_requested = True  # before the log line, which can fail (#117)
+            log_in_signal_handler(logger, f"Received signal {signum}, shutting down...")
 
         signal.signal(signal.SIGTERM, signal_handler)
         signal.signal(signal.SIGINT, signal_handler)

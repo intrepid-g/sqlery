@@ -40,6 +40,7 @@ from . import maintenance
 from sqlery.contract import lease_holder, worker as worker_contract
 from sqlery.contract.config import ALIVE_TIMEOUT_DEFAULT, HEARTBEAT_INTERVAL_DEFAULT
 from .liveness import check_liveness_config
+from .log_config import log_in_signal_handler
 from .security import check_task_module_allowed, warn_if_unconfigured
 from .fork_safety import ForkSafeExecutor
 from .session_reset import finish_job_sessions
@@ -1024,7 +1025,7 @@ class WorkerProcess:
 
         # Signal handlers for graceful shutdown
         def signal_handler(signum, frame):
-            logger.info(f"Worker {self.worker_id} received signal {signum}, shutting down...")
+            # Before the log line, which can fail when the signal interrupted another one (#117).
             self.shutdown_requested = True
             # If we have a running child, forward the signal to its process group
             if self.child_pid:
@@ -1037,6 +1038,9 @@ class WorkerProcess:
                     os.killpg(os.getpgid(self.child_pid), signal.SIGTERM)
                 except (OSError, ProcessLookupError):
                     pass
+            log_in_signal_handler(
+                logger, f"Worker {self.worker_id} received signal {signum}, shutting down..."
+            )
 
         signal.signal(signal.SIGTERM, signal_handler)
         signal.signal(signal.SIGINT, signal_handler)

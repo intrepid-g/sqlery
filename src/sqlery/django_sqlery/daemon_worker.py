@@ -42,7 +42,7 @@ from django.conf import settings as django_settings
 # Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
 from sqlery.django_sqlery import timezone
 
-from sqlery.core.log_config import configure_logging
+from sqlery.core.log_config import configure_logging, log_in_signal_handler
 from sqlery.django_sqlery.deadlines import enforce_deadlines, rebuild_deadlines
 from sqlery.core.worker import TaskExecutor
 from sqlery.django_sqlery.intervention import do_manual_intervention
@@ -60,9 +60,9 @@ shutdown_requested = False
 def signal_handler(signum, frame):
     """Handle shutdown signals gracefully."""
     global shutdown_requested
+    shutdown_requested = True  # before the log line, which can fail (#117)
     signal_name = signal.Signals(signum).name
-    logger.info(f"Received {signal_name} signal, initiating graceful shutdown...")
-    shutdown_requested = True
+    log_in_signal_handler(logger, f"Received {signal_name} signal, initiating graceful shutdown...")
 
 
 def get_pid_file_path() -> Path:
