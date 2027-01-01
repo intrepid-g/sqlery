@@ -21,7 +21,7 @@ The one idea to hold on to: **a job is running when its `sqlery_queued_job` row 
 | CONF-2 | S configuration is an in-memory dict: built-in defaults, then a fixed list of environment variables, then `initialize(...)` / `set_config(...)`. Many worker settings have no environment variable. | `fastapi_sqlery/config.py:175-318` |
 | CONF-3 | Pool options: constructor argument > `SQLERY_WORKER_POOL`, `SQLERY_WORKER_MAX_TASKS_PER_CHILD`, `SQLERY_WORKER_MAX_MEMORY_PER_CHILD`, `SQLERY_WORKER_DB_REUSE_MAX` > settings > default. An unusable value falls back. | `core/pool.py:173-195`, `core/pool.py:87-109` |
 | CONF-4 | PostgreSQL session limits: `lock_timeout` 10 s for every session; `statement_timeout` 30 s and `idle_in_transaction_session_timeout` 60 s for the parent, lifted for the job child. | `core/db_resilience.py:277-322`, `core/db_resilience.py:345-350` |
-| CONF-5 | SQLite: D sets WAL and `busy_timeout` (5000 ms) on each new connection. S runs no pragma for the engine as a whole; the driver default of 5 s applies. | `django_sqlery/apps.py:11-30`, `core/db_resilience.py:353-369` |
+| CONF-5 | SQLite: D sets WAL and `busy_timeout` (5000 ms) on each new connection. S sets WAL too (`init_database`; the mode stays in the file, so the engine gets it as well); the driver default of 5 s applies. | `fastapi_sqlery/database.py`, `django_sqlery/apps.py:11-30`, `core/db_resilience.py:353-369` |
 
 ## 2. The parent loop
 
@@ -289,7 +289,7 @@ Default "D / S" is what the worker gets when the key is not set. Django keys go 
 | `SQLERY_PARTITION_INTERVAL`, `_PREMAKE`, `_RETENTION`, `_ARCHIVE_HOOK` | `1 day`, 7, `30 days`, none | same names | MAINT-3 |
 | `SQLERY_LIVE_PARTITION_INTERVAL`, `_GRACE` | `1 hour`, `1 hour` | same names | MAINT-3, live table |
 | `PG_STATEMENT_TIMEOUT_MS`, `PG_LOCK_TIMEOUT_MS`, `PG_IDLE_IN_TRANSACTION_TIMEOUT_MS` | 30000, 10000, 60000 | `SQLERY_` + name | CONF-4 |
-| `SQLITE_WAL_MODE`, `SQLITE_BUSY_TIMEOUT_MS` | true, 5000 / not used | none | CONF-5 |
+| `SQLITE_WAL_MODE`, `SQLITE_BUSY_TIMEOUT_MS` | true, 5000 / S: true, not used | none | CONF-5 |
 | `DB_RETRY_MAX_ATTEMPTS`, `DB_RETRY_BACKOFF_BASE` | 3, 0.1 | none | DBCON-5 |
 | `DB_RECONNECT_BACKOFF_BASE`, `DB_RECONNECT_BACKOFF_MAX` | 0.5, 30 | `SQLERY_` + name | DBCON-1 |
 | `POOL_SIZE`, `MAX_OVERFLOW`, `POOL_TIMEOUT`, `POOL_RECYCLE` | S: 5, 10, 30, 1800 | `SQLERY_` + name | SQLAlchemy pool |

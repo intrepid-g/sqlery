@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Standalone on SQLite: several workers on one file no longer fail with "database is locked" as easily (#113).** sqlery now switches the file to WAL mode, as it already did in Django mode. Before, a worker could exit at its start, and a job that had run could end as `failed`. SQLite keeps `-wal` and `-shm` files next to the database while it is in use; copy them too, or use `sqlite3 .backup`. Set `SQLITE_WAL_MODE` to `False` to keep the old mode, for example on a network file system.
 - Alembic migrations that run inside a process no longer switch off its loggers (#108).
 
 ## [0.39.0-blood] - 2027-01-01

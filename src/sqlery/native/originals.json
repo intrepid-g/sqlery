@@ -9576,7 +9576,7 @@
  },
  "sqlery.fastapi_sqlery.database": {
   "=analysis": {
-   "source": "fde5d19a217940385494719f7c3354a7417f360af032c30aa2e77345c4b53502",
+   "source": "60d4afad4a266c01c9639a470393bd1d8fc0d95ac563348fe9639e79e803d9ad",
    "stores": {
     "": [
      "_BOOTSTRAP_LOCK_KEY",
@@ -9593,12 +9593,14 @@
      "_init_partitioned_pg",
      "_pg_bootstrap_lock",
      "_to_async_url",
+     "_use_wal",
      "_view_definition",
      "get_async_engine",
      "get_async_session_factory",
      "get_engine",
      "get_session",
      "init_database",
+     "logger",
      "reset_async_engine"
     ]
    },
@@ -9646,6 +9648,14 @@
     "event": [
      "sqlalchemy",
      "event"
+    ],
+    "logging": [
+     "logging",
+     null
+    ],
+    "sqlite3": [
+     "sqlite3",
+     null
     ],
     "text": [
      "sqlalchemy",
@@ -9725,7 +9735,8 @@
      {}
     ]
    ]
-  ]
+  ],
+  "logger": "<logging.Logger>"
  },
  "sqlery.fastapi_sqlery.history_sql": {
   "=analysis": {
