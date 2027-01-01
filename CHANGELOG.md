@@ -6,6 +6,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Alembic migrations that run inside a process no longer switch off its loggers (#108).
+
+## [0.39.0-blood] - 2027-01-01
+
+**This release has migrations** (Django `0045`, Alembic `0026`: tables for the engine's starts and alarms). Run them before you start the new workers.
+
+### Breaking
+
+- **A job whose process died fails by default, everywhere (#98).** `run_jobs` and the stale-job clean-up used to retry it, other places did not. Set `RETRY_ON_CRASH` to let `max_retries` cover a crash. `acks_late` works as before.
+
+### Added
+
+- **The second worker engine, written in Blood, is now watched (#97).** It is still off by default (`SQLERY_WORKER_ENGINE=native`). Both dashboards show which engine runs, and an alarm when it misbehaves. After repeated crashes the workers go back to the Python engine on their own.
+- Wheels with the engine for Linux on x86-64 and ARM64 (glibc 2.28 or later). An installation from git has the Python engine only.
+- `sqlery.compat.celery` has Celery's module paths, and `rq.timeouts` and `rq.cron` have import paths too (#99).
+- A warning when a Celery `beat_schedule` is not in the database (#99).
+
+### Fixed
+
+- **Two jobs of a serial queue could run at once** with `run_jobs` on PostgreSQL, and with a claim by job id (HTTP trigger, standalone Lambda) (#85).
+- **Crash recovery could release another worker's attempt**, so a job ran twice at the same time (#85).
+- A retry keeps its ttl, scheduled task and webhook settings. A ttl counts from the time the job is due (#85).
+- A soft time limit keeps the default hard limit (#85).
+- A five-argument `on_failure` callback gets the exception when the job ran in a worker's child process (#85).
+- A result with a NUL character no longer makes the job fail (#85).
+- The webhook of an expired job goes out after the commit (#85).
+- Django: `LISTEN` works with PostGIS and custom PostgreSQL engines; the started registry lists only running jobs (#85).
+- Standalone: the daemon deletes the rows of dead workers; `initialize()` keeps options that it is not given (#85).
+- With `NODE_ID` set, every sweep uses it as the name of the node (#85).
+- `manage.py cleanup_jobs` works again, and as documented (#100).
+- `AsyncResult` does not report a failure while the retry is pending (#101).
+- Blood engine: it starts on libSQL again.
+
+### Known issues
+
+- Standalone mode on SQLite, both engines: several workers that write to one file at once can fail with "database is locked". A worker can exit at its start, or a finished job can be saved as failed (#113). PostgreSQL and Django mode are not affected. The next fix release will use WAL mode, as Django mode does.
+
+## [0.38.0rc1-blood] - 2026-12-31
+
+### Added
+
+- **Preview: a second worker engine, written in Blood.** It is off by default. Switch it on with `SQLERY_WORKER_ENGINE=native`, or `WORKER_ENGINE: "native"` in Django's `DJANGO_SQL_JOBS`. Your tasks stay Python; the engine claims the jobs, supervises the processes and writes the results. If it cannot run your configuration, the worker logs the reason and uses the Python engine.
+- The engine is only in the wheel on the release page (Linux x86-64, glibc 2.28 or later). An installation from git has the Python engine only.
+
 ## [0.37.2-python] - 2026-12-31
 
 ### Fixed

@@ -1,0 +1,16 @@
+#!/bin/sh
+# The stand-in engine with a fault: it beats, says that it is idle, and never claims a job.
+python=$(printf %s "$SQLERY_ENGINE_HOST_ARGV" | sed 's/^\["\([^"]*\)".*/\1/')
+tests=$(dirname "$(dirname "$(readlink -f "$0")")")
+exec "$python" -c "
+import sys
+sys.path.insert(0, '$tests')
+import stand_in
+make = stand_in.make_worker
+def stalled(host):
+    worker = make(host)
+    worker.backend.claim_job = lambda *args, **kwargs: None
+    return worker
+stand_in.make_worker = stalled
+stand_in.main()
+"

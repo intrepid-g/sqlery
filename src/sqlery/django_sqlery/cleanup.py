@@ -3,11 +3,11 @@
 from datetime import timedelta
 
 from django.db import connection, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Exists, OuterRef, Q
 # Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
 from sqlery.django_sqlery import timezone
 
-from .models import DaemonCommand, JobAll, JobHistory, JobRegistry
+from .models import DaemonCommand, JobAll, JobHistory, JobRegistry, QueuedJob
 from .settings import get_setting
 
 BATCH_SIZE = 500
@@ -105,12 +105,14 @@ class CleanupManager:
                 'message': f'Total count ({total_count}) is within limit ({keep_count})',
             }
 
-        # Get IDs of jobs to delete (all except the most recent keep_count)
-        jobs_to_keep_ids = list(query.values_list('id', flat=True)[:keep_count])
-        jobs_to_delete = JobHistory.objects.exclude(id__in=jobs_to_keep_ids)
-
-        if status:
-            jobs_to_delete = jobs_to_delete.filter(status=status)
+        # Old: exclude(id__in=<the ids to keep>), more parameters than SQLite takes (#100)
+        # Everything older than the oldest job that is kept.
+        jobs_to_delete = query
+        if keep_count:
+            finished_at, job_id = query.values_list('finished_at', 'id')[keep_count - 1]
+            jobs_to_delete = query.filter(
+                Q(finished_at__lt=finished_at) | Q(finished_at=finished_at, id__lt=job_id)
+            )
 
         count = jobs_to_delete.count()
 
@@ -147,7 +149,11 @@ class CleanupManager:
 
         cutoff = timezone.now() - timedelta(days=max_age_days)
 
-        query = JobRegistry.objects.filter(entered_at__lt=cutoff)
+        # An entry that a queued or running job is still in is not old, whatever its age.
+        unfinished = QueuedJob.objects.filter(id=OuterRef('job_id'))
+        query = JobRegistry.objects.filter(entered_at__lt=cutoff).exclude(
+            Exists(unfinished), exited_at__isnull=True
+        )
         if registry_type:
             query = query.filter(registry_type=registry_type)
 
@@ -165,6 +171,17 @@ class CleanupManager:
                 'would_delete': count,
                 'cutoff_date': cutoff.isoformat(),
             }
+
+    def cleanup_registries_by_retention(self, dry_run=False):
+        """Clean up every registry type with its own ``REGISTRY_RETENTION``.
+
+        Returns:
+            list of (registry type, days, result of ``cleanup_old_registries``)
+        """
+        return [
+            (registry_type, days, self.cleanup_old_registries(registry_type, days, dry_run))
+            for registry_type, days in get_setting('REGISTRY_RETENTION', {}).items()
+        ]
 
     def get_database_stats(self):
         """Get database size statistics.
@@ -315,6 +332,7 @@ class CleanupManager:
                 results['actions'].append({
                     'action': 'cleanup_by_age',
                     'status': status,
+                    'days': self.retention_config[max_age_key],
                     'result': result
                 })
 
@@ -336,13 +354,7 @@ class CleanupManager:
 
         # Cleanup old registries
         if get_setting('AUTO_CLEANUP_REGISTRIES', True):
-            registry_retention = get_setting('REGISTRY_RETENTION', {})
-            for registry_type, max_age_days in registry_retention.items():
-                result = self.cleanup_old_registries(
-                    registry_type=registry_type,
-                    max_age_days=max_age_days,
-                    dry_run=dry_run
-                )
+            for registry_type, _days, result in self.cleanup_registries_by_retention(dry_run):
                 if result.get('deleted', 0) > 0 or result.get('would_delete', 0) > 0:
                     results['actions'].append({
                         'action': 'cleanup_registries',

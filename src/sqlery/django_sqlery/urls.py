@@ -19,6 +19,8 @@ from .api_views import (
     api_vacuum,
     api_activity_feed,
     api_queue_health,
+    api_engine,
+    api_engine_reset,
     api_clear_jobs,
     api_archive_scheduled_jobs,
     api_manual_intervention,
@@ -57,6 +59,8 @@ urlpatterns = [
     path("admin/api/sqlery/intervene/", api_manual_intervention, name="api_intervene"),
     path("admin/api/sqlery/feed/", api_activity_feed, name="api_activity_feed"),
     path("admin/api/sqlery/queue-health/", api_queue_health, name="api_queue_health"),
+    path("admin/api/sqlery/engine/", api_engine, name="api_engine"),
+    path("admin/api/sqlery/engine/reset/", api_engine_reset, name="api_engine_reset"),
 
     # Fixture dump/load (smuggler-compatible)
     path("admin/sqlery/dump-tasks/", dump_scheduled_tasks, name="dump_tasks"),

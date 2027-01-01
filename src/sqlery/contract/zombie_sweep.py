@@ -134,18 +134,20 @@ def crash_recovery_action(
     is_child_crash: bool,
     abandoned_attempts: int,
     max_crash_requeues: int,
+    retry_on_crash: bool = False,
+    has_retry_budget: bool = False,
 ) -> str:
-    """Clause ZS-6: ``'requeue'`` a crashed job under ``acks_late``, or ``'fail'`` it.
+    """Clause ZS-6: ``'requeue'`` a crashed job under ``acks_late``, ``'retry'`` or ``'fail'`` it.
 
     - Whole-worker/node loss (``is_child_crash=False``): requeues when ``acks_late`` is True.
     - Forked child crash (``is_child_crash=True``): requeues only when both ``acks_late`` and
       ``reject_on_worker_lost`` are True (matching Celery).
     - Poison-pill guard: once ``abandoned_attempts >= max_crash_requeues`` (including 0), fail.
+    - A crash that ``acks_late`` does not cover is a retry (counted by ``max_retries``) under
+      ``retry_on_crash``, else a failure. Where ``acks_late`` covers it, it decides alone: one
+      crash never costs both a requeue and a retry, and the guard stays the limit (#98).
     """
-    if not acks_late:
-        return "fail"
-    if is_child_crash and not reject_on_worker_lost:
-        return "fail"
-    if abandoned_attempts >= max_crash_requeues:
-        return "fail"
-    return "requeue"
+    # Old: "fail" whenever acks_late did not cover the crash (#98)
+    if acks_late and (reject_on_worker_lost or not is_child_crash):
+        return "requeue" if abandoned_attempts < max_crash_requeues else "fail"
+    return "retry" if retry_on_crash and has_retry_budget else "fail"

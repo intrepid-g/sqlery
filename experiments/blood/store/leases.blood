@@ -1,0 +1,90 @@
+/// Leases: which process schedules and sweeps for a queue.
+namespace store
+
+priv fn holding(s: Store, queue: str, holder: str, ttl: f64) -> Vec<(str, db.Value)> needs { std.sys.Clock } {
+    let now = db.Timestamp.now()
+    [
+        ("queue_name", .Text(queue.clone())), ("daemon_id", .Text(holder.clone())), ("node_id", .Text(s.config.node_id.clone())), ("pid", .Int(s.config.pid)),
+        ("acquired_at", .Time(now)), ("now", .Time(now)), ("expires_at", .Time(later(now, ttl))),
+    ]
+}
+
+/// The queues whose lease this holder won. Django refuses a live lease the holder has already,
+/// standalone renews it.
+pub fn claim_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) -> Vec<str> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let won: Vec<str> = []
+    for queue in queues {
+        let mine = if django(s) { django_lease(mut s, queue, holder, ttl)? } else { standalone_lease(mut s, queue, holder, ttl)? }
+        if mine { won.push(queue.clone()) }
+    }
+    won
+}
+
+priv fn django_lease(mut s: Store, queue: str, holder: str, ttl: f64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let params = holding(s, queue, holder, ttl)
+    begin(mut s)?
+    errdefer undo(mut s)
+    if q(mut s, "lease.take.expired", params)?.affected > 0 { commit(mut s)?; return true }
+    let made = try q(mut s, "lease.insert", params)
+    if made is .Err(e) {
+        if !e.is_constraint() { fail e.clone() }
+        // Python catches this inside its atomic block, which the failed insert has marked for rollback.
+        undo(mut s)
+        return false
+    }
+    commit(mut s)?
+    true
+}
+
+priv fn standalone_lease(mut s: Store, queue: str, holder: str, ttl: f64) -> bool needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let params = holding(s, queue, holder, ttl)
+    let now = db.Timestamp.now()
+    begin(mut s)?
+    errdefer undo(mut s)
+    let rows = q(mut s, "lease.read", [("queue_name", .Text(queue.clone()))])?
+    if rows.len() == 0 {
+        params.push(("version", .Int(0)))
+        let made = try q(mut s, "lease.insert", params)
+        if made is .Err(e) {
+            if !e.is_constraint() { fail e.clone() }
+            undo(mut s)
+            return false
+        }
+        commit(mut s)?
+        return true
+    }
+    let version = maybe_int(rows, 0, "version")? ?? 0
+    let mine = text_of(rows, 0, "daemon_id")? == holder
+    let expired = time_of(rows, 0, "expires_at", s.times)?.us < now.us
+    if !mine && !expired { undo(mut s); return false }
+    params.push(("version", .Int(version + 1)))
+    params.push(("expected_version", .Int(version)))
+    // On PostgreSQL the row is locked, so its version cannot have moved.
+    let taken = q(mut s, if mine || postgres(s) { "lease.take" } else { "lease.take.expired" }, params)?.affected == 1
+    commit(mut s)?
+    taken
+}
+
+priv fn owned(queues: [str], holder: str) -> Vec<(str, db.Value)> {
+    let params: Vec<(str, db.Value)> = [("daemon_id", .Text(holder.clone()))]
+    each_text("queues", queues, mut params)
+    params
+}
+
+pub fn renew_queue_leases(mut s: Store, queues: [str], holder: str, ttl: f64) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if queues.len() == 0 { return }
+    let params = owned(queues, holder)
+    params.push(("expires_at", .Time(later(db.Timestamp.now(), ttl))))
+    begin_alone(mut s)?
+    errdefer undo_alone(mut s)
+    let _ = q(mut s, "lease.renew", params)?
+    commit_alone(mut s)?
+}
+
+pub fn release_queue_leases(mut s: Store, queues: [str], holder: str) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if queues.len() == 0 { return }
+    begin_alone(mut s)?
+    errdefer undo_alone(mut s)
+    let _ = q(mut s, "lease.release", owned(queues, holder))?
+    commit_alone(mut s)?
+}

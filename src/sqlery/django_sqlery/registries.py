@@ -2,11 +2,47 @@
 
 from datetime import timedelta
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Subquery
 # Old: from django.utils import timezone  (naive with USE_TZ=False, #88)
 from sqlery.django_sqlery import timezone
 
-from .models import JobRegistry, QueuedJob
+from .db_compat import write_atomic
+from .models import JobAttempt, JobRegistry, QueuedJob
 from .settings import get_setting
+
+#: Rows closed per sweep (one statement). A busier queue catches up later; until then
+#: ``active_entries`` leaves the ended rows out.
+CLOSE_BATCH = 5000
+
+
+def _open(registry_type):
+    return JobRegistry.objects.filter(registry_type=registry_type, exited_at__isnull=True)
+
+
+def _attempt_ended():
+    """The entry's job was claimed at some time and nobody runs it now."""
+    attempts = JobAttempt.objects.filter(job_id=OuterRef("job_id"))
+    return Exists(attempts) & ~Exists(attempts.filter(finished_at__isnull=True))
+
+
+def active_entries(registry_type):
+    """The entries of a registry that are still active.
+
+    A claim writes the ``started`` entry; the end of the job costs no statement for it (#172).
+    So an entry whose attempt has ended counts as exited until the sweep has closed it (#85).
+    """
+    entries = _open(registry_type)
+    return entries.filter(~_attempt_ended()) if registry_type == "started" else entries
+
+
+def close_started():
+    """Sweep: set ``exited_at`` of the ``started`` entries whose attempt has ended (#85)."""
+    ended = _open("started").filter(_attempt_ended()).order_by("id")
+    last = JobAttempt.objects.filter(job_id=OuterRef("job_id")).order_by("-id")
+    with write_atomic():
+        return JobRegistry.objects.filter(id__in=ended.values("id")[:CLOSE_BATCH]).update(
+            exited_at=Subquery(last.values("finished_at")[:1])
+        )
 
 
 class RegistryManager:
@@ -62,13 +98,8 @@ class RegistryManager:
         # job__queue_name traversal removed — JobRegistry.job FK demoted to job_id (D4, Phase 15).
         # Filter by queue_name requires a subquery or denormalization; for now returns all active
         # entries of the registry type (queue_name filtering is DEFERRED-PHASE-16).
-        return (
-            JobRegistry.objects
-            .filter(
-                registry_type=registry_type,
-                exited_at__isnull=True,
-            )
-        )
+        # Old: exited_at__isnull=True alone, which for 'started' was every job ever run (#85)
+        return active_entries(registry_type)
 
     # RQ-compatible methods
 

@@ -1,0 +1,176 @@
+/// Scheduled tasks: finding the due ones, making their jobs, moving them on.
+namespace store
+
+priv const SCHEDULER: str = "sqlery.core.scheduler"
+priv const MAX_CLAMP: i64 = 2_000_000
+
+priv struct Task {
+    priv id: i64
+    priv name: str
+    priv task_path: str
+    priv cron: str
+    priv queue_name: str
+    priv priority: i64
+    priv next_run_at: db.Timestamp
+    priv kind: str
+    priv kwargs: str
+    priv interval: i64
+}
+
+priv fn task_of(rows: db.Rows, i: u64, times: db.Times) -> Task fails { db.Error } {
+    let unit = django_text(rows, i, "interval_unit")? ?? ""
+    let each: i64 = match unit { "" => 0, "seconds" => 1, "hours" => 3600, "days" => 86400, "weeks" => 604800, _ => 60 }
+    Task {
+        id: int_of(rows, i, "id")?, name: text_of(rows, i, "name")?, task_path: text_of(rows, i, "task_path")?, cron: text_or_empty(rows, i, "cron_expression")?,
+        queue_name: text_of(rows, i, "queue_name")?, priority: int_of(rows, i, "priority")?, next_run_at: time_of(rows, i, "next_run_at", times)?,
+        kind: django_text(rows, i, "schedule_type")? ?? "cron", kwargs: dict_json(django_text(rows, i, "task_kwargs")?), interval: (django_int(rows, i, "interval")? ?? 0) * each,
+    }
+}
+
+/// `Scheduler.run_due_tasks`, without the ready-queue sweep and the rotation that follow it in Python.
+pub fn run_due_tasks(mut s: Store, queues: [str]) -> Vec<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let rows = q(mut s, "schedule.due", [("now", .Time(db.Timestamp.now()))])?
+    let due: Vec<Task> = []
+    for i in 0..rows.len() {
+        let t = task_of(rows, i, s.times)?
+        let mine = false
+        for name in queues { if name == t.queue_name { mine = true } }
+        if mine { due.push(t) }
+    }
+    note(mut s, .Info, SCHEDULER, "Found ${due.len()} due scheduled tasks")
+    let out: Vec<Made> = []
+    for t in due {
+        // A failed task must not end the others.
+        let outer = s.depth
+        match move (try fire(mut s, t)) {
+            .Ok(.Some(made)) => out.push(made)
+            .Ok(.None) => {}
+            .Err(e) => {
+                while s.depth > outer { undo(mut s) }
+                note(mut s, .Error, SCHEDULER, "Error processing scheduled task '${t.name}': ${e.message}")
+            }
+        }
+    }
+    out
+}
+
+/// In Django mode one savepoint or transaction around the task, as `idle_transaction` opens it.
+priv fn fire(mut s: Store, t: Task) -> Option<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    s.enter()?
+    errdefer s.abort()
+    let made = enqueue_for(mut s, t)?
+    s.leave()?
+    made
+}
+
+/// `_enqueue_for_scheduled_task`
+priv fn enqueue_for(mut s: Store, t: Task) -> Option<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let timed = t.kind == "interval" || t.kind == "once"
+    let made: Made = if !timed && t.cron != "" {
+        let next = next_run(mut s, t.cron, t.next_run_at)?
+        // Jitter delays the enqueue only, never the schedule.
+        if s.config.scheduler_jitter > 0.0 { std.sys.Clock.sleep(std.time.nanos((unit() * s.config.scheduler_jitter * 1e9).to_u64())) }
+        let .Some(made) = advance(mut s, t, next)? else {
+            note(mut s, .Info, SCHEDULER, "Scheduled task '${t.name}' already fired / lost advance CAS, skipping")
+            return .None
+        }
+        made
+    } else {
+        if pending(mut s, t.id)? {
+            note(mut s, .Info, SCHEDULER, "Scheduled task '${t.name}' already has queued/running job, skipping")
+            return .None
+        }
+        let made = create_job(mut s, spec_of(t))?
+        if t.kind == "interval" && t.interval > 0 {
+            let _ = q(mut s, "schedule.set_next_run", [("next_run_at", .Time(later_within(db.Timestamp.now(), t.interval.to_f64())?)), ("task_id", .Int(t.id))])?
+        } else if t.kind == "once" {
+            let _ = q(mut s, "schedule.finish", [("task_id", .Int(t.id))])?
+        }
+        made
+    }
+    note(mut s, .Info, SCHEDULER, "${if made.staged { "Staged" } else { "Enqueued" }} job ${made.id} for scheduled task '${t.name}' in queue '${t.queue_name}'")
+    .Some(made)
+}
+
+priv fn pending(mut s: Store, task_id: i64) -> bool needs { db.Native } fails { db.Error } {
+    let rows = q(mut s, "schedule.pending", [("task_id", .Int(task_id))])?
+    if django(s) { rows.len() > 0 } else { rows.int(0, 0)? > 0 }
+}
+
+priv fn spec_of(t: Task) -> Spec {
+    Spec { task_path: t.task_path.clone(), kwargs: t.kwargs.clone(), queue_name: t.queue_name.clone(), priority: t.priority, allow_parallel: false, scheduled_task_id: .Some(t.id) }
+}
+
+/// `advance_scheduled_task_if_due`: only who moves `next_run_at` on makes the job, in one transaction.
+priv fn advance(mut s: Store, t: Task, next: db.Timestamp) -> Option<Made> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    begin(mut s)?
+    errdefer undo(mut s)
+    if s.target is .StandalonePostgres {
+        let rows = q(mut s, "schedule.lock", [("task_id", .Int(t.id))])?
+        let mine = rows.len() > 0 && rows.bool(0, at(rows, "enabled")?)? && (maybe_time(rows, 0, "next_run_at", s.times)? ?? db.Timestamp { us: 0 }).us == t.next_run_at.us
+        if !mine { undo(mut s); return .None }
+        let _ = q(mut s, "schedule.set_next_run", [("next_run_at", .Time(next)), ("task_id", .Int(t.id))])?
+    } else if q(mut s, "schedule.advance", [("next_run_at", .Time(next)), ("task_id", .Int(t.id)), ("observed_at", .Time(t.next_run_at))])?.affected != 1 {
+        undo(mut s)
+        return .None
+    }
+    // Standalone mode builds this row itself: no NOTIFY, no staging.
+    let made = if django(s) { create_job(mut s, spec_of(t))? } else {
+        let job = new_job(spec_of(t))?
+        write_job(mut s, job)?
+        Made { id: job.id, created_at: job.created_at }
+    }
+    commit(mut s)?
+    .Some(made)
+}
+
+/// No such schedule; `reason` is the text of Python's exception.
+pub struct BadCron { pub reason: str }
+
+priv fn next_run(mut s: Store, cron: str, base: db.Timestamp) -> db.Timestamp needs { db.Native, std.sys.Clock } fails { db.Error } {
+    let clamped = false
+    // `Crontab.next_from` reads the hour and the day off the time as it was read, in the zone of the
+    // connection, and takes them for UTC. The sun goes by the instant.
+    let from = base
+    if django(s) && !is_solar(cron) { if (try s.times.local(base)) is .Ok(wall) { from = db.Timestamp { us: wall.us } } }
+    let got = try clamp(cron, from, db.Timestamp.now(), s.config.unicode, mut clamped)
+    if clamped { note(mut s, .Warning, SCHEDULER, "calculate_next_run hit clamp cap ($MAX_CLAMP) for '$cron'; recomputing from now to avoid re-fire loop") }
+    match got {
+        .Ok(t) => t
+        .Err(bad) => fail wrong(bad.reason.clone())
+    }
+}
+
+/// `Scheduler.calculate_next_run`: from the time the task was due, so that it does not drift, but never
+/// in the past.
+pub fn calculate_next_run(cron: str, base: db.Timestamp, now: db.Timestamp, unicode: i64) -> db.Timestamp fails { BadCron } {
+    let clamped = false
+    clamp(cron, base, now, unicode, mut clamped)?
+}
+
+priv fn clamp(cron: str, base: db.Timestamp, now: db.Timestamp, unicode: i64, mut clamped: bool) -> db.Timestamp fails { BadCron } {
+    let candidate = occurrence(cron, base, unicode)?
+    let turns: i64 = 0
+    while candidate.us <= now.us && turns < MAX_CLAMP {
+        candidate = occurrence(cron, candidate, unicode)?
+        turns += 1
+    }
+    if candidate.us > now.us { return candidate }
+    clamped = true
+    occurrence(cron, now, unicode)?
+}
+
+priv fn occurrence(cron: str, base: db.Timestamp, unicode: i64) -> db.Timestamp fails { BadCron } {
+    match next_cron(cron, base, unicode) {
+        .Ok(t) => t
+        .Err(why) => fail BadCron { reason: why.clone() }
+    }
+}
+
+pub fn next_scheduled_run_at(mut s: Store, queues: [str]) -> Option<db.Timestamp> needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    if queues.len() == 0 { return .None }
+    let params: Vec<(str, db.Value)> = []
+    each_text("queues", queues, mut params)
+    let rows = q(mut s, "schedule.next_run", params)?
+    if rows.len() == 0 || rows.is_null(0, 0) { .None } else { .Some(rows.time(0, 0, s.times)?) }
+}

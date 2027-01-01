@@ -149,7 +149,7 @@ Enqueue the same way from a view or a signal. Workers preload the `tasks` module
 
 1. Define jobs at module level in a module the worker can import. Jobs are stored by dotted path.
 2. Pass JSON-friendly arguments: ids and ISO strings, not model instances, `set` or `Decimal`.
-3. Make jobs idempotent. Retries re-run the job, and with `TASK_ACKS_LATE=True` (or `@job(acks_late=True)`) a job on a crashed worker is requeued up to `MAX_CRASH_REQUEUES` times (default `3`).
+3. Make jobs idempotent. Retries re-run the job, and with `TASK_ACKS_LATE=True` (or `@job(acks_late=True)`) a job on a crashed worker is requeued up to `MAX_CRASH_REQUEUES` times (default `3`). By default a crashed job fails and `max_retries` does not cover it (nobody knows how far it got); `RETRY_ON_CRASH=True` changes that.
 
 ## Supported databases
 

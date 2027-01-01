@@ -19,6 +19,7 @@ from sqlery.django_sqlery import timezone
 
 from ..compat import get_backend
 from sqlery.contract import dashboard as dash_contract
+from sqlery.core import engine_watch
 from sqlery.core.worker_admin import (
     is_worker_deletable,
     worker_delete_staleness_threshold_seconds,
@@ -767,6 +768,43 @@ def api_queue_health(request):
     except Exception as e:
         logger.error(f"Failed to compute queue health: {e}")
         return JsonResponse({'error': str(e)}, status=500)
+
+
+@staff_required_json
+def api_engine(request):
+    """GET /admin/api/sqlery/engine/
+
+    The native worker engine: which worker runs which engine and version, the open alarms and
+    those of the last 24 hours (#97). A monitor may poll it.
+    """
+    try:
+        return JsonResponse(engine_watch.watch.report())
+    except Exception as e:
+        logger.error(f"Failed to read the alarms of the native engine: {e}")
+        return JsonResponse({'error': 'The alarms cannot be read; see the log'}, status=500)
+
+
+@staff_required_json
+def api_engine_reset(request):
+    """POST /admin/api/sqlery/engine/reset/ with ``{"node": "<name>"}`` or, for all, ``{}``.
+
+    Lets the workers of the node use the native engine again after it was switched off.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed'}, status=405)
+    try:
+        body = json.loads(request.body or '{}')
+        node = body.get('node')
+        if node is not None and not isinstance(node, str):
+            raise ValueError
+    except (ValueError, AttributeError):
+        return JsonResponse({'error': 'Invalid request body'}, status=400)
+    try:
+        nodes = engine_watch.reset(node, by=f"reset by {request.user.get_username()}")
+    except Exception as e:
+        logger.error(f"Failed to reset the native engine: {e}")
+        return JsonResponse({'error': 'The reset failed; see the log'}, status=500)
+    return JsonResponse({'success': True, 'nodes': nodes})
 
 
 @staff_required_json

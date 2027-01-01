@@ -393,7 +393,8 @@ class DatabaseBackend(ABC):
         """Get queued jobs whose TTL has expired.
 
         Returns:
-            List of job instances whose created_at + ttl < now
+            List of job instances that waited longer than their ttl (counted from
+            scheduled_at if that is later than created_at)
         """
         return []
 
@@ -1329,28 +1330,36 @@ def initialize(
     # Old: max_workers: int = 1,
     max_workers: int | None = None,
     worker_queues: list[str] | None = None,
-    enable_daemon: bool = True,
-    daemon_check_interval: int = 10,
-    pool_size: int = 5,
-    max_overflow: int = 10,
-    pool_timeout: int = 30,
-    pool_recycle: int = 1800,
+    # Old: enable_daemon: bool = True, daemon_check_interval: int = 10, pool_size: int = 5,
+    #      max_overflow: int = 10, pool_timeout: int = 30, pool_recycle: int = 1800  (#85)
+    enable_daemon: bool | None = None,
+    daemon_check_interval: int | None = None,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+    pool_timeout: int | None = None,
+    pool_recycle: int | None = None,
+    create_schema: bool = True,
     **kwargs,
 ):
     """Initialize sqlery in standalone mode.
 
     This is only needed in standalone mode. Django mode auto-configures from settings.
 
+    An option that is not given keeps its value: the one set earlier with ``set_config()`` or
+    by an environment variable, else the default.
+
     Args:
         database_url: Database URL (PostgreSQL or SQLite, e.g. sqlite:///jobs.db)
         max_workers: Worker processes per node (default: the number of CPUs, like Celery)
-        worker_queues: List of queue names to process
-        enable_daemon: Enable daemon mode
-        daemon_check_interval: Seconds between daemon checks
-        pool_size: Connection pool size
-        max_overflow: Max overflow connections beyond pool_size
-        pool_timeout: Seconds to wait for a connection from the pool
-        pool_recycle: Seconds before recycling connections (prevents stale connections)
+        worker_queues: List of queue names to process (default: ``['default']``)
+        enable_daemon: Enable daemon mode (default: True)
+        daemon_check_interval: Seconds between daemon checks (default: 10)
+        pool_size: Connection pool size (default: 5)
+        max_overflow: Max overflow connections beyond pool_size (default: 10)
+        pool_timeout: Seconds to wait for a connection from the pool (default: 30)
+        pool_recycle: Seconds before recycling connections (prevents stale connections;
+            default: 1800)
+        create_schema: False configures only and opens no connection; the tables must exist
         **kwargs: Additional configuration options
 
     Example:
@@ -1375,15 +1384,21 @@ def initialize(
     if database_url:
         set_config("DATABASE_URL", database_url)
 
-    if max_workers is not None:  # unset: keep the config/env value, else one per CPU
-        set_config("MAX_WORKERS_PER_NODE", max_workers)
-    set_config("WORKER_QUEUES", worker_queues or ["default"])
-    set_config("ENABLE_DAEMON", enable_daemon)
-    set_config("DAEMON_CHECK_INTERVAL", daemon_check_interval)
-    set_config("POOL_SIZE", pool_size)
-    set_config("MAX_OVERFLOW", max_overflow)
-    set_config("POOL_TIMEOUT", pool_timeout)
-    set_config("POOL_RECYCLE", pool_recycle)
+    # Unset: keep the config/env value (for MAX_WORKERS_PER_NODE else one per CPU).
+    # Old: only max_workers did; the others wrote their default over it (#85)
+    given = {
+        "MAX_WORKERS_PER_NODE": max_workers,
+        "WORKER_QUEUES": worker_queues if worker_queues is None else worker_queues or ["default"],
+        "ENABLE_DAEMON": enable_daemon,
+        "DAEMON_CHECK_INTERVAL": daemon_check_interval,
+        "POOL_SIZE": pool_size,
+        "MAX_OVERFLOW": max_overflow,
+        "POOL_TIMEOUT": pool_timeout,
+        "POOL_RECYCLE": pool_recycle,
+    }
+    for key, value in given.items():
+        if value is not None:
+            set_config(key, value)
 
     # Set any additional config
     for key, value in kwargs.items():
@@ -1398,10 +1413,11 @@ def initialize(
     # init_database(database_url or get_config('DATABASE_URL'))
     init_database(
         database_url or get_config("DATABASE_URL"),
-        pool_size=pool_size,
-        max_overflow=max_overflow,
-        pool_timeout=pool_timeout,
-        pool_recycle=pool_recycle,
+        pool_size=get_config("POOL_SIZE", 5),
+        max_overflow=get_config("MAX_OVERFLOW", 10),
+        pool_timeout=get_config("POOL_TIMEOUT", 30),
+        pool_recycle=get_config("POOL_RECYCLE", 1800),
+        create_schema=create_schema,
     )
 
 

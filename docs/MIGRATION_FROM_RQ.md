@@ -305,10 +305,10 @@ finished_jobs = JobRegistry.objects.filter(
 )
 
 # Or use ORM queries
-from sqlery.models import QueuedJob
+from sqlery.models import JobHistory, QueuedJob
 
-running_jobs = QueuedJob.objects.filter(status='running')
-completed_jobs = QueuedJob.objects.filter(status='success')
+running_jobs = QueuedJob.objects.running()
+completed_jobs = JobHistory.objects.filter(status='success')
 ```
 
 ## Code Comparison Examples
@@ -462,7 +462,7 @@ Don't want to migrate everything at once? Run both systems in parallel:
 | `result_ttl` | `DJANGO_SQL_JOBS['JOB_RETENTION']` |
 | `failure_ttl` | `DJANGO_SQL_JOBS['JOB_RETENTION']['failed_max_age_days']` |
 | `job_timeout` | `@job(timeout_seconds=N)` |
-| `Retry(max=3)` | `@job(max_retries=3)` |
+| `Retry(max=3)` | `@job(max_retries=3)`; set `RETRY_ON_CRASH` to `True` if jobs whose process was killed should be retried too, as in RQ |
 
 ## Common Issues
 

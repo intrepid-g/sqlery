@@ -1,0 +1,357 @@
+/// Frames, blobs and passed descriptors: section 2 of `src/sqlery/native/PROTOCOL.md`.
+namespace engine
+
+pub const HELLO: u8 = 1
+pub const WELCOME: u8 = 2
+pub const CONFIG: u8 = 3
+pub const REFUSE: u8 = 4
+pub const SPAWN: u8 = 5
+pub const SPAWNED: u8 = 6
+pub const EXITED: u8 = 7
+pub const KILL: u8 = 8
+pub const POLICY: u8 = 9
+pub const POLICY_IS: u8 = 10
+pub const CALL: u8 = 11
+pub const RETURNED: u8 = 12
+pub const LOG: u8 = 13
+pub const JOB: u8 = 32
+pub const OUTCOME: u8 = 33
+pub const STORED: u8 = 34
+pub const RETRY: u8 = 35
+pub const DONE: u8 = 36
+pub const BLOB: u8 = 127
+
+/// A longer string travels as a blob.
+priv const INLINE: u64 = 65536
+priv const PIECE: u64 = 1048576
+priv const BODY_LIMIT: u64 = 16777216
+priv const BLOB_LIMIT: u64 = 1073741824
+
+/// The peer broke the protocol. Never holds anything of the frame.
+@derive(Show)
+pub struct Broken { pub reason: str }
+
+pub struct Frame { pub kind: u8, pub body: db.Json }
+
+/// Two descriptors that travel with the byte at `at` of the stream.
+@derive(Copy)
+priv struct Gift { priv at: u64, priv first: i32, priv second: i32 }
+
+priv struct Blob { priv id: i64, priv data: std.bytes.Bytes, priv complete: bool }
+
+/// Our ends of one conversation. Both numbers are the same for a socket.
+pub struct Channel {
+    pub from: i32
+    pub to: i32
+    priv inbox: std.bytes.Bytes
+    priv out: std.bytes.Bytes
+    /// Where `out` begins in the stream of everything ever sent.
+    priv base: u64
+    priv gifts: Vec<Gift>
+    priv blobs: Vec<Blob>
+    priv next_blob: i64
+    /// Nothing more will come.
+    pub ended: bool
+    /// Nothing more can be sent.
+    pub refused: bool
+}
+
+pub fn Channel.new(from: i32, to: i32) -> Channel {
+    Channel {
+        from, to, inbox: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), base: 0, gifts: [], blobs: [], next_blob: 1,
+        ended: false, refused: false,
+    }
+}
+
+/// Closes both ends and every descriptor still waiting to travel.
+pub fn Channel.close(mut c: Channel) needs { Sys } {
+    for g in c.gifts {
+        close(g.first)
+        close(g.second)
+    }
+    c.gifts = []
+    close(c.from)
+    if c.to != c.from { close(c.to) }
+    c.from = -1
+    c.to = -1
+    c.ended = true
+    c.refused = true
+}
+
+/// Closes the end the peer reads from: it sees the end of the file.
+pub fn Channel.hang_up(mut c: Channel) needs { Sys } {
+    if c.to != c.from { close(c.to) }
+    c.to = -1
+    c.refused = true
+}
+
+/// Whether something waits to be written.
+pub fn Channel.pending(c: Channel) -> bool { c.out.len() > 0 && !c.refused }
+
+/// Everything queued so far went out.
+pub fn Channel.all_sent(c: Channel) -> bool { c.out.len() == 0 && !c.refused }
+
+priv fn push_header(mut out: std.bytes.Bytes, kind: u8, length: u64) {
+    out.push_u32_be(length.to_u32())
+    out.push_byte(kind)
+}
+
+priv fn push_blob(mut c: Channel, text: str) -> i64 {
+    let id = c.next_blob
+    c.next_blob += 1
+    let raw: [u8] = std.bytes.of_str(text)
+    let at: u64 = 0
+    while true {
+        let end = std.num.min(at + PIECE, raw.len())
+        push_header(mut c.out, BLOB, 5 + end - at)
+        c.out.push_u32_be(id.to_u32())
+        c.out.push_byte(if end == raw.len() { 1 } else { 0 })
+        c.out.push_bytes(raw[at..end])
+        at = end
+        if at == raw.len() { break }
+    }
+    id
+}
+
+/// `value` with every long string sent ahead as a blob.
+priv fn outsource(mut c: Channel, value: db.Json) -> db.Json {
+    match value {
+        .Text(t) if t.len() > INLINE => .Object([db.Entry { key: "$$blob", value: db.Json.int(push_blob(mut c, t)) }])
+        .Object(entries) => {
+            let out: Vec<db.Entry> = []
+            for e in entries { out.push(db.Entry { key: e.key.clone(), value: outsource(mut c, e.value), escaped: e.escaped }) }
+            .Object(out)
+        }
+        _ => value.clone()
+    }
+}
+
+/// Queues a frame; [[Channel.flush]] writes it.
+pub fn Channel.send(mut c: Channel, kind: u8, body: db.Json) {
+    if c.refused { return }
+    let text = outsource(mut c, body).dumps()
+    push_header(mut c.out, kind, text.len())
+    c.out.push_str(text)
+}
+
+/// Queues a frame that carries two descriptors. The channel closes them once they are sent.
+pub fn Channel.send_with(mut c: Channel, kind: u8, body: db.Json, first: i32, second: i32) {
+    c.gifts.push(Gift { at: c.base + c.out.len(), first, second })
+    c.send(kind, body)
+}
+
+/// Writes what the peer takes now.
+pub fn Channel.flush(mut c: Channel) needs { Sys } {
+    while c.pending() {
+        let end = c.out.len()
+        let gift: Option<Gift> = .None
+        for g in c.gifts {
+            if g.at == c.base { gift = .Some(g) } else { end = std.num.min(end, g.at - c.base) }
+        }
+        let wrote = match gift {
+            .Some(g) => give(c.to, c.out.view_range(0, end), g.first, g.second)
+            .None => write_some(c.to, c.out.view_range(0, end))
+        }
+        match wrote {
+            .Bytes(n) => {
+                if gift is .Some(g) {
+                    close(g.first)
+                    close(g.second)
+                    let at = g.at
+                    c.gifts.retain({ x => x.at != at })
+                }
+                c.out.consume(n)
+                c.base += n
+            }
+            .Later => return
+            .End => { c.refused = true }
+        }
+    }
+}
+
+/// `sendmsg` with two descriptors on the first byte.
+priv fn give(fd: i32, bytes: [u8], first: i32, second: i32) -> Got needs { Sys } {
+    let control: Vec<u64> = [24, 1 | 1u64 << 32, first.to_u64() | second.to_u64() << 32]
+    let iov: Vec<u64> = [Sys.address(bytes, 1, 0), bytes.len()]
+    let message: Vec<u64> = [0, 0, Sys.address_of(iov, 1, 0), 1, Sys.address_of(control, 1, 0), 24, 0]
+    defer {
+        keep(iov.len())
+        keep(control.len())
+    }
+    while true {
+        match (try Sys.sendmsg(fd, message, 0x4000)) {
+            .Ok(n) => return .Bytes(n.to_u64())
+            .Err(e) => {
+                if e.code == EINTR { continue }
+                return if e.code == EAGAIN { .Later } else { .End }
+            }
+        }
+    }
+    .End
+}
+
+/// Holds a buffer whose address C has until here.
+priv fn keep(_n: u64) {}
+
+/// Reads what is there now, at most a few pieces.
+pub fn Channel.fill(mut c: Channel) needs { Sys } {
+    if c.ended { return }
+    for _ in 0..8u64 {
+        match read_some(c.from, mut c.inbox) {
+            .Bytes(_) => ()
+            .Later => return
+            .End => {
+                c.ended = true
+                return
+            }
+        }
+    }
+}
+
+/// Reads everything a peer that has ended left behind.
+pub fn Channel.drain(mut c: Channel) needs { Sys } {
+    while !c.ended {
+        if !(read_some(c.from, mut c.inbox) is .Bytes(_)) { return }
+    }
+}
+
+/// The next complete frame that has come in.
+pub fn Channel.next(mut c: Channel) -> Option<Frame> fails { Broken } {
+    let at: u64 = 0
+    let found: Option<Frame> = .None
+    while c.inbox.len() - at >= 5 {
+        let head = c.inbox.view_range(at, at + 5)
+        let length = head[0].to_u64() << 24 | head[1].to_u64() << 16 | head[2].to_u64() << 8 | head[3].to_u64()
+        let kind = head[4]
+        if length > (if kind == BLOB { PIECE + 5 } else { BODY_LIMIT }) { fail Broken { reason: "a frame over the limit" } }
+        if c.inbox.len() - at - 5 < length { break }
+        let start = at + 5
+        at = start + length
+        if kind != BLOB {
+            found = .Some(Frame { kind, body: read_body(mut c, start, at)? })
+            break
+        }
+        take_piece(mut c, start, at)?
+    }
+    c.inbox.consume(at)
+    found
+}
+
+priv fn take_piece(mut c: Channel, start: u64, end: u64) fails { Broken } {
+    if end - start < 5 { fail Broken { reason: "a short blob" } }
+    let head = c.inbox.view_range(start, start + 5)
+    let id = (head[0].to_u64() << 24 | head[1].to_u64() << 16 | head[2].to_u64() << 8 | head[3].to_u64()).to_i64()
+    let last = head[4]
+    if last > 1 { fail Broken { reason: "a bad blob" } }
+    let place = c.blobs.len()
+    for i in 0..c.blobs.len() { if c.blobs[i].id == id { place = i } }
+    if place == c.blobs.len() { c.blobs.push(Blob { id, data: std.bytes.Bytes.new(), complete: false }) }
+    if c.blobs[place].complete || c.blobs[place].data.len() + end - start - 5 > BLOB_LIMIT { fail Broken { reason: "a bad blob" } }
+    c.blobs[place].data.push_bytes(c.inbox.view_range(start + 5, end))
+    c.blobs[place].complete = last == 1
+}
+
+priv fn read_body(mut c: Channel, start: u64, end: u64) -> db.Json fails { Broken } {
+    let text = c.inbox.to_str_range(start, end) catch { std.Malformed { .. } => fail Broken { reason: "a body that is not UTF-8" } }
+    let body = db.Json.loads(text) catch { std.Malformed { .. } => fail Broken { reason: "a body that is not JSON" } }
+    if !(body is .Object(_)) { fail Broken { reason: "a body that is not an object" } }
+    if c.blobs.len() > 0 {
+        body = insource(mut c, body)?
+        if c.blobs.len() > 0 { fail Broken { reason: "an unused blob" } }
+    }
+    body
+}
+
+/// `value` with its blobs in place.
+priv fn insource(mut c: Channel, value: db.Json) -> db.Json fails { Broken } {
+    let .Object(entries) = value else { return value.clone() }
+    if entries.len() == 1 && entries[0].key == "$$blob" {
+        let id = whole(entries[0].value) ?? -1
+        for i in 0..c.blobs.len() {
+            if c.blobs[i].id == id && c.blobs[i].complete {
+                let b = c.blobs.swap_remove(i) catch { std.NotFound => fail Broken { reason: "an unknown blob" } }
+                return .Text(b.data.to_str() catch { std.Malformed { .. } => fail Broken { reason: "a blob that is not UTF-8" } })
+            }
+        }
+        fail Broken { reason: "an unknown blob" }
+    }
+    let out: Vec<db.Entry> = []
+    for e in entries { out.push(db.Entry { key: e.key.clone(), value: insource(mut c, e.value)?, escaped: e.escaped }) }
+    .Object(out)
+}
+
+// --- reading a body ---
+
+priv fn whole(value: db.Json) -> Option<i64> {
+    match value {
+        .Int(digits) => (try std.num.parse_i64(digits)).ok()
+        _ => .None
+    }
+}
+
+/// Whether the field is there and not null.
+pub fn given(body: db.Json, key: str) -> bool {
+    match body.field(key) {
+        .Some(v) => !(v is .Null)
+        .None => false
+    }
+}
+
+pub fn int_of(body: db.Json, key: str) -> i64 fails { Broken } {
+    if body.field(key) is .Some(v) { if whole(v) is .Some(n) { return n } }
+    fail Broken { reason: "field $key is not an integer" }
+}
+
+pub fn text_of(body: db.Json, key: str) -> str fails { Broken } {
+    if body.field(key) is .Some(v) { if v is .Text(t) { return t.clone() } }
+    fail Broken { reason: "field $key is not a string" }
+}
+
+pub fn flag_of(body: db.Json, key: str) -> bool fails { Broken } {
+    if body.field(key) is .Some(v) { if v is .Bool(b) { return b } }
+    fail Broken { reason: "field $key is not a boolean" }
+}
+
+/// A number, and how Python writes it: `30` is not `30.0`.
+pub struct Number { pub value: f64, pub text: str }
+
+pub fn number_of(body: db.Json, key: str) -> Number fails { Broken } {
+    if body.field(key) is .Some(v) {
+        if v is .Float(x) { return Number { value: x, text: db.float_text(x) } }
+        if v is .Int(digits) {
+            let value = std.num.parse_f64(digits) catch { std.Malformed { .. } => fail Broken { reason: "field $key is not a number" } }
+            return Number { value, text: digits.clone() }
+        }
+    }
+    fail Broken { reason: "field $key is not a number" }
+}
+
+pub fn list_of(body: db.Json, key: str) -> Vec<str> fails { Broken } {
+    let out: Vec<str> = []
+    if body.field(key) is .Some(v) {
+        if v is .List(items) {
+            for item in items {
+                let .Text(t) = item else { fail Broken { reason: "field $key holds something other than strings" } }
+                out.push(t.clone())
+            }
+            return out
+        }
+    }
+    fail Broken { reason: "field $key is not a list" }
+}
+
+// --- writing a body ---
+
+pub fn entry(key: str, move value: db.Json) -> db.Entry { db.Entry { key: key.clone(), value } }
+
+pub fn text(value: str) -> db.Json { .Text(value.clone()) }
+
+pub fn int(value: i64) -> db.Json { db.Json.int(value) }
+
+pub fn text_or_null(value: Option<str>) -> db.Json { match value { .Some(t) => .Text(t.clone()), .None => .Null } }
+
+pub fn int_or_null(value: Option<i64>) -> db.Json { match value { .Some(n) => int(n), .None => .Null } }
+
+pub fn time(value: db.Timestamp) -> db.Json { .Text("${value.sqlite_text(.SqlAlchemy).replace(" ", "T")}+00:00") }
+
+pub fn time_or_null(value: Option<db.Timestamp>) -> db.Json { match value { .Some(t) => time(t), .None => .Null } }

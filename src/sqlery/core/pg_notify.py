@@ -84,11 +84,11 @@ def resolve_pg_dsn() -> str | None:
         from django.db import connections
         import psycopg  # noqa: F401  (LISTEN needs psycopg 3)
 
-        cfg = connections["default"].settings_dict
+        # Old: a search for "postgresql" or "psycopg" in ENGINE, which misses PostGIS and
+        # custom engines (#85)
+        if connections["default"].vendor != "postgresql":
+            return None
     except Exception:
-        return None
-    engine = cfg.get("ENGINE", "")
-    if "postgresql" not in engine and "psycopg" not in engine:
         return None
     # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
     return django_pg_dsn(connections["default"])

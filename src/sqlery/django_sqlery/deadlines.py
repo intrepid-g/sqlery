@@ -21,6 +21,8 @@ from django.db.models import F
 from sqlery.django_sqlery import timezone as django_tz
 
 from sqlery.core.attempts import OUTCOME_ABANDONED
+from sqlery.core.crash import create_retry, retry_on_crash
+from sqlery.core.retry import pending_reason, retry_budget_left
 
 from .db_compat import write_atomic
 from .models import JobAttempt, QueuedJob, Worker
@@ -261,6 +263,10 @@ def _reconcile_overdue_job(QueuedJob, Worker, job_id, pid, timeout, process_aliv
 
     # The attempt is abandoned in the same transaction as the failure, so a late completion
     # from the killed job's attempt is rejected (JobFencingError).
+    job = QueuedJob.objects.filter(id=job_id).first()
+    # A timeout, not a lost worker: acks_late does not cover it, RETRY_ON_CRASH does (#98).
+    retry = job is not None and retry_on_crash() and retry_budget_left(job)
+    reason = 'daemon_timeout_kill'
     with write_atomic():
         # Closing the open attempt is the arbiter (a completion or a requeue closes it once):
         # a job that is not running any more is left alone.
@@ -269,7 +275,7 @@ def _reconcile_overdue_job(QueuedJob, Worker, job_id, pid, timeout, process_aliv
             updated = QueuedJob.objects.filter(id=job_id, status='queued').update(
                 status='failed',
                 error=f'Daemon watchdog: exceeded {timeout}s timeout (process was {outcome})',
-                termination_reason='daemon_timeout_kill',
+                termination_reason=pending_reason(reason) if retry else reason,
                 finished_at=django_tz.now(),
                 version=F('version') + 1,
             )
@@ -278,5 +284,9 @@ def _reconcile_overdue_job(QueuedJob, Worker, job_id, pid, timeout, process_aliv
         status='dead', current_job_id=None,
     )
 
+    if updated and retry:
+        from .backend import DjangoBackend
+
+        create_retry(DjangoBackend(), job_id)
     if updated:
         logger.info(f"Reconciled overdue job {job_id} (pid={pid}, process {outcome})")

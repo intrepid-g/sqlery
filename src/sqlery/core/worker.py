@@ -31,6 +31,7 @@ from .retry import (
     retry_budget_left,
     retry_countdown,
     shape_retry_delay,
+    webhook_fields,
 )
 from .signals import task_retry
 from .result import REVOKED_ERROR
@@ -463,7 +464,8 @@ class JobExecutor:
                     ), lost)
                     return 1
 
-                run_failure_callback(failed_job)
+                # Old: run_failure_callback(failed_job)  (no exception for the callback, #85)
+                run_failure_callback(failed_job, exc=e)
 
                 # Handle retry in child (it has the DB connection)
                 if will_retry:
@@ -640,6 +642,15 @@ class JobExecutor:
         # Task-declared policy (autoretry_for / Retry); crash-recovery callers pass no exc.
         return policy_allows_retry(job, exc)
 
+    def _retry_delay(self, failed_job, countdown: float | None) -> float:
+        """Seconds until the retry of ``failed_job``: backoff, caps, jitter, explicit countdown."""
+        delay_seconds = compute_retry_delay(
+            failed_job.retry_backoff if failed_job.retry_backoff else 1.0,
+            failed_job.retry_count if failed_job.retry_count is not None else 0,
+            getattr(failed_job, "retry_intervals", None),
+        )
+        return shape_retry_delay(delay_seconds, failed_job, countdown=countdown)
+
     def _retry_job(self, failed_job, exc: BaseException | None = None,
                    countdown: float | None = None):
         # Idempotent: if a retry already exists (e.g. recovery after a crash, or a stale-job
@@ -649,14 +660,8 @@ class JobExecutor:
             self._finish_retry_bookkeeping(failed_job)
             return existing
         retry_count = failed_job.retry_count if failed_job.retry_count is not None else 0
-        backoff = failed_job.retry_backoff if failed_job.retry_backoff else 1.0
-        delay_seconds = compute_retry_delay(
-            backoff, retry_count, getattr(failed_job, "retry_intervals", None)
-        )
-        delay_seconds = shape_retry_delay(
-            delay_seconds,
-            failed_job,
-            countdown=countdown if countdown is not None else retry_countdown(exc),
+        delay_seconds = self._retry_delay(
+            failed_job, countdown if countdown is not None else retry_countdown(exc)
         )
 
         scheduled_at = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
@@ -697,6 +702,10 @@ class JobExecutor:
             on_failure_path=getattr(failed_job, "on_failure_path", "") or "",
             result_ttl=getattr(failed_job, "result_ttl", None),
             failure_ttl=getattr(failed_job, "failure_ttl", None),
+            # Old: these were lost (#85)
+            ttl=getattr(failed_job, "ttl", None),
+            scheduled_task_id=getattr(failed_job, "scheduled_task_id", None),
+            **webhook_fields(failed_job),
         )
         accepted = inspect.signature(self.backend.create_job).parameters
         if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values()):
@@ -722,12 +731,14 @@ class JobExecutor:
         if not isinstance(attempts, dict):  # custom backends that predate attempts
             attempts = {}
 
+        from .crash import recover_crashed
+
         for job in running_jobs:
             if not job.started_at:
-                self.backend.mark_job_failed(
-                    job.id,
+                recover_crashed(
+                    self.backend, job,
                     error="Worker crashed before job execution started",
-                    traceback="Job was stuck in 'running' state with no started_at timestamp"
+                    traceback="Job was stuck in 'running' state with no started_at timestamp",
                 )
                 logger.warning(f"Cleaned up stale job {job.id} (no started_at)")
                 continue
@@ -747,6 +758,7 @@ class JobExecutor:
                 worker_pid = (
                     open_attempt.worker_pid if open_attempt else getattr(job, 'worker_pid', None)
                 )
+                killed = False
                 if worker_pid:
                     killed = self._kill_worker_process(worker_pid)
                     if killed:
@@ -754,22 +766,17 @@ class JobExecutor:
                             f"Killed hung worker process {worker_pid} for job {job.id}"
                         )
 
-                self._mark_failed(
-                    job.id,
-                    f"Worker crashed or was killed (running for {int(running_duration)}s, threshold {threshold_seconds}s)",
-                    "Job was stuck in 'running' state - likely worker process crashed, killed by OOM, or terminated by signal",
-                    will_retry=self._should_retry(job),
+                # Old: retried here whenever max_retries allowed it; now the same rule as
+                # everywhere (RETRY_ON_CRASH, #98)
+                done = recover_crashed(
+                    self.backend, job,
+                    error=f"Worker crashed or was killed (running for {int(running_duration)}s, threshold {threshold_seconds}s)",
+                    traceback="Job was stuck in 'running' state - likely worker process crashed, killed by OOM, or terminated by signal",
+                    may_requeue=not killed,
                 )
                 logger.warning(
-                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold)"
+                    f"Cleaned up stale job {job.id} (running {int(running_duration)}s > {threshold_seconds}s threshold): {done}"
                 )
-
-                job = self.backend.get_job_by_id(job.id)
-                if self._should_retry(job):
-                    retry_job = self._retry_job(job)
-                    logger.info(
-                        f"Stale job {job.id} will be retried as job {retry_job.id}"
-                    )
 
     @staticmethod
     def _reaped(pid: int) -> bool:
@@ -834,6 +841,38 @@ class JobExecutor:
         return not queue_locked(
             job, lambda q: self.backend.queue_lock_holders(q, exclude_job_id=job.id)
         )
+
+
+def finish_pool_job(settings, jobs_done: int, failed: bool) -> tuple[bool, int | None]:
+    """Prefork child, after its ``jobs_done``-th job: recycle, or clean up for the next one.
+
+    Returns whether the child exits now (WORKER_MAX_TASKS_PER_CHILD /
+    WORKER_MAX_MEMORY_PER_CHILD reached), and its peak memory in KiB if there is a limit.
+    """
+    # Like Celery: the job always completes, then the limits decide.
+    used_kib = max_rss_kib() if settings.max_memory_per_child else None
+    if settings.max_memory_per_child and not used_kib:
+        logger.error("Prefork child unable to determine memory usage")
+    recycle = should_recycle(
+        jobs_done, settings.max_tasks_per_child, used_kib, settings.max_memory_per_child
+    )
+    limit_kib = settings.max_memory_per_child
+    if recycle and used_kib and limit_kib and used_kib > limit_kib:
+        logger.warning(
+            f"Prefork child PID {os.getpid()} exiting after exceeding memory limit "
+            f"({used_kib}KiB / {limit_kib}KiB)"
+        )
+    elif recycle:
+        logger.info(
+            f"Prefork child PID {os.getpid()} exiting after {jobs_done} jobs "
+            f"(WORKER_MAX_TASKS_PER_CHILD)"
+        )
+    if not recycle:
+        # Nothing of this job may reach the next one through a kept connection (#67);
+        # after a failure the connections are not trusted at all.
+        finish_job_sessions(discard=failed)
+        refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
+    return recycle, used_kib
 
 
 @dataclass
@@ -958,6 +997,9 @@ class WorkerProcess:
             max_jobs: Stop after processing this many jobs (None or 0 = unlimited).
         """
         # import sys  # moved to top-level
+        from ..native.launch import note_direct_start
+
+        note_direct_start(self.queues)
 
         # SEC-04 (W3): production-shaped + unset = one WARNING per worker run.
         # Pinned to first line BEFORE the fork loop so it fires exactly once
@@ -1157,7 +1199,9 @@ class WorkerProcess:
                             f"Worker {self.worker_id}: Job {job.id} blocked by running job "
                             f"(allow_parallel={job.allow_parallel}) - releasing"
                         )
-                        self.backend.release_job(job.id)
+                        self.backend.release_job(
+                            job.id, **attempt_kwargs(job, self.backend.release_job)
+                        )
                         self._claim_open_since = None
                         self._heartbeat('idle')
                         # Sleep before retrying — without this the worker spins
@@ -1453,11 +1497,14 @@ class WorkerProcess:
                 # # Pipe close removed
                 # os.close(read_fd)
                 try:
-                    self.backend.mark_job_failed(
-                        job_id,
+                    from .crash import recover_crashed
+
+                    # Old: mark_job_failed, whatever RETRY_ON_CRASH said (#98)
+                    recover_crashed(
+                        self.backend, job,
                         error=f"Job {job_id} exceeded timeout of {timeout} seconds (parent safety net at {int(elapsed)}s)",
                         traceback=f"Parent killed child PID {child_pid} after {int(elapsed)}s",
-                        **attempt_kwargs(job, self.backend.mark_job_failed),
+                        may_requeue=False,
                     )
                 # Old: except Exception: pass  (a job could stay "running" with no trace, #37)
                 except Exception:
@@ -1610,43 +1657,18 @@ class WorkerProcess:
             return {'success': True, 'output': ''}
         else:
             # Child crashed — requeue under acks_late + reject_on_worker_lost (capped), else fail.
-            from ..contract import zombie_sweep
-            from . import liveness
+            # RETRY_ON_CRASH lets max_retries cover it (#98).
+            from .crash import recover_crashed
 
-            acks_late, reject_on_worker_lost, max_requeues = liveness.resolve_crash_policy(
-                getattr(job, "task_path", None)
-            )
-            abandoned = (
-                self.backend.count_abandoned_attempts(job_id)
-                if hasattr(self.backend, "count_abandoned_attempts")
-                else 0
-            )
-            action = zombie_sweep.crash_recovery_action(
-                acks_late=acks_late,
-                reject_on_worker_lost=reject_on_worker_lost,
-                is_child_crash=True,
-                abandoned_attempts=abandoned,
-                max_crash_requeues=max_requeues,
-            )
-            if action == "requeue" and hasattr(self.backend, "release_job"):
-                try:
-                    self.backend.release_job(job_id)
-                    logger.warning(
-                        f"Requeued job {job_id} after child crash "
-                        f"(exit {exit_status}, crash {abandoned + 1}/{max_requeues})"
-                    )
-                except Exception as e:
-                    logger.error(f"Failed to requeue crashed job {job_id}: {e}")
-                return {'success': False, 'error': f'Child exited with status {exit_status}'}
             try:
-                self.backend.mark_job_failed(
-                    job_id,
+                recover_crashed(
+                    self.backend, job,
                     error=f"Child process exited with status {exit_status}",
                     traceback=f"Child PID {child_pid} exited abnormally",
-                    **attempt_kwargs(job, self.backend.mark_job_failed),
+                    is_child_crash=True,
                 )
             except Exception as e:
-                logger.error(f"Failed to mark crashed job {job_id}: {e}")
+                logger.error(f"Failed to recover crashed job {job_id}: {e}")
             return {'success': False, 'error': f'Child exited with status {exit_status}'}
 
     def _wait_for_database(self, error: BaseException) -> bool:
@@ -1857,31 +1879,9 @@ class WorkerProcess:
                 ping_db_connections(only_signalled=True)
             exit_code = self.executor.run_job_in_child(job)
             jobs_done += 1
-            # Like Celery: the job always completes, then the limits decide.
-            used_kib = max_rss_kib() if settings.max_memory_per_child else None
-            if settings.max_memory_per_child and not used_kib:
-                logger.error("Prefork child unable to determine memory usage")
-            recycle = should_recycle(
-                jobs_done, settings.max_tasks_per_child, used_kib, settings.max_memory_per_child
-            )
-            limit_kib = settings.max_memory_per_child
-            if recycle and used_kib and limit_kib and used_kib > limit_kib:
-                logger.warning(
-                    f"Prefork child PID {os.getpid()} exiting after exceeding memory limit "
-                    f"({used_kib}KiB / {limit_kib}KiB)"
-                )
-            elif recycle:
-                logger.info(
-                    f"Prefork child PID {os.getpid()} exiting after {jobs_done} jobs "
-                    f"(WORKER_MAX_TASKS_PER_CHILD)"
-                )
-            if not recycle:
-                # Nothing of this job may reach the next one through a kept connection (#67);
-                # after a failure the connections are not trusted at all.
-                failed = exit_code != 0 or self.executor.unpersisted is not None
-                finish_job_sessions(discard=failed)
-                cleaned_at = time.monotonic()
-                refresh_db_connections(force=db_refresh_due(jobs_done, settings.db_reuse_max))
+            failed = exit_code != 0 or self.executor.unpersisted is not None
+            recycle, _ = finish_pool_job(settings, jobs_done, failed)
+            cleaned_at = time.monotonic()
             write_all(
                 result_fd,
                 encode_frame(
@@ -1977,12 +1977,12 @@ class WorkerProcess:
                 dsn = libpq_url(database_url)
             elif connections is not None:
                 # Django mode: the parameters of the ORM connection, OPTIONS included.
+                # Old: a search for 'postgresql' or 'psycopg' in ENGINE, which misses
+                # PostGIS and custom engines (#85)
                 try:
-                    db_settings = connections['default'].settings_dict
+                    if connections['default'].vendor != 'postgresql':
+                        return
                 except Exception:
-                    return
-                if db_settings.get('ENGINE', '').find('postgresql') == -1 and \
-                        db_settings.get('ENGINE', '').find('psycopg') == -1:
                     return
                 # Old: make_conninfo() from NAME, HOST, PORT, USER and PASSWORD only (#84)
                 dsn = django_pg_dsn(connections['default'])

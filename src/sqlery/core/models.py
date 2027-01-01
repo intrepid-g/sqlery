@@ -716,6 +716,71 @@ def _drop_job_view(target, connection, **kw):
         connection.execute(text(_history.drop_view_ddl()))
 
 
+class EngineRun(SQLModel, table=True):
+    """One start of a worker that was asked to run on the native engine (#97).
+
+    See ``sqlery.core.engine_watch``. Mirrors the Django ``EngineRun`` model.
+    """
+
+    __tablename__ = "sqlery_engine_run"
+    __table_args__ = (
+        Index("sqlery_engine_run_addr_idx", "node_id", "pid"),
+        Index("sqlery_engine_run_ended_idx", "ended_at"),
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+        ),
+    )
+    node_id: str = Field(max_length=255)
+    pid: int
+    process_start: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    pid_space: str = Field(default="", max_length=40)
+    queues: list = Field(default_factory=list, sa_column=Column(JSON))
+    engine: str = Field(max_length=10)
+    version: str = Field(default="", max_length=100)
+    reason: str = Field(default="")
+    started_at: datetime = Field(sa_type=UTCDateTime)
+    told_at: datetime | None = Field(sa_type=UTCDateTime, default=None)
+    ended_at: datetime | None = Field(sa_type=UTCDateTime, default=None)
+    ended: str = Field(default="", max_length=10)
+    exit_code: int | None = Field(default=None)
+
+
+class EngineAlarm(SQLModel, table=True):
+    """An alarm about the native engine; open while ``ended_at`` is null (#97).
+
+    Mirrors the Django ``EngineAlarm`` model.
+    """
+
+    __tablename__ = "sqlery_engine_alarm"
+    __table_args__ = (
+        Index("sqlery_engine_alarm_ended_idx", "ended_at"),
+        Index(
+            "sqlery_engine_alarm_open",
+            "key",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+            sqlite_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=Column(
+            BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+        ),
+    )
+    kind: str = Field(max_length=30)
+    key: str = Field(max_length=255)
+    node_id: str = Field(default="", max_length=255)
+    details: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    started_at: datetime = Field(sa_type=UTCDateTime)
+    ended_at: datetime | None = Field(sa_type=UTCDateTime, default=None)
+
+
 class DaemonLease(SQLModel, table=True):
     """DB-backed lease for queue-scoped scheduler/daemon ownership (standalone).
 

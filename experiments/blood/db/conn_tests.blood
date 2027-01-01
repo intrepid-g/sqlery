@@ -1,0 +1,45 @@
+/// The two SQLite drivers in memory. Files, other processes and PostgreSQL are tested in ../tests.
+namespace db
+
+priv const BOTH: [bool; 2] = [false, true]
+
+priv fn memory(libsql: bool) -> Target { if libsql { .Libsql(":memory:") } else { .Sqlite(":memory:") } }
+
+test "typed getters read what was bound" {
+    provide { Native } {
+        for libsql in BOTH {
+            let c = connect(memory(libsql), Options { })?
+            defer c.close()
+            let at = Timestamp { us: 1_767_323_045_000_060 }
+            let id = std.Uuid.parse("01234567-89ab-cdef-0123-456789abcdef")?
+            let r = c.run("SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?", [
+                .Int(-5), .Float(2.5), .Text("a"), .Bytes([0, 255]), .Bool(true), .Time(at), .Uuid(id), .Json("[1]"), optional<str>(.None, { move s => Value.Text(s) }),
+            ])?
+            assert r.len() == 1 && r.int(0, 0)? == -5 && r.float(0, 1)? == 2.5 && r.text(0, 2)? == "a"
+            assert r.bytes(0, 3)?.len() == 2 && r.bool(0, 4)? && r.time(0, 5, Times.utc())?.us == at.us && r.uuid(0, 6)? == id
+            assert r.json(0, 7)?.dumps() == "[1]" && r.is_null(0, 8)
+            assert (try r.int(0, 2)) is .Err(e) && e.kind is .Value
+            assert r.text(0, 5)? == "2026-01-02 03:04:05.000060" && r.text(0, 6)? == "0123456789abcdef0123456789abcdef"
+        }
+    }
+}
+
+test "each library is its own" {
+    provide { Native } {
+        let a = connect(memory(false), Options { })?
+        defer a.close()
+        let b = connect(memory(true), Options { })?
+        defer b.close()
+        assert a.version() == "3.55.0" && b.version() == "3.45.1"
+        // Only libSQL knows this function.
+        assert (try b.run("SELECT libsql_vector('[1]')", [])) is .Ok || (try b.run("SELECT vector('[1]')", [])) is .Ok
+        assert (try a.run("SELECT vector('[1]')", [])) is .Err
+    }
+}
+
+test "the setup is the one Django gives a connection" {
+    let plain = django_sqlite_setup(.Sqlite, "", true, 5000)
+    assert plain.len() == 4 && plain[0] == "PRAGMA foreign_keys = ON" && plain[1] == "PRAGMA legacy_alter_table = OFF"
+    assert plain[2] == "PRAGMA journal_mode=WAL" && plain[3] == "PRAGMA busy_timeout=5000"
+    assert django_sqlite_setup(.Libsql, "", false, 5000).len() == 2
+}

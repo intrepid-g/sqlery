@@ -32,7 +32,9 @@ config = context.config
 
 # Interpret the config file for Python logging
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Old: fileConfig(config.config_file_name), which silenced the loggers of a process that
+    # migrates while it uses sqlery (#108).
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Target metadata for autogenerate
 target_metadata = SQLModel.metadata

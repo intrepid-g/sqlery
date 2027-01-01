@@ -1,0 +1,25 @@
+/// The tables a worker needs before it may start.
+namespace store
+
+/// START-4. Fails when a table is missing: `code` is the name of Python's exception, `message` its text.
+pub fn require_schema(mut s: Store) needs { db.Native, std.sys.Clock, std.sys.Random } fails { db.Error } {
+    let tables: Vec<str> = []
+    if django(s) {
+        let rows = q(mut s, "schema.tables", [])?
+        for i in 0..rows.len() { if rows.text(i, 1)?.starts_with("t") { tables.push(rows.text(i, 0)?) } }
+    } else {
+        for t in ["sqlery_job_attempt", "sqlery_job_ready", "sqlery_job_blocked", "sqlery_job_history"] { if q(mut s, "schema.has_table", [("table", .Text(t.clone()))])?.len() > 0 { tables.push(t.clone()) } }
+    }
+    let how = "(Django: 'python manage.py migrate sqlery'; standalone: 'sqlery-migrate' / 'alembic upgrade head')"
+    if !tables.contains("sqlery_job_attempt") {
+        fail missing("AttemptTableMissingError", "The execution attempt table 'sqlery_job_attempt' does not exist, so this worker refuses to start. Run the database migrations $how. Stop all running workers before migrating: a worker started before the table existed cannot be fenced.")
+    }
+    if !tables.contains("sqlery_job_ready") || !tables.contains("sqlery_job_blocked") {
+        fail missing("ReadyTablesMissingError", "The ready-queue tables 'sqlery_job_ready' / 'sqlery_job_blocked' do not exist, so this worker refuses to start: without them it could not find any job to claim. Run the database migrations $how. Stop all running workers before migrating: a worker started before the tables existed keeps claiming from the job table and cannot see the new entries.")
+    }
+    if !tables.contains("sqlery_job_history") {
+        fail missing("HistoryTableMissingError", "The job history table 'sqlery_job_history' does not exist, so this worker refuses to start: finished jobs could not be recorded. Run the database migrations $how. Stop all running workers before migrating: a worker started before the table existed keeps finishing jobs in the live table.")
+    }
+}
+
+priv fn missing(name: str, move message: str) -> db.Error { db.Error { engine: .Postgres, kind: .Other, code: name.clone(), message } }

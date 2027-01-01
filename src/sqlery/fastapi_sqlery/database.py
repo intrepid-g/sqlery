@@ -402,7 +402,7 @@ def _pg_bootstrap_lock(engine):
             conn.commit()
 
 
-def init_database(database_url: str, **kwargs):
+def init_database(database_url: str, create_schema: bool = True, **kwargs):
     """Initialize database engine and create tables.
 
     On PostgreSQL this emits partitioned DDL for sqlery_queued_job (D8:
@@ -411,6 +411,7 @@ def init_database(database_url: str, **kwargs):
 
     Args:
         database_url: Database connection URL (PostgreSQL or SQLite)
+        create_schema: False only creates the engine and opens no connection
         **kwargs: Additional engine configuration
     """
     global _engine
@@ -441,6 +442,8 @@ def init_database(database_url: str, **kwargs):
     # Import models so SQLModel.metadata is populated before create_all
     # from ..core import models as _models  # noqa: F401  # moved to top-level
 
+    if not create_schema:
+        return
     if _engine.dialect.name == "postgresql":
         with _pg_bootstrap_lock(_engine):
             _bootstrap_schema(database_url)

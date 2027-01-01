@@ -1,0 +1,15 @@
+{
+  "type": "hello",
+  "code": 1,
+  "from": "host",
+  "to": "parent",
+  "body": {
+    "protocol": [
+      1,
+      0
+    ],
+    "sqlery": "0.35.0",
+    "python": "3.13.2",
+    "pid": 4243
+  }
+}

@@ -86,6 +86,13 @@ DEFAULTS = {
     # Force-close DB connections every N jobs; None = WORKER_MAX_TASKS_PER_CHILD (the
     # recycle rate). Neither set: close only unusable ones (CONN_MAX_AGE is ignored by workers).
     "WORKER_DB_REUSE_MAX": None,
+    # "python", or "native" for the engine in sqlery.native (falls back to python, with a log
+    # line, for what it cannot run). SQLERY_WORKER_ENGINE overrides it.
+    "WORKER_ENGINE": "python",
+    # After this many crashes of the native engine on one node within the window, its workers go
+    # back to Python until a reset or another engine version (0 = never). SQLERY_<name> overrides.
+    "NATIVE_ENGINE_CRASH_LIMIT": 10,
+    "NATIVE_ENGINE_CRASH_WINDOW_HOURS": 24,
     # #163: "fork" (Celery) forks daemon workers from a launcher that preloaded the task
     # modules, so they share that memory; "spawn" starts each as a fresh interpreter.
     "WORKER_START_METHOD": "fork",
@@ -96,6 +103,9 @@ DEFAULTS = {
     "TASK_ACKS_LATE": False,
     "TASK_REJECT_ON_WORKER_LOST": False,
     "MAX_CRASH_REQUEUES": 3,
+    # Does max_retries also cover a job whose process died? Off: such a job fails, because
+    # nobody knows how far it got (#98).
+    "RETRY_ON_CRASH": False,
     # A lost DB connection is reopened after a random delay up to BASE * 2**attempt seconds,
     # capped at MAX (exponential backoff, full jitter). The worker claims nothing meanwhile.
     "DB_RECONNECT_BACKOFF_BASE": 0.5,

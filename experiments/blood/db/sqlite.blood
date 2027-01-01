@@ -1,0 +1,181 @@
+/// The driver of SQLite and libSQL: the same calls into two libraries.
+namespace db
+
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+/// SQLITE_TRANSIENT: SQLite copies what it is given.
+priv const COPY: u64 = 0xffff_ffff_ffff_ffff
+/// SQLITE_PREPARE_PERSISTENT.
+priv const KEEP: u32 = 1
+
+priv fn sq_errcode(e: Engine, db: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.errcode(db) } else { Sqlite.errcode(db) } }
+priv fn sq_errmsg(e: Engine, db: u64) -> u64 needs { Native } { if e is .Libsql { Libsql.errmsg(db) } else { Sqlite.errmsg(db) } }
+priv fn sq_errstr(e: Engine, code: i32) -> u64 needs { Native } { if e is .Libsql { Libsql.errstr(code) } else { Sqlite.errstr(code) } }
+priv fn sq_close(e: Engine, db: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.close(db) } else { Sqlite.close(db) } }
+priv fn sq_busy(e: Engine, db: u64, ms: i32) -> i32 needs { Native } { if e is .Libsql { Libsql.busy_timeout(db, ms) } else { Sqlite.busy_timeout(db, ms) } }
+priv fn sq_autocommit(e: Engine, db: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.autocommit(db) } else { Sqlite.autocommit(db) } }
+priv fn sq_changes(e: Engine, db: u64) -> i64 needs { Native } { if e is .Libsql { Libsql.changes(db) } else { Sqlite.changes(db) } }
+priv fn sq_total(e: Engine, db: u64) -> i64 needs { Native } { if e is .Libsql { Libsql.total_changes(db) } else { Sqlite.total_changes(db) } }
+priv fn sq_finalize(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.finalize(s) } else { Sqlite.finalize(s) } }
+priv fn sq_reset(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.reset(s) } else { Sqlite.reset(s) } }
+priv fn sq_clear(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.clear(s) } else { Sqlite.clear(s) } }
+priv fn sq_step(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.step(s) } else { Sqlite.step(s) } }
+priv fn sq_parameters(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.parameters(s) } else { Sqlite.parameters(s) } }
+priv fn sq_columns(e: Engine, s: u64) -> i32 needs { Native } { if e is .Libsql { Libsql.columns(s) } else { Sqlite.columns(s) } }
+priv fn sq_name(e: Engine, s: u64, i: i32) -> u64 needs { Native } { if e is .Libsql { Libsql.name(s, i) } else { Sqlite.name(s, i) } }
+priv fn sq_type(e: Engine, s: u64, i: i32) -> i32 needs { Native } { if e is .Libsql { Libsql.type_of(s, i) } else { Sqlite.type_of(s, i) } }
+priv fn sq_int(e: Engine, s: u64, i: i32) -> i64 needs { Native } { if e is .Libsql { Libsql.int(s, i) } else { Sqlite.int(s, i) } }
+priv fn sq_float(e: Engine, s: u64, i: i32) -> f64 needs { Native } { if e is .Libsql { Libsql.float(s, i) } else { Sqlite.float(s, i) } }
+priv fn sq_text(e: Engine, s: u64, i: i32) -> u64 needs { Native } { if e is .Libsql { Libsql.text(s, i) } else { Sqlite.text(s, i) } }
+priv fn sq_blob(e: Engine, s: u64, i: i32) -> u64 needs { Native } { if e is .Libsql { Libsql.blob(s, i) } else { Sqlite.blob(s, i) } }
+priv fn sq_bytes(e: Engine, s: u64, i: i32) -> i32 needs { Native } { if e is .Libsql { Libsql.bytes(s, i) } else { Sqlite.bytes(s, i) } }
+
+/// What the connection's last failed call says.
+priv fn sqlite_error(e: Engine, db: u64) -> Error needs { Native } {
+    let code = sq_errcode(e, db)
+    Error { engine: e, kind: sqlite_kind(e, code), code: "$code", message: text_at(sq_errmsg(e, db)) }
+}
+
+/// Opens `path`, creating the file if it is missing, as Python's `sqlite3.connect` does.
+priv fn sqlite_open(e: Engine, path: str, uri: bool, busy_ms: i32) -> u64 needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail failure(e, .Connect, "the path holds a NUL byte") }
+        // READWRITE, CREATE and, on request, URI.
+        let flags: i32 = if uri { 70 } else { 6 }
+        let db: u64 = 0
+        let code = if e is .Libsql { Libsql.open(name, mut db, flags, 0) } else { Sqlite.open(name, mut db, flags, 0) }
+        if code != 0 {
+            // A URI can carry a key; SQLite's own text never repeats the name.
+            let message = text_at(sq_errstr(e, code))
+            let _ = sq_close(e, db)
+            fail Error { engine: e, kind: .Connect, code: "$code", message }
+        }
+        let _ = if e is .Libsql { Libsql.extended(db, 1) } else { Sqlite.extended(db, 1) }
+        let _ = sq_busy(e, db, busy_ms)
+        db
+    }
+}
+
+priv fn bind(e: Engine, s: u64, at: i32, value: Value, options: Options) -> i32 needs { Native } fails { std.Overflow } {
+    match value {
+        .Null => if e is .Libsql { Libsql.bind_null(s, at) } else { Sqlite.bind_null(s, at) }
+        .Int(n) => if e is .Libsql { Libsql.bind_int(s, at, n) } else { Sqlite.bind_int(s, at, n) }
+        .Bool(b) => {
+            let n: i64 = if b { 1 } else { 0 }
+            if e is .Libsql { Libsql.bind_int(s, at, n) } else { Sqlite.bind_int(s, at, n) }
+        }
+        .Float(x) => if e is .Libsql { Libsql.bind_float(s, at, x) } else { Sqlite.bind_float(s, at, x) }
+        .Bytes(b) => {
+            let n = b.len()
+            if n == 0 { if e is .Libsql { Libsql.bind_zeroblob(s, at, 0) } else { Sqlite.bind_zeroblob(s, at, 0) } }
+            else if e is .Libsql { Libsql.bind_blob(s, at, b, n, COPY) }
+            else { Sqlite.bind_blob(s, at, b, n, COPY) }
+        }
+        .Text(t) => bind_text(e, s, at, t)
+        .Json(t) => bind_text(e, s, at, t)
+        .Time(t) => {
+            let utc = options.times.clock is .Utc
+            bind_text(e, s, at, if utc { t.sqlite_text(options.writer) } else { options.times.local(t)?.text() })
+        }
+        .Local(l) => bind_text(e, s, at, if options.times.clock is .Naive { options.times.local(options.times.instant(l, clock_now())?)?.text() } else { l.text() })
+        .Uuid(u) => bind_text(e, s, at, uuid_digits(u))
+    }
+}
+
+priv fn bind_text(e: Engine, s: u64, at: i32, text: str) -> i32 needs { Native } {
+    let n = text.len()
+    // A NULL pointer would store NULL, not the empty text.
+    if n == 0 { if e is .Libsql { Libsql.bind_empty(s, at, c"", 0, COPY) } else { Sqlite.bind_empty(s, at, c"", 0, COPY) } }
+    else if e is .Libsql { Libsql.bind_text(s, at, text, n, COPY, 1) }
+    else { Sqlite.bind_text(s, at, text, n, COPY, 1) }
+}
+
+/// The statement at `*at`, which moves behind it; 0 when only blanks and comments were left.
+priv fn compile(e: Engine, db: u64, mut at: u64, end: u64, flags: u32) -> u64 needs { Native } fails { Error } {
+    let stmt: u64 = 0
+    let tail: u64 = 0
+    let bytes = (end - at).to_i32()
+    let code = if e is .Libsql { Libsql.prepare(db, at, bytes, flags, mut stmt, mut tail) } else { Sqlite.prepare(db, at, bytes, flags, mut stmt, mut tail) }
+    if code != 0 { fail sqlite_error(e, db) }
+    at = tail
+    stmt
+}
+
+/// Binds and runs one compiled statement to its end.
+priv fn drain(e: Engine, db: u64, s: u64, params: [Value], options: Options) -> Rows needs { Native } fails { Error } {
+    if sq_parameters(e, s).to_u64() != params.len() {
+        fail failure(e, .Usage, "the statement has ${sq_parameters(e, s)} parameters, ${params.len()} given")
+    }
+    for i in 0..params.len() {
+        let code = bind(e, s, i.to_i32() + 1, params[i], options) catch { std.Overflow => fail failure(e, .Value, "the time is outside the years 1 to 9999") }
+        if code != 0 { fail sqlite_error(e, db) }
+    }
+    let before = sq_total(e, db)
+    let code = sq_step(e, s)
+    // Only now: the first step compiles a kept statement again when the schema has changed.
+    let width = sq_columns(e, s)
+    let columns: Vec<str> = []
+    for i in 0..width { columns.push(text_at(sq_name(e, s, i))) }
+    let cells: Vec<Value> = []
+    let count: u64 = 0
+    while code != DONE {
+        if code != ROW { fail sqlite_error(e, db) }
+        for i in 0..width { cells.push(cell(e, s, i, columns)?) }
+        count += 1
+        code = sq_step(e, s)
+    }
+    // sqlite3_changes keeps the number of the last INSERT, UPDATE or DELETE: only one of these moves the total.
+    let affected = if sq_total(e, db) == before { 0 } else { sq_changes(e, db).to_u64() }
+    Rows { engine: e, columns, cells, count, affected, at: clock_now() }
+}
+
+priv fn cell(e: Engine, s: u64, i: i32, columns: Vec<str>) -> Value needs { Native } fails { Error } {
+    let kind = sq_type(e, s, i)
+    if kind == 1 { return .Int(sq_int(e, s, i)) }
+    if kind == 2 { return .Float(sq_float(e, s, i)) }
+    if kind == 5 { return .Null }
+    // The pointer first, then the length: SQLite's documented order.
+    let from = if kind == 3 { sq_text(e, s, i) } else { sq_blob(e, s, i) }
+    let raw = bytes_at(from, sq_bytes(e, s, i).to_u64())
+    if kind == 4 { return .Bytes(raw) }
+    .Text(std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail failure(e, .Value, "column ${columns[i.to_u64()]} is not UTF-8") })
+}
+
+/// Runs `sql`: one statement with parameters, or any number without; the last one's rows come back.
+priv fn sqlite_run(e: Engine, db: u64, sql: str, params: [Value], options: Options) -> Rows needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(e, .Usage, "the statement holds a NUL byte") }
+        let at = text.as_ptr()
+        let end = at + sql.len()
+        let out = Rows { engine: e, columns: [], cells: [], count: 0, affected: 0, at: clock_now() }
+        while at < end {
+            let s = compile(e, db, mut at, end, 0)?
+            if s == 0 { continue }
+            defer { let _ = sq_finalize(e, s) }
+            if params.len() > 0 { alone(e, db, at, end)? }
+            out = drain(e, db, s, params, options)?
+        }
+        out
+    }
+}
+
+/// Fails, before anything has run, when a second statement follows one that takes parameters.
+priv fn alone(e: Engine, db: u64, from: u64, end: u64) needs { Native } fails { Error } {
+    let at = from
+    while at < end {
+        let s = compile(e, db, mut at, end, 0)?
+        if s != 0 {
+            let _ = sq_finalize(e, s)
+            fail failure(e, .Usage, "only one statement can take parameters")
+        }
+    }
+}
+
+/// Compiles `sql` for a cache that keeps it.
+priv fn sqlite_keep(e: Engine, db: u64, sql: str) -> u64 needs { Native } fails { Error } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail failure(e, .Usage, "the statement holds a NUL byte") }
+        let at = text.as_ptr()
+        compile(e, db, mut at, at + sql.len(), KEEP)?
+    }
+}

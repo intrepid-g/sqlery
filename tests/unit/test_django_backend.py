@@ -6,6 +6,7 @@ pytest-django with `@pytest.mark.django_db`. Does not import from
 """
 from __future__ import annotations
 
+import itertools
 import os
 import uuid
 from datetime import timedelta
@@ -49,11 +50,14 @@ def _create_basic_job(backend, **overrides):
     return backend.create_job(**defaults)
 
 
+_pids = itertools.count(100_000)  # random ones collided at times
+
+
 def _new_worker(backend, status="idle"):
     """Create a Worker row directly and return (uuid, model_instance)."""
     w = backend.Worker.objects.create(
         node_id="testnode",
-        pid=os.getpid() + int.from_bytes(os.urandom(2), "big"),
+        pid=next(_pids),
         status=status,
     )
     return w.id, w

@@ -1,0 +1,86 @@
+/// `sqlery-engine`: the native parent of a sqlery worker. `sqlery.native` starts it; it takes no arguments.
+namespace engine
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { db.Native, Sys } {
+        start() catch {
+            Fatal { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                1
+            }
+        }
+    }
+}
+
+/// Why the worker does not start. Never holds a credential.
+priv struct Fatal { priv reason: str }
+
+priv fn start() -> u8 needs { World } fails { Fatal } {
+    let mask = blocked_signals()
+    block_pipe_signal() catch { std.os.Errno { code } => fail Fatal { reason: "sqlery engine: sigprocmask: errno $code" } }
+    let host = first_host(mask) catch {
+        Broken { reason } => fail Fatal { reason: "sqlery engine: $reason" }
+        std.os.Errno { code } => fail Fatal { reason: "sqlery engine: could not start the Python host: errno $code" }
+        std.Malformed { .. } => fail Fatal { reason: "sqlery engine: the environment holds a NUL" }
+    }
+    while !host.ready {
+        host.channel.flush()
+        let _ = wait_for(host.channel.from, if host.channel.pending() { READABLE | WRITABLE } else { READABLE }, 1.0)
+        host.listen()
+        if !host.alive { fail Fatal { reason: if host.fault == "it ended" { "sqlery engine: the Python host ended before it was ready" } else { host.fault } } }
+    }
+    let pid = Sys.getpid()
+    let frame: db.Json = std.mem.replace(mut host.config, .None) ?? .Null
+    let (set, config) = read_settings(frame, pid) catch {
+        Broken { reason } => {
+            host.stop()
+            fail Fatal { reason: "sqlery engine: the host sent a bad config: $reason" }
+        }
+    }
+    warn_at_start(mut host, set)
+    let opened = store.open(set.database.target(), set.database.options(set.django), move config) catch {
+        e => {
+            host.stop()
+            fail Fatal { reason: "sqlery engine: could not open the database: ${e.message}" }
+        }
+    }
+    let id = "worker_${set.node_id}_$pid"
+    let w = Worker.new(move opened, move set, move host, id)
+    try { store.require_schema(mut w.db)? } catch {
+        e => {
+            w.host.stop()
+            w.end()
+            fail Fatal { reason: "${if e.code.ends_with("Error") { "${e.code}: " } else { "" }}${e.message}" }
+        }
+    }
+    w.log(INFO, "Worker $id starting (queues=${python_list(w.set.queues)}, poll=${w.set.poll.text}s, pool=${if w.set.fork { "fork" } else { "prefork" }})")
+    w.signals = open_signals() catch { std.os.Errno { code } => {
+        w.end()
+        fail Fatal { reason: "sqlery engine: signalfd: errno $code" }
+    } }
+    w.run()
+    w.host.stop()
+    w.end()
+    0
+}
+
+priv fn first_host(mask: Vec<u64>) -> Host needs { World } fails { Broken, std.os.Errno, std.Malformed } {
+    match move adopt_host(mask)? {
+        .Some(h) => h
+        .None => start_host(mask)?
+    }
+}
+
+/// START-7.
+priv fn warn_at_start(mut host: Host, set: Settings) needs { World } {
+    if set.beat.value >= set.alive.value {
+        host.log(set.levels, "sqlery.core.liveness", WARNING, "WORKER_HEARTBEAT_INTERVAL (${set.beat.text}s) must be below WORKER_ALIVE_TIMEOUT (${set.alive.text}s): otherwise a healthy worker is reported dead between beats.", .None)
+    }
+    if set.allowed { return }
+    let production = false
+    for key in ["ENV", "ENVIRONMENT", "DJANGO_SETTINGS_MODULE"] {
+        if std.sys.Env.var(key) is .Some(v) { if std.text.ascii_lower_str(v).contains("prod") { production = true } }
+    }
+    if !production { return }
+    host.log(set.levels, "sqlery.core.security", WARNING, "ALLOWED_TASK_MODULES is unset in a production-shaped environment. Any module path that can be enqueued will be imported and executed. Configure ALLOWED_TASK_MODULES (Django settings DJANGO_SQL_JOBS) or SQLERY_ALLOWED_TASK_MODULES (standalone env var) to restrict imports. See SEC-04.", .None)
+}

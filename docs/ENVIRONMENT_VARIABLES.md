@@ -180,6 +180,18 @@ flags of the same names set them, so workers spawned by a daemon inherit them.
 
 ---
 
+#### `SQLERY_RETRY_ON_CRASH`
+
+**Purpose:** Retry a job whose process died, within its `max_retries` (`RETRY_ON_CRASH`, both modes)
+
+**Type:** Boolean
+
+**Default:** `false`: a crashed job fails
+
+See [Crashes are not retried by default](CONFIGURATION.md#crashes-are-not-retried-by-default).
+
+---
+
 ### Daemon Configuration
 
 #### `DJANGO_SQL_JOBS_ENABLE_DAEMON`

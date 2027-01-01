@@ -1,0 +1,210 @@
+/// Cron and solar schedules, always in UTC: `sqlery/crontab.py` and `sqlery/solar.py`.
+namespace store
+
+priv const MINUTE: i64 = 60_000_000
+priv const DAY: i64 = 86_400_000_000
+
+priv struct Crontab {
+    priv minutes: Vec<i64>
+    priv hours: Vec<i64>
+    priv days: Vec<i64>
+    priv months: Vec<i64>
+    priv weekdays: Vec<i64>
+    priv any_day: bool
+    priv any_weekday: bool
+}
+
+/// `next_cron_occurrence`: the first occurrence after the minute of `base`. The failure is the text of
+/// Python's exception.
+pub fn next_cron(expression: str, base: db.Timestamp, unicode: i64) -> Result<db.Timestamp, str> {
+    if is_solar(expression) {
+        return match parse_solar(expression, unicode) {
+            .Err(why) => .Err(why.clone())
+            .Ok(sun) => next_solar(sun, db.Timestamp { us: base.us + MINUTE })
+        }
+    }
+    match parse_cron(expression, unicode) {
+        .Err(why) => .Err(why.clone())
+        .Ok(tab) => next_of(tab, db.Timestamp { us: base.us + MINUTE })
+    }
+}
+
+/// `Crontab.next_from`
+priv fn next_of(tab: Crontab, from: db.Timestamp) -> Result<db.Timestamp, str> {
+    let first = std.i64.div_floor(from.us, DAY)
+    let in_day = std.i64.rem_floor(from.us, DAY) / MINUTE
+    // 9999-12-31 is the last day Python knows.
+    for day in first..2_932_897 {
+        if !on_day(tab, day) { continue }
+        for hour in tab.hours {
+            if day == first && hour < in_day / 60 { continue }
+            for minute in tab.minutes {
+                if day == first && hour == in_day / 60 && minute < in_day % 60 { continue }
+                return .Ok(db.Timestamp { us: day * DAY + (hour * 60 + minute) * MINUTE })
+            }
+        }
+    }
+    .Err("year 10000 is out of range")
+}
+
+/// Only a bare `*` leaves the choice to the other of the two day fields; two restricted ones add up.
+priv fn on_day(tab: Crontab, day: i64) -> bool {
+    let date = std.time.civil_from_days(day)
+    if !listed(tab.months, date.month.to_i64()) { return false }
+    let by_day = listed(tab.days, date.day.to_i64())
+    // 1970-01-01 was a Thursday; cron counts from Sunday.
+    let by_weekday = listed(tab.weekdays, std.i64.rem_floor(day + 4, 7))
+    if tab.any_weekday { by_day } else if tab.any_day { by_weekday } else { by_day || by_weekday }
+}
+
+priv fn parse_cron(text: str, unicode: i64) -> Result<Crontab, str> {
+    let expression = match text {
+        "@yearly" | "@annually" => "0 0 1 1 *"
+        "@monthly" => "0 0 1 * *"
+        "@weekly" => "0 0 * * 0"
+        "@daily" | "@midnight" => "0 0 * * *"
+        "@hourly" => "0 * * * *"
+        _ => text.clone()
+    }
+    let parts: Vec<str> = []
+    for p in expression.split(" ") { parts.push(p.clone()) }
+    if parts.len() != 5 { return .Err("\"$expression\" does not have 5 components") }
+    let why = ""
+    let minutes = field(parts[0], 59, 0, 1, unicode, mut why)
+    let hours = if why == "" { field(parts[1], 23, 0, 1, unicode, mut why) } else { [] }
+    let days = if why == "" { field(parts[2], 31, 1, 1, unicode, mut why) } else { [] }
+    let months = if why == "" { field(parts[3], 12, 1, 1, unicode, mut why) } else { [] }
+    let weekdays = if why == "" { field(parts[4], 6, 0, 1, unicode, mut why) } else { [] }
+    if why != "" { return .Err(why) }
+    .Ok(Crontab { minutes, hours, days, months, weekdays, any_day: parts[2] == "*", any_weekday: parts[4] == "*" })
+}
+
+/// `_expression_to_list`. A problem leaves its text in `why`.
+priv fn field(expr: str, high: i64, low: i64, step: i64, unicode: i64, mut why: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if expr.contains(",") {
+        for part in expr.split(",") {
+            for n in field(part, high, low, step, unicode, mut why) { out.push(n) }
+            if why != "" { return [] }
+        }
+        out.sort()
+        out.dedup()
+        return out
+    }
+    let from = low
+    let to = high
+    if expr != "*" {
+        if all_numeric(expr, unicode) { return [number(expr, high, low, unicode, mut why)] }
+        let slash = expr.contains("/")
+        if !slash && !expr.contains("-") { why = "Invalid expression: $expr"; return [] }
+        let parts: Vec<str> = []
+        for p in expr.split(if slash { "/" } else { "-" }) { parts.push(p.clone()) }
+        if parts.len() != 2 { why = "too many values to unpack (expected 2)"; return [] }
+        if slash {
+            let every = number(parts[1], high, low, unicode, mut why)
+            return if why == "" { field(parts[0], high, low, every, unicode, mut why) } else { [] }
+        }
+        from = number(parts[0], high, low, unicode, mut why)
+        if why != "" { return [] }
+        to = number(parts[1], high, low, unicode, mut why)
+        if why != "" { return [] }
+    }
+    if step == 0 { why = "range() arg 3 must not be zero"; return [] }
+    while from <= to { out.push(from); from += step }
+    out
+}
+
+/// `_try_int`
+priv fn number(text: str, high: i64, low: i64, unicode: i64, mut why: str) -> i64 {
+    let .Some(shown) = py_int(text, unicode) else { why = "$text is not an integer"; return 0 }
+    let n = clipped(shown)
+    if n < 0 || low > n || high < n { why = "$shown is greater than $high or less than $low" }
+    n
+}
+
+// ---- the sun -----------------------------------------------------------------------------------
+
+priv const EVENTS: str = "dawn_astronomical, dawn_nautical, dawn_civil, sunrise, solar_noon, sunset, dusk_civil, dusk_nautical, dusk_astronomical, dawn, dusk"
+
+priv struct Sun { priv event: str, priv lat: f64, priv lon: f64, priv offset: f64 }
+
+priv fn is_solar(text: str) -> bool { strip(text).lower().starts_with("solar:") }
+
+/// `solar:<event> <lat> <lon> [<offset>]`
+priv fn parse_solar(text: str, unicode: i64) -> Result<Sun, str> {
+    let parts = words_of(strip(text)[6..])
+    if parts.len() != 3 && parts.len() != 4 { return .Err("\"$text\": expected \"solar:<event> <latitude> <longitude> [<offset>]\"") }
+    let event = parts[0].lower()
+    let known = false
+    for e in EVENTS.split(", ") { if e == event { known = true } }
+    if !known { return .Err("unknown solar event \"${parts[0]}\" (use one of $EVENTS)") }
+    let lat: Option<f64> = py_float(parts[1], unicode)
+    let lon: Option<f64> = py_float(parts[2], unicode)
+    let .Some(y) = lat else { return .Err("\"$text\": latitude/longitude must be numbers") }
+    let .Some(x) = lon else { return .Err("\"$text\": latitude/longitude must be numbers") }
+    if !(y >= -90.0 && y <= 90.0) || !(x >= -180.0 && x <= 180.0) { return .Err("latitude must be in [-90, 90] and longitude in [-180, 180]") }
+    let offset = 0.0
+    if parts.len() == 4 {
+        let .Some(seconds) = solar_offset(ascii_digits(parts[3].lower(), unicode)) else { return .Err("bad offset \"${parts[3]}\" (examples: -15m, +1h, 90)") }
+        offset = seconds
+    }
+    .Ok(Sun { event, lat: y, lon: x, offset })
+}
+
+/// `^([+-]?\d+(?:\.\d+)?)([smh]?)$`, in seconds; a bare number is minutes.
+priv fn solar_offset(text: str) -> Option<f64> {
+    let unit = if text.ends_with("s") { 1.0 } else if text.ends_with("h") { 3600.0 } else { 60.0 }
+    let body = if text.ends_with("s") || text.ends_with("m") || text.ends_with("h") { text[0..text.len() - 1] } else { text }
+    let bare = if body.starts_with("-") || body.starts_with("+") { body[1..] } else { body }
+    let dot: Option<u64> = try bare.find(".")
+    let good = if dot is .Some(at) { digits(bare[0..at]) && digits(bare[at + 1..]) } else { digits(bare) }
+    if !good { return .None }
+    let n = std.num.parse_f64(bare) ?? 0.0
+    .Some(if body.starts_with("-") { -n * unit } else { n * unit })
+}
+
+/// `SolarSchedule.next_from`
+priv fn next_solar(sun: Sun, base: db.Timestamp) -> Result<db.Timestamp, str> {
+    let start = std.i64.div_floor(base.us, DAY) - 2
+    for i in start..start + 403 {
+        let .Some(t) = solar_event(sun, i) else { continue }
+        let at = later(t, sun.offset)
+        let minute = std.i64.div_floor(at.us, MINUTE) * MINUTE
+        if minute >= base.us { return .Ok(db.Timestamp { us: minute }) }
+    }
+    .Err("no ${sun.event} within 400 days at lat=${db.float_text(sun.lat)} lon=${db.float_text(sun.lon)}")
+}
+
+priv fn radians(x: f64) -> f64 { x * (std.f64.PI / 180.0) }
+priv fn degrees(x: f64) -> f64 { x * (180.0 / std.f64.PI) }
+/// Python's `%` for a positive divisor.
+priv fn wrap(x: f64, by: f64) -> f64 { let r = x % by; if r < 0.0 { r + by } else { r } }
+
+/// The sunrise equation; `day` counts from 1970.
+priv fn solar_event(sun: Sun, day: i64) -> Option<db.Timestamp> {
+    let star = (day - 10957).to_f64() - sun.lon / 360.0
+    let m = radians(wrap(357.5291 + 0.98560028 * star, 360.0))
+    let c = 1.9148 * std.f64.sin(m) + 0.02 * std.f64.sin(2.0 * m) + 0.0003 * std.f64.sin(3.0 * m)
+    let lam = radians(wrap(degrees(m) + c + 180.0 + 102.9372, 360.0))
+    let transit = 2451545.0 + star + 0.0053 * std.f64.sin(m) - 0.0069 * std.f64.sin(2.0 * lam)
+    if sun.event == "solar_noon" { return .Some(from_julian(transit)) }
+    let sin_dec = std.f64.sin(lam) * std.f64.sin(radians(23.4397))
+    let dec = std.f64.asin(sin_dec)
+    let altitude = radians(if sun.event.ends_with("_astronomical") { -18.0 } else if sun.event.ends_with("_nautical") { -12.0 } else if sun.event == "sunrise" || sun.event == "sunset" { -0.833 } else { -6.0 })
+    let phi = radians(sun.lat)
+    let denom = std.f64.cos(phi) * std.f64.cos(dec)
+    if std.f64.abs(denom) < 1e-12 { return .None }
+    let cos_h = (std.f64.sin(altitude) - std.f64.sin(phi) * sin_dec) / denom
+    if cos_h < -1.0 || cos_h > 1.0 { return .None }
+    let h = degrees(std.f64.acos(cos_h))
+    .Some(from_julian(if sun.event.starts_with("dawn") || sun.event == "sunrise" { transit - h / 360.0 } else { transit + h / 360.0 }))
+}
+
+/// `timedelta(days=…)` keeps the whole days apart from the fraction, then rounds to microseconds.
+priv fn from_julian(jd: f64) -> db.Timestamp {
+    let days = jd - 2440587.5
+    let whole = std.f64.trunc(days)
+    let seconds = (days - whole) * 86400.0
+    let full = std.f64.trunc(seconds)
+    db.Timestamp { us: whole.to_i64() * DAY + full.to_i64() * 1_000_000 + std.f64.round_ties_even((seconds - full) * 1_000_000.0).to_i64() }
+}

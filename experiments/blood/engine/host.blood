@@ -1,0 +1,178 @@
+/// The Python host: starting it, asking it, and noticing its end.
+namespace engine
+
+/// Everything the engine calls outside itself.
+pub layer World = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, db.Native, Sys }
+
+pub struct Host {
+    pub channel: Channel
+    pub pid: i32
+    /// Its socket is open and it speaks the protocol.
+    pub alive: bool
+    /// It has imported the project.
+    pub ready: bool
+    pub config: Option<db.Json>
+    /// Why nothing more can be expected of it; for the log.
+    pub fault: str
+    priv next_id: i64
+    /// Answers by the id of their question.
+    priv answers: Map<i64, db.Json>
+    /// The exit status of every child that ended and was not asked about yet.
+    priv exits: Map<i64, i64>
+    /// The signal mask this process was started with; a host gets the same.
+    pub mask: Vec<u64>
+}
+
+pub fn Host.none() -> Host {
+    Host {
+        channel: Channel.new(-1, -1), pid: 0, alive: false, ready: false, config: .None, fault: "", next_id: 1, answers: Map.new(),
+        exits: Map.new(), mask: Vec.filled(16, 0),
+    }
+}
+
+priv const HOST_FD: i32 = 9
+
+/// The command of the launcher, or the default.
+priv fn host_command() -> Vec<str> needs { std.sys.Env } fails { Broken } {
+    let .Some(raw) = std.sys.Env.var("SQLERY_ENGINE_HOST_ARGV") else { return ["python3", "-m", "sqlery.native.host"] }
+    let value = db.Json.loads(raw) catch { std.Malformed { .. } => fail Broken { reason: "SQLERY_ENGINE_HOST_ARGV is not JSON" } }
+    let argv = list_of(.Object([entry("argv", value)]), "argv")?
+    if argv.len() == 0 { fail Broken { reason: "SQLERY_ENGINE_HOST_ARGV is empty" } }
+    argv
+}
+
+/// The host the launcher has forked: `SQLERY_ENGINE_HOST=<fd>,<pid>`. `.None`: there is none.
+pub fn adopt_host(mask: Vec<u64>) -> Option<Host> needs { World } fails { Broken, std.os.Errno } {
+    let .Some(raw) = std.sys.Env.var("SQLERY_ENGINE_HOST") else { return .None }
+    let parts: Vec<str> = []
+    for p in raw.split(",") { parts.push(p.clone()) }
+    let fd = if parts.len() == 2 { (try std.num.parse_i64(parts[0])).ok() ?? -1 } else { -1 }
+    let pid = if parts.len() == 2 { (try std.num.parse_i64(parts[1])).ok() ?? -1 } else { -1 }
+    if fd < 3 || pid < 2 { fail Broken { reason: "SQLERY_ENGINE_HOST is not <fd>,<pid>" } }
+    close_on_exec(fd.to_i32())?
+    unblock(fd.to_i32())?
+    .Some(Host { channel: Channel.new(fd.to_i32(), fd.to_i32()), pid: pid.to_i32(), alive: true, mask: mask.clone(), ..Host.none() })
+}
+
+/// Starts a fresh host. It is not ready before its `config` frame.
+pub fn start_host(mask: Vec<u64>) -> Host needs { World } fails { Broken, std.os.Errno, std.Malformed } {
+    let argv = host_command()?
+    let env: Vec<Vec<u8>> = []
+    for v in std.sys.Env.vars_bytes() {
+        let line = std.bytes.Bytes.new()
+        line.push_bytes(v.key.view_of())
+        line.push_byte('=')
+        line.push_bytes(v.value.view_of())
+        if !line.view_of().starts_with(b"SQLERY_ENGINE_FDS=") && !line.view_of().starts_with(b"SQLERY_ENGINE_HOST=") { env.push(line.into_vec()) }
+    }
+    env.push(std.bytes.of_str("SQLERY_ENGINE_FDS=$HOST_FD,$HOST_FD"))
+    let (ours, theirs) = socket_pair()?
+    defer close(theirs)
+    errdefer close(ours)
+    unblock(ours)?
+    let pid = spawn(argv, env, [(theirs, HOST_FD)], mask)?
+    Host { channel: Channel.new(ours, ours), pid, alive: true, mask: mask.clone(), ..Host.none() }
+}
+
+/// Reads what the host has sent and files it.
+pub fn Host.listen(mut h: Host) needs { World } {
+    if !h.alive { return }
+    h.channel.fill()
+    try {
+        while h.channel.next()? is .Some(f) { h.take(f)? }
+        if h.channel.ended { fail Broken { reason: "it ended" } }
+    } catch { Broken { reason } => h.lose(reason) }
+}
+
+priv fn Host.take(mut h: Host, f: Frame) needs { Sys } fails { Broken } {
+    match f.kind {
+        HELLO => {
+            let .Some(.List(version)) = f.body.field("protocol") else { fail Broken { reason: "a hello without protocol" } }
+            if version.len() != 2 { fail Broken { reason: "a hello without protocol" } }
+            let major = whole(version[0]) ?? -1
+            if major != 1 {
+                fail Broken { reason: "sqlery engine: the host speaks protocol $major.${whole(version[1]) ?? 0}, this binary 1.0; reinstall sqlery" }
+            }
+            let own = Sys.getpid().to_i64()
+            h.channel.send(WELCOME, .Object([entry("protocol", .List([int(1), int(0)])), entry("pid", int(own))]))
+        }
+        CONFIG => {
+            h.config = .Some(f.body.clone())
+            h.ready = true
+        }
+        REFUSE => fail Broken { reason: "sqlery.native: ${text_of(f.body, "reason")?}" }
+        SPAWNED => {
+            // An earlier child with this PID is history.
+            if given(f.body, "pid") { let _ = h.exits.remove(int_of(f.body, "pid")?) }
+            h.answers.insert(int_of(f.body, "id")?, f.body.clone())
+        }
+        POLICY_IS | RETURNED => { h.answers.insert(int_of(f.body, "id")?, f.body.clone()) }
+        EXITED => { h.exits.insert(int_of(f.body, "pid")?, int_of(f.body, "code")?) }
+        _ => fail Broken { reason: "an unexpected frame ${f.kind}" }
+    }
+}
+
+/// The host is gone or not to be trusted: ends it.
+pub fn Host.lose(mut h: Host, reason: str) needs { World } {
+    if !h.alive { return }
+    h.alive = false
+    h.ready = false
+    h.fault = reason.clone()
+    h.answers = Map.new()
+    h.channel.close()
+    let _ = send_signal(h.pid, SIGKILL)
+    reap(h.pid)
+}
+
+/// Waits for a child of ours that has ended or was killed.
+priv fn reap(pid: i32) needs { Sys } {
+    let status: i32 = 0
+    while (try Sys.waitpid(pid, mut status, 0)) is .Err(e) { if e.code != EINTR { return } }
+}
+
+/// Closes the socket; the host then ends by itself within two seconds.
+pub fn Host.stop(mut h: Host) needs { World } {
+    if !h.alive { return }
+    for _ in 0..40u64 {
+        if !h.channel.pending() { break }
+        h.channel.flush()
+        let _ = wait_for(h.channel.to, WRITABLE, 0.05)
+    }
+    h.channel.close()
+    h.alive = false
+    let fd = open_pidfd(h.pid)
+    if fd >= 0 {
+        let _ = wait_for(fd, READABLE, 2.0)
+        close(fd)
+    } else { let _ = wait_for(-1, READABLE, 2.0) }
+    let _ = send_signal(h.pid, SIGKILL)
+    reap(h.pid)
+}
+
+/// Sends a question; its answer comes under the id.
+pub fn Host.ask(mut h: Host, kind: u8, move fields: Vec<db.Entry>) -> i64 {
+    let id = h.next_id
+    h.next_id += 1
+    fields.push(entry("id", int(id)))
+    h.channel.send(kind, .Object(fields))
+    id
+}
+
+/// Asks for a child with these two descriptors, which the channel closes.
+pub fn Host.ask_child(mut h: Host, fork: bool, reads: i32, writes: i32) -> i64 {
+    let id = h.next_id
+    h.next_id += 1
+    h.channel.send_with(SPAWN, .Object([entry("id", int(id)), entry("kind", text(if fork { "fork" } else { "prefork" }))]), reads, writes)
+    id
+}
+
+pub fn Host.answer(mut h: Host, id: i64) -> Option<db.Json> { h.answers.remove(id) }
+
+/// How child `pid` ended, once.
+pub fn Host.exit_of(mut h: Host, pid: i32) -> Option<i64> { h.exits.remove(pid.to_i64()) }
+
+/// Signals the group of a child of this host.
+pub fn Host.signal(mut h: Host, pid: i32, signal: i32) needs { World } {
+    h.channel.send(KILL, .Object([entry("pid", int(pid.to_i64())), entry("signal", int(signal.to_i64()))]))
+    h.channel.flush()
+}

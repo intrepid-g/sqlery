@@ -11,7 +11,9 @@ from rich.console import Console
 
 from ..compat import is_django_mode
 from ..core.cli import app
+from ..core.pool import POOL_ENV
 from ..core.worker import Worker
+from ..native.launch import HOST_DONE, run_native_engine
 from .app import app as fastapi_app
 
 console = Console()
@@ -58,6 +60,21 @@ def worker_command(
             from ..compat import initialize
 
             initialize(database_url=database_url, enable_daemon=False)
+        given = {
+            "WORKER_POOL": pool,
+            "WORKER_MAX_TASKS_PER_CHILD": max_tasks_per_child,
+            "WORKER_MAX_MEMORY_PER_CHILD": max_memory_per_child,
+            "WORKER_DB_REUSE_MAX": db_reuse_max,
+        }
+        environment = {POOL_ENV[k]: str(v) for k, v in given.items() if v is not None}
+        if database_url:
+            environment["SQLERY_DATABASE_URL"] = database_url
+        # WORKER_ENGINE="native" replaces this process; it returns to go on in Python.
+        engine = run_native_engine(
+            queue_list, configured_logging=False, max_jobs=max_jobs, environment=environment
+        )
+        if engine is HOST_DONE:
+            return
         worker = Worker(
             queues=queue_list,
             pool=pool,
