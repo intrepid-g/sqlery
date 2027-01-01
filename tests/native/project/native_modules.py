@@ -27,7 +27,7 @@ def imported(name: str) -> set[str]:
     for code in originals._codes(originals.definition(name).code):
         consts: list = []
         for op in dis.get_instructions(code):
-            if op.opname in ("LOAD_CONST", "LOAD_SMALL_INT"):
+            if op.opname in originals.LOADS:
                 consts.append(op.argval)
             elif op.opname == "IMPORT_NAME":
                 origin = originals._absolute(op.argval, consts[-2], package)
