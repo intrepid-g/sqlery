@@ -44,6 +44,19 @@ def is_debug_mode() -> bool:
     return os.environ.get('SQLERY_DEBUG', '').lower() in ('1', 'true', 'yes')
 
 
+def log_in_signal_handler(log: logging.Logger, message: str) -> None:
+    """Log from a signal handler; the line is lost if the signal interrupted another log line.
+
+    Python runs the handler inside that write. A second write to the same stream then raises
+    RuntimeError, also out of ``logging``, and the interrupted log call swallows it: whatever the
+    handler had still to do is not done. So do that first (#117).
+    """
+    try:
+        log.info(message)
+    except RuntimeError:
+        pass
+
+
 def get_log_dir() -> Path:
     """Get log directory based on mode (Django vs standalone).
 

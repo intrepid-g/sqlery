@@ -1335,7 +1335,7 @@
  },
  "sqlery.core.daemon": {
   "=analysis": {
-   "source": "2e975be9f22c8de0605505252e4c0044e1b2f0e340abded309243bf604f55ec1",
+   "source": "bea012795ac675f6c437723580683c918eb4c283eb75365a57833e720902c68f",
    "stores": {
     "": [
      "DaemonManager",
@@ -1485,6 +1485,10 @@
     "liveness": [
      "sqlery.core",
      "liveness"
+    ],
+    "log_in_signal_handler": [
+     "sqlery.core.log_config",
+     "log_in_signal_handler"
     ],
     "logging": [
      "logging",
@@ -4725,7 +4729,7 @@
  },
  "sqlery.core.worker": {
   "=analysis": {
-   "source": "f8570c8b6b536fe75ab66294f065b4b1994cbddcc8d0154f63714146773272c5",
+   "source": "05af5724e32ba1ebd8059ade3a83bcaaf8fe36bdfec042fb8b8099331dd76465",
    "stores": {
     "": [
      "JobExecutor",
@@ -4986,6 +4990,10 @@
     "load_pool_settings": [
      "sqlery.core.pool",
      "load_pool_settings"
+    ],
+    "log_in_signal_handler": [
+     "sqlery.core.log_config",
+     "log_in_signal_handler"
     ],
     "logging": [
      "logging",
