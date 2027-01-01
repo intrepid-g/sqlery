@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.39.0-blood] - 2027-01-01
+
+**This release has migrations** (Django `0045`, Alembic `0026`: tables for the engine's starts and alarms). Run them before you start the new workers.
+
+### Breaking
+
+- **A job whose process died fails by default, everywhere (#98).** `run_jobs` and the stale-job clean-up used to retry it, other places did not. Set `RETRY_ON_CRASH` to let `max_retries` cover a crash. `acks_late` works as before.
+
+### Added
+
+- **The second worker engine, written in Blood, is now watched (#97).** It is still off by default (`SQLERY_WORKER_ENGINE=native`). Both dashboards show which engine runs, and an alarm when it misbehaves. After repeated crashes the workers go back to the Python engine on their own.
+- Wheels with the engine for Linux on x86-64 and ARM64 (glibc 2.28 or later). An installation from git has the Python engine only.
+- `sqlery.compat.celery` has Celery's module paths, and `rq.timeouts` and `rq.cron` have import paths too (#99).
+- A warning when a Celery `beat_schedule` is not in the database (#99).
+
+### Fixed
+
+- **Two jobs of a serial queue could run at once** with `run_jobs` on PostgreSQL, and with a claim by job id (HTTP trigger, standalone Lambda) (#85).
+- **Crash recovery could release another worker's attempt**, so a job ran twice at the same time (#85).
+- A retry keeps its ttl, scheduled task and webhook settings. A ttl counts from the time the job is due (#85).
+- A soft time limit keeps the default hard limit (#85).
+- A five-argument `on_failure` callback gets the exception when the job ran in a worker's child process (#85).
+- A result with a NUL character no longer makes the job fail (#85).
+- The webhook of an expired job goes out after the commit (#85).
+- Django: `LISTEN` works with PostGIS and custom PostgreSQL engines; the started registry lists only running jobs (#85).
+- Standalone: the daemon deletes the rows of dead workers; `initialize()` keeps options that it is not given (#85).
+- With `NODE_ID` set, every sweep uses it as the name of the node (#85).
+- `manage.py cleanup_jobs` works again, and as documented (#100).
+- `AsyncResult` does not report a failure while the retry is pending (#101).
+- Blood engine: it starts on libSQL again.
+
+### Known issues
+
+- Blood engine on SQLite: when several workers start together on a busy database file, some can exit at start ("database is locked"). Seen once, on a loaded machine; the cause is not confirmed.
+
 ## [0.38.0rc1-blood] - 2026-12-31
 
 ### Added
