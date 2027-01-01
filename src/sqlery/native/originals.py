@@ -168,6 +168,9 @@ STATE = frozenset(
 
 _PLAIN = (type(None), bool, int, float, str, bytes, timedelta)
 _FUNCTIONS = (types.FunctionType, functools._lru_cache_wrapper)
+#: Instructions that load a constant; an import's level and names are the last two before it.
+#: Python 3.14 added the second, and 3.15 loads None with the third.
+LOADS = ("LOAD_CONST", "LOAD_SMALL_INT", "LOAD_COMMON_CONSTANT")
 _ANALYSIS = "=analysis"  # the manifest's key for it; no path has a "="
 _SKIPPED = ("__annotations__", "__conditional_annotations__", "__classdictcell__", "__all__")
 
@@ -227,7 +230,7 @@ class Definition:
         """Names the body binds; records its imports on the way."""
         stored, consts, module, attribute, whole = set(), [], None, None, False
         for op in dis.get_instructions(code):
-            if op.opname in ("LOAD_CONST", "LOAD_SMALL_INT"):
+            if op.opname in LOADS:
                 consts.append(op.argval)
             elif op.opname == "IMPORT_NAME":
                 level, wanted = consts[-2:]
