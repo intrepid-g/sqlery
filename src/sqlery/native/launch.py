@@ -10,7 +10,6 @@ returns, and the Python worker runs as always.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -108,10 +107,8 @@ def _not_reproducible(environment: dict[str, str]) -> str | None:
     if os.environ.get(BOOTSTRAP_ENV):
         return None  # the host runs the same function
     # What initialize(url, enable_daemon=False) leaves behind in the host.
+    # Old: and the defaults of initialize() for the pool options, which it set itself before #85.
     expected = StandaloneConfig()._config | {"DATABASE_URL": url}
-    defaults = inspect.signature(compat.initialize).parameters
-    for name in ("pool_size", "max_overflow", "pool_timeout", "pool_recycle"):
-        expected[name.upper()] = defaults[name].default
     for key, value in active._config.items():
         if key not in _SET_BY_START and (key not in expected or expected[key] != value):
             return (
