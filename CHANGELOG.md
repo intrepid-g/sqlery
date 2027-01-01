@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.39.3] - 2027-01-01
+
+No new migrations since 0.39.0.
+
+### Fixed
+
+- **A worker or daemon that got SIGTERM or SIGINT while it wrote a log line did not stop (#117).** It went on claiming jobs until a second signal or SIGKILL, and a running job was not told either. The Blood engine was not affected.
+
 ## [0.39.2] - 2027-01-01
 
 No change to the library itself since 0.39.1, and no new migrations.
