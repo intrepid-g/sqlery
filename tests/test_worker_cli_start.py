@@ -10,10 +10,12 @@ import pytest
 def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("SQLERY_FORCE_STANDALONE", "1")
     monkeypatch.setenv("SQLERY_DASHBOARD_API_KEY", "k")
-    from sqlery.compat import get_backend, initialize
+    from sqlery.compat import _reset_backend, get_backend, initialize
 
+    _reset_backend()  # an earlier test can have left the Django backend
     initialize(database_url=f"sqlite:///{tmp_path}/t.db")
-    return get_backend()
+    yield get_backend()
+    _reset_backend()
 
 
 def run_python(code, env=None, timeout=60):

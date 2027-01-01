@@ -11,10 +11,12 @@ from tests.pg_url import sqlalchemy_pg_url
 def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("SQLERY_FORCE_STANDALONE", "1")
     monkeypatch.setenv("SQLERY_DASHBOARD_API_KEY", "k")
-    from sqlery.compat import get_backend, initialize
+    from sqlery.compat import _reset_backend, get_backend, initialize
 
+    _reset_backend()  # an earlier test can have left the Django backend
     initialize(database_url=f"sqlite:///{tmp_path}/t.db")
-    return get_backend()
+    yield get_backend()
+    _reset_backend()
 
 
 def test_worker_heartbeat_signature_matches_what_the_worker_sends(backend):
@@ -37,10 +39,12 @@ def test_worker_current_job_id_column_is_bigint():
 @pytest.mark.skipif(
     "SQLERY_TEST_PG_URL" not in os.environ, reason="needs PostgreSQL: SQLERY_TEST_PG_URL"
 )
-def test_busy_heartbeat_accepts_a_standalone_job_id(monkeypatch):
+def test_busy_heartbeat_accepts_a_standalone_job_id(monkeypatch, request):
     monkeypatch.setenv("SQLERY_FORCE_STANDALONE", "1")
-    from sqlery.compat import get_backend, initialize
+    from sqlery.compat import _reset_backend, get_backend, initialize
 
+    _reset_backend()
+    request.addfinalizer(_reset_backend)
     initialize(database_url=sqlalchemy_pg_url(os.environ["SQLERY_TEST_PG_URL"]))
     backend = get_backend()
     job = backend.create_job(
