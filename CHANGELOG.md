@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.39.1-blood] - 2027-01-01
+
+No new migrations since 0.39.0.
+
 ### Fixed
 
 - **Standalone on SQLite: several workers on one file no longer fail with "database is locked" as easily (#113).** sqlery now switches the file to WAL mode, as it already did in Django mode. Before, a worker could exit at its start, and a job that had run could end as `failed`. SQLite keeps `-wal` and `-shm` files next to the database while it is in use; copy them too, or use `sqlite3 .backup`. Set `SQLITE_WAL_MODE` to `False` to keep the old mode, for example on a network file system.
@@ -44,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Known issues
 
-- Standalone mode on SQLite, both engines: several workers that write to one file at once can fail with "database is locked". A worker can exit at its start, or a finished job can be saved as failed (#113). PostgreSQL and Django mode are not affected. The next fix release will use WAL mode, as Django mode does.
+- Standalone mode on SQLite, both engines: several workers that write to one file at once can fail with "database is locked". A worker can exit at its start, or a finished job can be saved as failed (#113). PostgreSQL and Django mode are not affected. Fixed in 0.39.1.
 
 ## [0.38.0rc1-blood] - 2026-12-31
 
