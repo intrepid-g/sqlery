@@ -98,11 +98,20 @@ def test_the_stale_job_cleanup(mode, setting):  # noqa: F811
 
 def _backdate(mode, job):  # noqa: F811
     """The job started a day ago."""
+    _change_attempts(mode, job, lambda a: {"claimed_at": a.claimed_at - timedelta(days=1)})
+
+
+def _by_another_process(mode, job):  # noqa: F811
+    """The attempt is not this process's: who stores its own job does not look for its row."""
+    _change_attempts(mode, job, lambda a: {"worker_pid": 999999})
+
+
+def _change_attempts(mode, job, change):  # noqa: F811
     if isinstance(mode, DjangoMode):
         from sqlery.django_sqlery.models import JobAttempt
 
         for a in JobAttempt.objects.filter(job_id=job.id):
-            JobAttempt.objects.filter(id=a.id).update(claimed_at=a.claimed_at - timedelta(days=1))
+            JobAttempt.objects.filter(id=a.id).update(**change(a))
         return
     from sqlmodel import Session, select
 
@@ -111,7 +120,8 @@ def _backdate(mode, job):  # noqa: F811
 
     with Session(get_engine()) as session:
         for a in session.exec(select(JobAttempt).where(JobAttempt.job_id == job.id)):
-            a.claimed_at -= timedelta(days=1)
+            for name, value in change(a).items():
+                setattr(a, name, value)
             session.add(a)
         session.commit()
 
@@ -133,6 +143,7 @@ def test_the_sweeps_of_django(mode, setting, sweep, monkeypatch):  # noqa: F811
     if sweep in ("daemon start", "registry"):
         mode.backend.update_worker_heartbeat(DEAD, "busy")
     job = _claimed(mode)
+    _by_another_process(mode, job)
     if sweep == "orphans":
         executor._fail_orphaned_job(job, 999999, job.open_attempt())
     elif sweep == "stale":
@@ -226,6 +237,7 @@ def test_a_worker_whose_row_was_deleted(mode, on):  # noqa: F811
     for sweep in (_simulate_dead_worker_sweep, _clean_up):
         mode.backend.update_worker_heartbeat(worker, "busy")
         job = _claimed(mode, worker=worker)
+        _by_another_process(mode, job)
         assert mode.backend.delete_worker_registration(worker) == 1
         sweep(mode)
         _check(mode, job, True)

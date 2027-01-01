@@ -96,7 +96,6 @@ def test_retry_respects_max_retries(backend):
 
 
 def test_backoff_max_caps_delay(backend):
-    j = _enqueue(backend, capped, {}, max_retries=5, retry_backoff=2.0)
     before = datetime.now(timezone.utc)
     # retry_count 0 -> 2s, under cap; force a high count to see the cap
     j2 = backend.create_job(

@@ -48,12 +48,14 @@ def test_death_penalty_interrupts_the_block():
     class TooLong(Exception):
         pass
 
+    around = signal.getitimer(signal.ITIMER_REAL)[0]  # pytest-timeout's own, or none
     with (
         pytest.raises(TooLong, match="0.01 seconds"),
         timeouts.UnixSignalDeathPenalty(0.01, TooLong),
     ):
         signal.pause()
-    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+    left = signal.getitimer(signal.ITIMER_REAL)[0]
+    assert around - 5 < left <= around
 
 
 def test_death_penalty_keeps_the_timeout_of_the_job_around_it():

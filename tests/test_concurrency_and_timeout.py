@@ -440,9 +440,9 @@ class TestStaleJobCleanup:
         # Cleanup stale jobs
         executor._cleanup_stale_jobs()
 
-        # Original job should be failed
+        # Original job should be archived: its retry stands for it (#90)
         job.refresh_from_db()
-        assert job.status == "failed"
+        assert job.status == "archived"
 
         # Retry job should be created
         retry_job = QueuedJob.objects.filter(

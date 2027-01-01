@@ -26,7 +26,9 @@ def pool_args(monkeypatch):
     monkeypatch.setenv("SQLERY_FORCE_STANDALONE", "1")
     monkeypatch.setattr(compat, "_config", None)
     seen = {}
-    monkeypatch.setattr(database, "init_database", lambda url, **kw: seen.update(kw))
+    monkeypatch.setattr(
+        database, "init_database", lambda url, **kw: seen.update({name: kw[name] for name in POOL})
+    )
     return seen
 
 
