@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v7
 
       # setup-uv publishes no major tags since v8: pin the exact release. uv itself is pinned too.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.9"
 
