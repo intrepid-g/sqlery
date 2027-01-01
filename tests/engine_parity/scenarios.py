@@ -851,6 +851,28 @@ def ready_queue_repair(run: Run):
     run.wait_done(timeout=20)
 
 
+@scenario("READY-3", modes=DJANGO, multi=True, time_tol=15,
+          config={"READY_QUEUE_SWEEP_INTERVAL": 1})  # fmt: skip
+def started_entries_are_closed(run: Run):
+    """The leader's sweep ends the registry entries of finished attempts, and no others (#85)."""
+    run.job("done", "ok")
+    run.job("fails", "boom")
+    run.job("runs", "gated", queue_name="other")
+    run.worker("w1", queues=["other"])
+    run.wait_event("start", "runs")
+    run.worker("w2")
+
+    def open_entries():
+        sql = "SELECT job_id FROM sqlery_registry WHERE exited_at IS NULL"
+        return [row["job_id"] for row in run.db.query(sql)]
+
+    run.wait("both to end", lambda: all(run.row(k)["finished_at"] for k in ("done", "fails")))
+    run.wait("one open entry", lambda: open_entries() == [run.jobs["runs"]], 30)
+    run.open_gate("body")
+    run.wait_done()
+    run.wait("no open entry", lambda: not open_entries(), 30)
+
+
 @scenario(
     "READY-4", kinds=PG, config={"READY_ROTATION_ENABLED": True, "READY_ROTATION_INTERVAL": 2}
 )

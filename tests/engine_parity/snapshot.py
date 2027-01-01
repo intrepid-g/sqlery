@@ -402,6 +402,10 @@ def take(db: Database, names: Names) -> dict[str, list[dict]]:
         order.sort(key=lambda p: _sort_key(table, *p))
         out[table] = [c for c, _ in order]
     _invariants(raw, names)
+    for row in out["sqlery_registry"] if "sqlery_registry" in out else ():
+        # A sweep closes the entry later: whether one came by before the run ended is chance.
+        # started_entries_are_closed compares the sweep itself.
+        row["exited_at"] = "<closed by a sweep, or not yet>"
     return out
 
 
@@ -436,6 +440,12 @@ def _invariants(raw: dict[str, list[dict]], names: Names) -> None:
             bad(f"{names.jobs.get(job_id)} has {count} open attempts")
         if job_id in history:
             bad(f"{names.jobs.get(job_id)} is finished but still has an open attempt")
+    ends: dict = {}
+    for a in sorted(raw["sqlery_job_attempt"], key=lambda a: a["id"]):
+        ends[a["job_id"]] = as_time(a["finished_at"])
+    for r in raw.get("sqlery_registry", ()):
+        if r["exited_at"] is not None and as_time(r["exited_at"]) != ends.get(r["job_id"]):
+            bad(f"registry entry of {names.jobs.get(r['job_id'])} does not end with its attempt")
     ready = {r["job_id"] for r in raw["sqlery_job_ready"]}
     for job_id in ready & set(opened):
         bad(f"{names.jobs.get(job_id)} is running and also in the ready queue")

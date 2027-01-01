@@ -212,8 +212,8 @@ class Pair:
             for s in self.sides:
                 s.start(options)
             self.options = options
-            if self.pg:
-                self.level_partitions()
+        if self.pg:
+            self.level_partitions()
         for s in self.sides:
             s.made = {}
             for t in s.tables():
